@@ -35,11 +35,20 @@ function fixtures() {
   // A 12-second video with sound.
   ff('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=12', '-f', 'lavfi', '-i', 'sine=f=440:d=12',
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-c:a', 'aac', '-shortest', join(out, 'welcome-video.mp4'))
+  // A Sunday's worth, scaled down: 30 photos named the way a camera names them.
+  const sunday = join(out, 'sunday')
+  mkdirSync(sunday)
+  for (let k = 1; k <= 30; k++) {
+    const colours = ['0xf4c27a', '0x6c8fd6', '0xe6889a', '0x7ec4a4', '0x3a4f8c', '0xd9a05b']
+    ff('-f', 'lavfi', '-i', `gradients=s=1200x800:c0=${colours[k % 6]}:c1=${colours[(k + 2) % 6]}:n=2:seed=${k}`, '-frames:v', '1', '-q:v', '5', join(sunday, `IMG_${String(4100 + k)}.jpg`))
+  }
   return out
 }
 
-const shot = async (page, name) => {
-  if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true })
+// Whole pages, except where something sticks to the screen (the full-screen view, the finish bar): those are
+// shot as the phone shows them.
+const shot = async (page, name, { full = true } = {}) => {
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: full })
 }
 
 const server = spawn(process.execPath, [join(ROOT, 'scripts/serve.mjs'), '--port', String(port), '--data', join(work, 'data')], {
@@ -177,6 +186,59 @@ try {
   await dave.getByText('One review is waiting for you.').waitFor()
   await dave.getByText('1 left to look at').waitFor()
   await shot(dave, '16-pastor-fixed-version-waiting')
+
+  // ---------- A Sunday: 30 photos at once, culled in a grid ----------
+  await team.goto(base)
+  await team.getByRole('button', { name: 'New review' }).click()
+  await team.getByLabel('What this review is called').fill('Sunday photos, December 14')
+  const shots30 = Array.from({ length: 30 }, (_, k) => join(media, 'sunday', `IMG_${4101 + k}.jpg`))
+  await team.locator('#pick').setInputFiles(shots30)
+  await team.getByText(/Uploading \d+ of 30/).waitFor()
+  await shot(team, '20-team-bulk-uploading')
+  await team.getByText('30 files uploaded.').waitFor({ timeout: 90000 })
+  await team.locator('a.item').nth(29).waitFor()
+  assert.equal(await team.locator('.items.compact').count(), 1)
+  assert.deepEqual(await team.locator('.item-name').evaluateAll((els) => els.slice(0, 3).map((e) => e.textContent)), ['IMG_4101.jpg', 'IMG_4102.jpg', 'IMG_4103.jpg'], 'camera order')
+  await team.getByRole('button', { name: 'Pastor Ruth Okafor' }).click()
+  await team.getByRole('button', { name: 'Send to Pastor Dave Collins' }).click()
+  const bulkSms = await team.getByRole('link', { name: 'Text from my phone' }).getAttribute('href')
+  assert.match(decodeURIComponent(bulkSms), /30 photos for “Sunday photos, December 14”/)
+  await team.getByRole('button', { name: 'Done' }).click()
+  const bulkUrl = team.url()
+
+  await dave.goto(base)
+  await dave.getByText('Sunday photos, December 14').click()
+  await dave.getByText('Every one is fine to go out unless you mark it').waitFor()
+  await dave.locator('.cull-tile img').nth(5).waitFor()
+  await shot(dave, '21-pastor-grid')
+  await dave.locator('.cull-tile').nth(2).click()
+  await dave.getByText('3 of 30').waitFor()
+  await dave.waitForFunction(() => document.querySelector('.lightbox .frame img')?.complete)
+  await dave.waitForTimeout(800) // the photo decodes after it loads
+  await shot(dave, '22-pastor-full-screen', { full: false })
+  await dave.getByRole('button', { name: 'Leave it out' }).click()
+  await dave.getByText('4 of 30').waitFor()
+  await dave.getByRole('button', { name: 'Needs changes' }).click()
+  await dave.locator('.lightbox textarea').fill('Too dark, can you brighten it?')
+  await dave.getByRole('button', { name: 'Send this note' }).click()
+  await dave.locator('.lightbox .note').waitFor()
+  await dave.getByRole('button', { name: 'All photos' }).click()
+  await dave.getByRole('button', { name: 'Finish: the other 28 are fine' }).waitFor()
+  await dave.waitForTimeout(3500)
+  await shot(dave, '23-pastor-grid-marked', { full: false })
+  await dave.getByRole('button', { name: 'Finish: the other 28 are fine' }).click()
+  await dave.getByRole('heading', { name: 'Thank you, Pastor Dave.' }).waitFor()
+  await dave.getByText('28 look good').waitFor()
+  await shot(dave, '24-pastor-bulk-done')
+
+  await team.goto(bulkUrl)
+  await team.getByRole('button', { name: /Fine to post/ }).waitFor()
+  assert.equal(await team.getByRole('button', { name: /Fine to post/ }).textContent(), 'Fine to post28')
+  await team.getByRole('button', { name: /Left out/ }).click()
+  assert.equal(await team.locator('a.item').count(), 1)
+  await team.getByRole('button', { name: 'Download these 1' }).waitFor()
+  await team.getByRole('button', { name: /^All/ }).click()
+  await shot(team, '25-team-bulk-answers')
 
   // Signed out: the page says how to get in, and an old link says it stopped.
   const stranger = await browser.newContext({ ...devices['iPhone 13'] })

@@ -3,15 +3,15 @@
 
 import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill } from './ui.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
-import { upload } from './upload.js'
+import { upload, dropped, usable } from './upload.js'
 import { answeredMarks } from './pastor.js'
 
-const STATUS = { draft: 'Not sent yet', waiting: 'Waiting for answers', changes: 'Needs changes', approved: 'All approved' }
+const STATUS = { draft: 'Not sent yet', waiting: 'Waiting for answers', changes: 'Needs changes', approved: 'Ready to post' }
 const pill = (status) => h('span', { class: `pill pill-${status}` }, STATUS[status])
 
 function personMark(p, total) {
   if (p.changes) return h('span', { class: 'mark-pill pill-changes', title: `${p.name}: ${plural(p.changes, 'needs changes', 'need changes')}` }, icon('pencil'), `${firstName(p.name)} · ${p.changes}`)
-  if (total && p.approved === total) return h('span', { class: 'mark-pill pill-approved', title: `${p.name}: all look good` }, icon('check'), firstName(p.name))
+  if (total && p.waiting === 0) return h('span', { class: 'mark-pill pill-approved', title: `${p.name}: finished` }, icon('check'), firstName(p.name))
   return h('span', { class: 'mark-pill pill-draft', title: `${p.name}: ${p.waiting} to go` }, icon('clock'), firstName(p.name))
 }
 
@@ -96,11 +96,60 @@ export async function tellDialog(app, results, title) {
 
 // ---------- One review ----------
 
+// Where an item stands across everyone asked: someone left it out, someone wants changes, everyone said it
+// looks good, or someone hasn't answered yet.
+export function standing(item, reviewers) {
+  const said = item.current.decisions
+  if (said.some((d) => d.verdict === 'out')) return 'out'
+  if (said.some((d) => d.verdict === 'changes')) return 'changes'
+  if (reviewers.length && reviewers.every((p) => said.some((d) => d.by === p.id && d.verdict === 'approved'))) return 'fine'
+  return 'waiting'
+}
+
+const SHOWS = [['all', 'All'], ['fine', 'Fine to post'], ['out', 'Left out'], ['changes', 'Needs changes'], ['waiting', 'Not answered yet']]
+
+// Saves the originals: into a folder the person picks where the browser can (Chrome and Edge on a computer),
+// otherwise one download after another.
+async function saveAll(items, onProgress) {
+  const used = new Map()
+  const unique = (name) => {
+    const n = used.get(name) || 0
+    used.set(name, n + 1)
+    return n ? name.replace(/(\.[^.]*)?$/, ` (${n + 1})$1`) : name
+  }
+  if (window.showDirectoryPicker) {
+    let dir
+    try {
+      dir = await window.showDirectoryPicker({ mode: 'readwrite' })
+    } catch {
+      return null
+    }
+    for (const [k, item] of items.entries()) {
+      onProgress(k, items.length)
+      const response = await fetch(fileUrl(item.current.id, 'original', true))
+      if (!response.ok) throw new Error(`“${item.current.name}” didn’t download. The rest before it are saved.`)
+      const handle = await dir.getFileHandle(unique(item.current.name), { create: true })
+      await response.body.pipeTo(await handle.createWritable())
+    }
+    onProgress(items.length, items.length)
+    return 'folder'
+  }
+  for (const [k, item] of items.entries()) {
+    onProgress(k, items.length)
+    const a = h('a', { href: fileUrl(item.current.id, 'original', true), download: unique(item.current.name), hidden: true })
+    document.body.append(a)
+    a.click()
+    a.remove()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+  }
+  onProgress(items.length, items.length)
+  return 'downloads'
+}
+
 export async function teamRequest(app, id) {
   let [data, { people }] = await Promise.all([api.get(`/api/requests/${id}`), api.get('/api/people')])
   const root = h('main', { class: 'page wide stack-lg', id: 'main' })
-  const uploading = new Map()
-  let queue = Promise.resolve()
+  let show = 'all'
 
   const reload = async () => {
     data = await api.get(`/api/requests/${id}`)
@@ -134,16 +183,150 @@ export async function teamRequest(app, id) {
     el.addEventListener('blur', save)
   }
 
+  // ---------- Uploading: a Sunday is a few hundred photos, three going up at a time ----------
+
+  const queue = []
+  const running = new Map()
+  let batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }
+  let nextPosition = Math.max(0, ...data.items.map((i) => i.position || 0)) + 1
+  let reloading = null
+  const busy = () => running.size + queue.length > 0
+  const uploadingBar = h('i')
+  const uploadingText = h('span', { class: 'small' })
+  const uploadingActions = h('div', { class: 'row' })
+  const uploadingBox = h('div', { class: 'uploading', hidden: true, role: 'status' },
+    h('div', { class: 'row-between' }, uploadingText, uploadingActions),
+    h('div', { class: 'bar' }, uploadingBar))
+
+  // The grid catches up every couple of seconds while photos arrive, and once at the end.
+  function soon() {
+    if (reloading) return
+    reloading = setTimeout(async () => {
+      reloading = null
+      try {
+        await reload()
+      } catch {
+        // The next one, or the one at the end, catches up.
+      }
+    }, 2000)
+  }
+
+  function add(files) {
+    files = usable(files)
+    if (!files.length) return toast('Those weren’t photos or videos.', { bad: true })
+    if (!busy()) batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }
+    for (const file of files) {
+      queue.push({ file, position: nextPosition++ })
+      batch.total += 1
+      batch.bytes += file.size
+    }
+    drawUploading()
+    renderFooter()
+    while (running.size < 3 && queue.length) startNext()
+  }
+
+  function startNext() {
+    const job = queue.shift()
+    if (!job) return
+    const key = Math.random().toString(36).slice(2)
+    const entry = { file: job.file, fraction: 0, controller: new AbortController() }
+    running.set(key, entry)
+    upload(id, job.file, {
+      position: job.position,
+      signal: entry.controller.signal,
+      onProgress: (fraction) => {
+        entry.fraction = fraction
+        drawUploading()
+      }
+    })
+      .then(() => {
+        batch.done += 1
+        batch.doneBytes += job.file.size
+        soon()
+      })
+      .catch((error) => {
+        if (!entry.controller.signal.aborted) batch.failed.push({ ...job, message: error.message })
+      })
+      .finally(() => {
+        running.delete(key)
+        if (queue.length) startNext()
+        drawUploading()
+        if (!busy()) {
+          clearTimeout(reloading)
+          reloading = null
+          if (!batch.failed.length && batch.done) toast(`${plural(batch.done, 'file')} uploaded.`)
+          reload().catch(problem)
+        }
+      })
+  }
+
+  function stopAll() {
+    queue.length = 0
+    for (const entry of running.values()) entry.controller.abort()
+  }
+
+  function retry() {
+    const again = batch.failed
+    batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }
+    for (const job of again) {
+      queue.push({ file: job.file, position: job.position })
+      batch.total += 1
+      batch.bytes += job.file.size
+    }
+    while (running.size < 3 && queue.length) startNext()
+    drawUploading()
+  }
+
+  function drawUploading() {
+    if (!busy() && !batch.failed.length) {
+      uploadingBox.hidden = true
+      return
+    }
+    uploadingBox.hidden = false
+    const moving = [...running.values()].reduce((sum, e) => sum + e.fraction * e.file.size, 0)
+    const fraction = batch.bytes ? Math.min(1, (batch.doneBytes + moving) / batch.bytes) : 0
+    uploadingBar.style.setProperty('width', `${Math.round(fraction * 100)}%`)
+    if (busy()) {
+      fill(uploadingText, h('b', null, `Uploading ${batch.done} of ${batch.total}`), h('span', { class: 'muted' }, ` · ${size(batch.doneBytes + moving)} of ${size(batch.bytes)}`))
+      fill(uploadingActions, h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: stopAll }, 'Stop'))
+    } else {
+      const names = batch.failed.slice(0, 3).map((f) => f.file.name).join(', ') + (batch.failed.length > 3 ? ` and ${batch.failed.length - 3} more` : '')
+      fill(uploadingText, h('b', null, `${plural(batch.failed.length, 'file')} didn’t upload`), h('span', { class: 'muted' }, `: ${names}. ${batch.failed[0].message}`))
+      fill(uploadingActions,
+        h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: retry }, icon('refresh', 18), 'Try again'),
+        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => {
+          batch.failed = []
+          drawUploading()
+        } }, 'Never mind'))
+    }
+  }
+
+  const warn = (event) => {
+    if (!busy()) return
+    event.preventDefault()
+    event.returnValue = ''
+  }
+  window.addEventListener('beforeunload', warn)
+
   const picker = h('input', { type: 'file', multiple: true, accept: 'image/*,video/*,.heic,.heif,.mov,.pdf', class: 'visually-hidden', id: 'pick', onchange: () => {
     add([...picker.files])
     picker.value = ''
   } })
+  const folder = h('input', { type: 'file', multiple: true, class: 'visually-hidden', id: 'pick-folder', onchange: () => {
+    add([...folder.files])
+    folder.value = ''
+  } })
+  folder.setAttribute('webkitdirectory', '')
+  const canFolder = 'webkitdirectory' in folder
   const drop = h('div', { class: 'drop' },
     icon('upload'),
-    h('p', { class: 'drop-title' }, 'Drag photos and videos here'),
-    h('p', { class: 'muted small' }, `Photos, videos and PDFs, up to ${app.maxUploadMB >= 1000 ? `${Math.round(app.maxUploadMB / 1000)} GB` : `${app.maxUploadMB} MB`} each.`),
-    h('label', { class: 'btn btn-quiet', for: 'pick' }, 'Or choose files'),
-    picker
+    h('p', { class: 'drop-title' }, canFolder ? 'Drag photos and videos here, or a whole folder' : 'Drag photos and videos here'),
+    h('p', { class: 'muted small' }, `Photos, videos and PDFs, up to ${app.maxUploadMB >= 1000 ? `${Math.round(app.maxUploadMB / 1000)} GB` : `${app.maxUploadMB} MB`} each. They stay in the order the camera named them.`),
+    h('div', { class: 'row', style: { 'justify-content': 'center' } },
+      h('label', { class: 'btn btn-quiet', for: 'pick' }, 'Choose files'),
+      canFolder ? h('label', { class: 'btn btn-quiet', for: 'pick-folder' }, 'Choose a folder') : null),
+    picker,
+    folder
   )
   for (const type of ['dragenter', 'dragover']) drop.addEventListener(type, (event) => {
     event.preventDefault()
@@ -152,84 +335,80 @@ export async function teamRequest(app, id) {
   for (const type of ['dragleave', 'drop']) drop.addEventListener(type, () => drop.classList.remove('over'))
   drop.addEventListener('drop', (event) => {
     event.preventDefault()
-    add([...(event.dataTransfer?.files || [])])
+    dropped(event.dataTransfer).then(add, problem)
   })
 
-  const warn = (event) => {
-    if (!uploading.size) return
-    event.preventDefault()
-    event.returnValue = ''
-  }
-  window.addEventListener('beforeunload', warn)
-
-  function add(files) {
-    for (const file of files) {
-      const key = Math.random().toString(36).slice(2)
-      const bar = h('i')
-      const label = h('span', { class: 'muted small' }, 'Waiting to upload')
-      const controller = new AbortController()
-      const pic = h('div', { class: 'item-pic' }, icon(file.type.startsWith('video') ? 'video' : 'image', 32))
-      const card = h('div', { class: 'item' }, pic, h('div', { class: 'item-body' },
-        h('div', { class: 'item-name', title: file.name }, file.name),
-        h('div', { class: 'bar', role: 'progressbar', 'aria-label': `Uploading ${file.name}` }, bar),
-        h('div', { class: 'row-between' }, label,
-          h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => controller.abort() }, 'Stop'))
-      ))
-      uploading.set(key, card)
-      renderItems()
-      queue = queue.then(async () => {
-        if (controller.signal.aborted) return
-        try {
-          await upload(id, file, {
-            signal: controller.signal,
-            onPrepared: (info) => {
-              if (info.thumb) fill(pic, h('img', { src: URL.createObjectURL(info.thumb), alt: '' }))
-            },
-            onProgress: (fraction, word) => {
-              bar.style.setProperty('width', `${Math.round(fraction * 100)}%`)
-              label.textContent = word === 'Uploading' ? `${Math.round(fraction * 100)}% of ${size(file.size)}` : word
-            }
-          })
-          uploading.delete(key)
-          await reload()
-        } catch (error) {
-          uploading.delete(key)
-          renderItems()
-          if (!controller.signal.aborted) problem({ message: `“${file.name}” didn’t upload. ${error.message}` })
-        }
-      })
-    }
-  }
+  // ---------- What's in it ----------
 
   const who = h('section', { class: 'stack' })
+  const filters = h('div', { class: 'filters', role: 'group', 'aria-label': 'Show' })
+  const saveStatus = h('span', { class: 'muted small', role: 'status' })
+  const saveRow = h('div', { class: 'row' })
   const items = h('div', { class: 'items' })
   const footer = h('div', { class: 'row' })
   const head = h('div', { class: 'stack', style: { gap: '8px' } })
+  const count = h('span', { class: 'muted' })
+
+  function card(item, compact) {
+    const v = item.current
+    const said = v.decisions
+    const good = said.filter((d) => d.verdict === 'approved').length
+    const changes = said.filter((d) => d.verdict === 'changes').length
+    const out = said.filter((d) => d.verdict === 'out').length
+    const open = v.notes.filter((n) => !n.done).length
+    const waiting = data.reviewers.length - good - changes - out
+    const sent = Boolean(data.request.sentAt)
+    const marks = !sent
+      ? h('span', { class: 'muted small' }, `${kindWord(item.kind)} · ${size(v.size || 0)}`)
+      : compact
+        ? h('div', { class: 'marks' },
+          out ? h('span', { class: 'mark-pill pill-out', title: 'Left out' }, icon('x'), String(out)) : null,
+          changes ? h('span', { class: 'mark-pill pill-changes', title: 'Needs changes' }, icon('pencil'), String(changes)) : null,
+          open ? h('span', { class: 'mark-pill pill-waiting', title: 'Notes' }, icon('message'), String(open)) : null,
+          standing(item, data.reviewers) === 'fine' ? h('span', { class: 'mark-pill pill-approved', title: 'Everyone said it looks good' }, icon('check')) : null)
+        : h('div', { class: 'marks' },
+          answeredMarks({ approved: good, changes, out }),
+          waiting > 0 ? h('span', { class: 'mark-pill pill-draft' }, icon('clock'), `${waiting} to go`) : null,
+          open ? h('span', { class: 'mark-pill pill-waiting' }, icon('message'), plural(open, 'note')) : null)
+    return link(`/r/${id}/i/${item.id}`, { class: 'item' },
+      h('div', { class: 'item-pic' }, thumb(v, item.kind, ''),
+        item.kind === 'video' && v.duration ? h('span', { class: 'tag' }, clock(v.duration)) : v.number > 1 ? h('span', { class: 'tag' }, `Version ${v.number}`) : null),
+      h('div', { class: 'item-body' }, h('div', { class: 'item-name', title: v.name }, v.name), marks))
+  }
 
   function renderItems() {
-    const total = data.reviewers.length
-    fill(items,
-      ...data.items.map((item) => {
-        const v = item.current
-        const good = v.decisions.filter((d) => d.verdict === 'approved').length
-        const changes = v.decisions.filter((d) => d.verdict === 'changes').length
-        const open = v.notes.filter((n) => !n.done).length
-        return link(`/r/${id}/i/${item.id}`, { class: 'item' },
-          h('div', { class: 'item-pic' }, thumb(v, item.kind, ''),
-            item.kind === 'video' && v.duration ? h('span', { class: 'tag' }, clock(v.duration)) : v.number > 1 ? h('span', { class: 'tag' }, `Version ${v.number}`) : null),
-          h('div', { class: 'item-body' },
-            h('div', { class: 'item-name', title: v.name }, v.name),
-            data.request.sentAt
-              ? h('div', { class: 'marks' },
-                answeredMarks({ approved: good, changes }),
-                total - good - changes > 0 ? h('span', { class: 'mark-pill pill-draft' }, icon('clock'), `${total - good - changes} to go`) : null,
-                open ? h('span', { class: 'mark-pill pill-waiting' }, icon('message'), plural(open, 'note')) : null)
-              : h('span', { class: 'muted small' }, `${kindWord(item.kind)} · ${size(v.size || 0)}`)
-          )
-        )
-      }),
-      ...uploading.values()
-    )
+    const sent = Boolean(data.request.sentAt)
+    const compact = data.items.length > 24
+    const groups = { all: data.items, fine: [], out: [], changes: [], waiting: [] }
+    for (const item of data.items) groups[standing(item, data.reviewers)].push(item)
+    if (show !== 'all' && !groups[show].length) show = 'all'
+    const list = groups[show]
+    fill(count, data.items.length ? ` (${data.request.things})` : '')
+    fill(filters, sent && data.items.length > 1
+      ? SHOWS.filter(([k]) => k === 'all' || groups[k].length).map(([k, label]) => h('button', {
+        type: 'button', 'aria-pressed': String(show === k), onclick: () => {
+          show = k
+          renderItems()
+        }
+      }, label, h('b', null, String(groups[k].length))))
+      : null)
+    fill(saveRow, list.length > 1 || (list.length && show !== 'all')
+      ? h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => save(list) }, icon('download', 18),
+        show === 'all' ? `Download all ${list.length}` : `Download these ${list.length}`)
+      : null, saveStatus)
+    items.className = compact ? 'items compact' : 'items'
+    fill(items, list.map((item) => card(item, compact)))
+  }
+
+  async function save(list) {
+    try {
+      const how = await saveAll(list, (k, n) => fill(saveStatus, k < n ? `Saving ${k + 1} of ${n}…` : ''))
+      if (how === 'folder') toast(`Saved ${plural(list.length, 'file')} in the folder you picked.`)
+      if (how === 'downloads') toast(`${plural(list.length, 'download')} started. If the browser asks whether to allow several, say yes.`)
+    } catch (error) {
+      fill(saveStatus)
+      problem(error)
+    }
   }
 
   function renderWho() {
@@ -293,16 +472,17 @@ export async function teamRequest(app, id) {
 
   function renderFooter() {
     const sent = Boolean(data.request.sentAt)
-    const count = data.reviewers.length
-    const ready = data.items.length && count
+    const people = data.reviewers.length
+    const ready = data.items.length && people
     const send = h('button', {
-      type: 'button', class: 'btn btn-primary', disabled: !ready || uploading.size > 0,
+      type: 'button', class: 'btn btn-primary', disabled: !ready || busy(),
       onclick: () => sendTo(null, 'Sent for review')
-    }, icon('send', 20), count ? `Send to ${count === 1 ? data.reviewers[0].name : `${count} people`}` : 'Send')
+    }, icon('send', 20), people ? `Send to ${people === 1 ? data.reviewers[0].name : `${people} people`}` : 'Send')
     const waiting = data.reviewers.filter((p) => p.waiting)
     fill(footer,
       !sent ? send : null,
-      !sent && !ready ? h('span', { class: 'muted small' }, !data.items.length ? 'Add a photo or video first.' : 'Choose who should look at it first.') : null,
+      !sent && busy() ? h('span', { class: 'muted small' }, 'Sending is ready once the uploads finish.') : null,
+      !sent && !ready && !busy() ? h('span', { class: 'muted small' }, !data.items.length ? 'Add photos or videos first.' : 'Choose who should look at it first.') : null,
       sent && waiting.length ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => sendTo(waiting.map((p) => p.id), 'Reminders') }, icon('send', 20), `Remind ${waiting.length === 1 ? firstName(waiting[0].name) : `the ${waiting.length} who haven’t finished`}`) : null,
       sent ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: async () => {
         try {
@@ -316,6 +496,7 @@ export async function teamRequest(app, id) {
       h('button', { type: 'button', class: 'btn btn-plain', onclick: async () => {
         if (!(await confirmBox('Delete this review?', 'The photos, videos and every answer and note go with it. This can’t be undone.', 'Delete it', { danger: true }))) return
         try {
+          stopAll()
           await api.del(`/api/requests/${id}`)
           toast('Deleted.')
           go('/')
@@ -324,6 +505,12 @@ export async function teamRequest(app, id) {
         }
       } }, icon('trash', 20), 'Delete')
     )
+  }
+
+  function statusOf() {
+    if (data.reviewers.some((p) => p.changes)) return 'changes'
+    if (data.items.length && data.reviewers.length && data.reviewers.every((p) => p.waiting === 0)) return 'approved'
+    return 'waiting'
   }
 
   function render() {
@@ -340,24 +527,24 @@ export async function teamRequest(app, id) {
     renderFooter()
   }
 
-  function statusOf() {
-    if (data.reviewers.some((p) => p.changes)) return 'changes'
-    if (data.items.length && data.reviewers.length && data.reviewers.every((p) => p.approved === data.items.length)) return 'approved'
-    return 'waiting'
-  }
-
   root.append(
     head,
     h('section', { class: 'stack' },
       h('label', { class: 'label', for: 'team-note' }, 'A note for the pastors ', h('span', { class: 'muted' }, '(if they need one)')),
       note),
     who,
-    h('section', { class: 'stack' }, h('h2', null, 'Photos and videos'), items, drop),
+    h('section', { class: 'stack' }, h('h2', null, 'Photos and videos', count), filters, saveRow, uploadingBox, items, drop),
     footer
   )
   render()
   if (!data.request.title) requestAnimationFrame(() => title.focus())
-  return { el: root, stop: () => window.removeEventListener('beforeunload', warn) }
+  return {
+    el: root,
+    // Leaving the page lets uploads in progress finish; the beforeunload warning covers closing the tab.
+    stop: () => {
+      if (!busy()) window.removeEventListener('beforeunload', warn)
+    }
+  }
 }
 
 // ---------- One photo or video ----------
@@ -397,6 +584,14 @@ export async function teamItem(app, id, itemId) {
   const back = link(`/r/${id}`, { class: 'back' }, icon('left', 20), data.request.title || 'This review')
   if (!item) return h('main', { class: 'page stack', id: 'main' }, back, h('h1', null, 'Not here any more'), h('p', { class: 'lead' }, 'This photo or video was taken out of the review.'))
   const v = item.current
+  // Previous and next, in the review's order, for going through a Sunday's notes one after another.
+  const at = data.items.indexOf(item)
+  const before = data.items[at - 1]
+  const after = data.items[at + 1]
+  const nav = data.items.length > 1 ? h('div', { class: 'item-nav' },
+    before ? link(`/r/${id}/i/${before.id}`, { class: 'btn btn-quiet btn-small' }, icon('left', 18), 'Previous') : null,
+    after ? link(`/r/${id}/i/${after.id}`, { class: 'btn btn-quiet btn-small' }, 'Next', icon('right', 18)) : null,
+    h('span', { class: 'muted small', style: { 'align-self': 'center' } }, `${at + 1} of ${data.items.length}`)) : null
   const view = viewer(item, { maxHeight: 0.7, onPin: (p) => light(p.id) })
   const numbered = v.notes.map((n, k) => ({ ...n, n: k + 1 }))
   view.setPins(numbered.map((n) => ({ id: n.id, x: n.x, y: n.y, t: n.t, n: n.n })))
@@ -413,8 +608,9 @@ export async function teamItem(app, id, itemId) {
 
   const answers = data.reviewers.map((p) => {
     const d = v.decisions.find((x) => x.by === p.id)
-    return h('div', { class: 'reviewer-row' }, h('b', null, p.name), d
-      ? h('span', { class: `pill pill-${d.verdict === 'approved' ? 'approved' : 'changes'}` }, icon(d.verdict === 'approved' ? 'check' : 'pencil', 15), d.verdict === 'approved' ? 'Looks good' : 'Needs changes')
+    const look = d && { approved: ['approved', 'check', 'Looks good'], changes: ['changes', 'pencil', 'Needs changes'], out: ['out', 'x', 'Leave it out'] }[d.verdict]
+    return h('div', { class: 'reviewer-row' }, h('b', null, p.name), look
+      ? h('span', { class: `pill pill-${look[0]}` }, icon(look[1], 15), look[2])
       : h('span', { class: 'pill pill-draft' }, 'Hasn’t answered'))
   })
 
@@ -463,7 +659,8 @@ export async function teamItem(app, id, itemId) {
         h('h1', { class: 'h-small', style: { 'overflow-wrap': 'anywhere' } }, v.name),
         h('div', { class: 'row' },
           v.number > 1 ? h('span', { class: 'pill pill-waiting' }, `Version ${v.number}`) : null,
-          h('span', { class: 'muted small' }, [kindWord(item.kind), v.width && v.height ? `${v.width} × ${v.height}` : null, v.duration ? clock(v.duration) : null, size(v.size || 0)].filter(Boolean).join(' · ')))
+          h('span', { class: 'muted small' }, [kindWord(item.kind), v.width && v.height ? `${v.width} × ${v.height}` : null, v.duration ? clock(v.duration) : null, size(v.size || 0)].filter(Boolean).join(' · '))),
+        nav
       ),
       h('div', { class: 'split' },
         h('div', { class: 'stack' },

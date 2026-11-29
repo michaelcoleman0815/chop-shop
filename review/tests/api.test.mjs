@@ -124,7 +124,7 @@ test('the review loop, from setup to a fixed version', async () => {
 
     detail = await lead.api('GET', `/api/requests/${made.id}`)
     assert.equal(detail.items.length, 2)
-    assert.equal(detail.request.things, '2 things')
+    assert.equal(detail.request.things, '1 photo and 1 video')
     const [clip, choir] = detail.items
     assert.equal(clip.current.size, size)
     assert.equal(clip.current.thumb, true)
@@ -133,13 +133,13 @@ test('the review loop, from setup to a fixed version', async () => {
     // Sending: one link each, pointing at the review, with the words ready.
     const sent = await lead.api('POST', `/api/requests/${made.id}/send`, { json: {} })
     assert.equal(sent.results.length, 1)
-    assert.match(sent.results[0].message, /TLC Media has 2 things for “Sunday, December 7” ready for you to look at/)
+    assert.match(sent.results[0].message, /TLC Media has 1 photo and 1 video for “Sunday, December 7” ready for you to look at/)
     assert.match(sent.results[0].url, /\?to=%2Fr%2F/)
 
     // The pastor sees it waiting, and can play the video from any point.
     let list = await dave.api('GET', '/api/requests')
     assert.equal(list.requests.length, 1)
-    assert.deepEqual(list.requests[0].mine, { approved: 0, changes: 0, waiting: 2 })
+    assert.deepEqual(list.requests[0].mine, { approved: 0, changes: 0, out: 0, waiting: 2 })
     assert.equal(list.requests[0].reviewers, undefined, 'a pastor doesn’t see everyone’s answers')
     const ranged = await dave.call('GET', `/api/files/${clip.current.id}/original`, { headers: { Range: 'bytes=8388600-8388610' } })
     assert.equal(ranged.status, 206)
@@ -176,7 +176,7 @@ test('the review loop, from setup to a fixed version', async () => {
     assert.equal(fixed.current.number, 2)
     assert.equal(fixed.earlier[0].notes[0].text, 'Please crop out the boy in the back row')
     list = await dave.api('GET', '/api/requests')
-    assert.deepEqual(list.requests[0].mine, { approved: 1, changes: 0, waiting: 1 })
+    assert.deepEqual(list.requests[0].mine, { approved: 1, changes: 0, out: 0, waiting: 1 })
     assert.equal((await dave.api('PUT', `/api/versions/${choir.current.id}/decision`, { json: { verdict: 'approved' } })).status, 409, 'the old version can’t be answered')
     assert.equal((await dave.api('PUT', `/api/versions/${fixed.current.id}/decision`, { json: { verdict: 'approved' } })).finished, true)
     summary = (await lead.api('GET', '/api/requests')).requests[0]
@@ -246,7 +246,7 @@ test('with sending set up, reviews and new links go out by text or email, and th
     assert.equal((await ruth.api('PUT', `/api/versions/${item.current.id}/decision`, { json: { verdict: 'approved' } })).finished, true)
     assert.equal(outbox.length, 1)
     assert.equal(outbox[0].to, 'sam@example.org')
-    assert.match(outbox[0].body, /Pastor Ruth finished looking at “Easter photos”: all 1 look good/)
+    assert.match(outbox[0].body, /Pastor Ruth finished looking at “Easter photos”: it looks good/)
   } finally {
     done()
   }
@@ -259,6 +259,74 @@ test('the last person on the media team stays on it', async () => {
     const setup = await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam' } })
     assert.equal((await lead.api('PATCH', `/api/people/${setup.me.id}`, { json: { role: 'pastor' } })).status, 409)
     assert.equal((await lead.api('DELETE', `/api/people/${setup.me.id}`)).status, 409)
+  } finally {
+    done()
+  }
+})
+
+test('a Sunday of 300 photos: marked ones, the rest approved at once, and every request inside D1’s 50 queries', async () => {
+  const outbox = []
+  const { env, done } = world({ outbox })
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const pastor = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave Collins', phone: '615 555 0142' } })).person
+    await lead.api('POST', '/api/people', { json: { name: 'Pastor Ruth Okafor', email: 'ruth@example.org' } })
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Sunday, December 7' } })
+
+    // Uploaded out of order, as several at once finish; each says where it belongs.
+    const order = Array.from({ length: 300 }, (_, k) => k).sort((a, b) => ((a * 7919) % 300) - ((b * 7919) % 300))
+    for (const k of order) {
+      const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name: `IMG_${String(k + 1).padStart(4, '0')}.jpg`, type: 'image/jpeg', size: 1, kind: 'photo', position: k + 1 } })
+      const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([k % 256]), headers: { 'Content-Type': 'application/octet-stream' } })
+      await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })
+    }
+    // Each request below may use at most 50 statements, counting every statement of a batch.
+    const counted = async (b, method, path, options) => {
+      const before = env.DB.queries
+      const result = await b.api(method, path, options)
+      const used = env.DB.queries - before
+      assert.ok(used <= 50, `${method} ${path} used ${used} queries`)
+      return result
+    }
+    let detail = await counted(lead, 'GET', `/api/requests/${r.id}`)
+    assert.equal(detail.items.length, 300)
+    assert.deepEqual(detail.items.slice(0, 3).map((i) => i.current.name), ['IMG_0001.jpg', 'IMG_0002.jpg', 'IMG_0003.jpg'], 'shooting order')
+    assert.equal(detail.request.things, '300 photos')
+    const sent = await counted(lead, 'POST', `/api/requests/${r.id}/send`, { json: { auto: true } })
+    assert.match(outbox.find((m) => m.by === 'text').body, /300 photos for “Sunday, December 7”/)
+
+    const { b: dave } = await signInWith(env, sent.results.find((x) => x.person.id === pastor.id).url)
+    detail = await counted(dave, 'GET', `/api/requests/${r.id}`)
+    const [a, b, c] = [detail.items[4], detail.items[41], detail.items[200]].map((i) => i.current.id)
+    await counted(dave, 'PUT', `/api/versions/${a}/decision`, { json: { verdict: 'out' } })
+    await counted(dave, 'PUT', `/api/versions/${b}/decision`, { json: { verdict: 'out' } })
+    const form = new FormData()
+    form.set('text', 'Brighten this one, it’s dark on the left')
+    await counted(dave, 'POST', `/api/versions/${c}/notes`, { body: form })
+    let mine = (await counted(dave, 'GET', '/api/requests')).requests[0].mine
+    assert.deepEqual(mine, { approved: 0, changes: 1, out: 2, waiting: 297 })
+
+    outbox.length = 0
+    const finish = await counted(dave, 'POST', `/api/requests/${r.id}/finish`)
+    assert.equal(finish.approved, 297)
+    assert.equal(finish.finished, true)
+    mine = (await dave.api('GET', '/api/requests')).requests[0].mine
+    assert.deepEqual(mine, { approved: 297, changes: 1, out: 2, waiting: 0 })
+    assert.match(outbox[0].body, /Pastor Dave Collins finished looking at “Sunday, December 7”: 297 look good, 2 left out, 1 needs changes/)
+    // Finishing again changes nothing.
+    assert.equal((await dave.api('POST', `/api/requests/${r.id}/finish`)).approved, 0)
+
+    const summary = (await counted(lead, 'GET', '/api/requests')).requests[0]
+    assert.equal(summary.status, 'changes')
+    assert.equal(summary.thumbs.length, 0)
+    assert.deepEqual(summary.reviewers.map((p) => [p.name, p.approved, p.changes, p.out, p.waiting]),
+      [['Pastor Dave Collins', 297, 1, 2, 0], ['Pastor Ruth Okafor', 0, 0, 0, 300]])
+
+    // Deleting all 300, with their files, still fits.
+    assert.equal(env.FILES.keys().length, 300)
+    await counted(lead, 'DELETE', `/api/requests/${r.id}`)
+    assert.deepEqual(env.FILES.keys(), [])
   } finally {
     done()
   }

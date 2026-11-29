@@ -1,11 +1,39 @@
 // Sending a file up: a screen-sized copy and a thumbnail are made here in the browser (so a pastor's phone
 // never loads a 40 MB original), then the original goes in 8 MB parts, three at a time, each tried again if
-// the connection drops.
+// the connection drops. A pastor swiping through 300 photos loads about 300 KB each, and the grid about 25 KB.
 
 import { api, ApiError } from './ui.js'
 
 const PHOTO = /\.(jpe?g|png|gif|webp|heic|heif|avif|tiff?)$/i
 const VIDEO = /\.(mp4|mov|m4v|webm|mkv|avi)$/i
+
+// Every file in what was dropped, folders opened all the way down, in the order the camera named them.
+// The entries have to be taken while the drop event is still running, so this is called from inside it.
+export function dropped(dataTransfer) {
+  const entries = [...(dataTransfer?.items || [])].map((i) => i.webkitGetAsEntry?.()).filter(Boolean)
+  const loose = [...(dataTransfer?.files || [])]
+  if (!entries.length) return Promise.resolve(usable(loose))
+  const out = []
+  const walk = async (entry) => {
+    if (entry.isFile) out.push(await new Promise((resolve, reject) => entry.file(resolve, reject)))
+    else if (entry.isDirectory) {
+      const reader = entry.createReader()
+      for (;;) {
+        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject))
+        if (!batch.length) break
+        for (const e of batch) await walk(e)
+      }
+    }
+  }
+  return Promise.all(entries.map(walk)).then(() => usable(out))
+}
+
+// Photos, videos and PDFs, without the hidden files cameras and computers leave in folders.
+export function usable(files) {
+  return files
+    .filter((f) => f.size > 0 && !f.name.startsWith('.') && (kindOf(f) !== 'file' || /\.pdf$/i.test(f.name)))
+    .sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, undefined, { numeric: true }))
+}
 
 export function kindOf(file) {
   if (file.type.startsWith('image/') || PHOTO.test(file.name)) return 'photo'
@@ -52,8 +80,8 @@ export async function prepare(file) {
         kind,
         width: bitmap.width,
         height: bitmap.height,
-        view: await scaled(bitmap, bitmap.width, bitmap.height, 2400, 0.86),
-        thumb: await scaled(bitmap, bitmap.width, bitmap.height, 480, 0.8)
+        view: await scaled(bitmap, bitmap.width, bitmap.height, 1800, 0.82),
+        thumb: await scaled(bitmap, bitmap.width, bitmap.height, 400, 0.76)
       }
       bitmap.close?.()
       return out
@@ -76,7 +104,7 @@ export async function prepare(file) {
         video.currentTime = Math.min(1.5, (video.duration || 0) * 0.1)
         await wait(video, 'seeked', 20000)
         out.view = await scaled(video, video.videoWidth, video.videoHeight, 1280, 0.82)
-        out.thumb = await scaled(video, video.videoWidth, video.videoHeight, 480, 0.8)
+        out.thumb = await scaled(video, video.videoWidth, video.videoHeight, 400, 0.76)
       }
       return out
     } catch {
@@ -126,12 +154,12 @@ async function tries(run, signal, times = 4) {
   }
 }
 
-export async function upload(requestId, file, { itemId = null, onProgress = () => {}, onPrepared = () => {}, signal } = {}) {
+export async function upload(requestId, file, { itemId = null, position = null, onProgress = () => {}, onPrepared = () => {}, signal } = {}) {
   onProgress(0, 'Getting it ready')
   const info = await prepare(file)
   onPrepared(info)
   const started = await api.post(`/api/requests/${requestId}/uploads`, {
-    name: file.name, type: typeOf(file), size: file.size, kind: info.kind, itemId
+    name: file.name, type: typeOf(file), size: file.size, kind: info.kind, itemId, position
   })
   const uid = started.id
   const stop = () => api.del(`/api/uploads/${uid}`).catch(() => {})

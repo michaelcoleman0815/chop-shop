@@ -18,21 +18,29 @@ const plainRow = (row) => (row ? { ...row } : null)
 
 export function d1(path = ':memory:') {
   const db = new DatabaseSync(path)
+  // How many statements have run, batches counted statement by statement, as D1's per-request limit counts them.
+  let queries = 0
   if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL')
   const statement = (sql, args = []) => ({
     sql,
     args,
     bind: (...next) => statement(sql, clean(next)),
     first: async (column) => {
+      queries++
       const row = plainRow(db.prepare(sql).get(...args))
       return row && column ? row[column] : row
     },
-    all: async () => ({ success: true, meta: {}, results: db.prepare(sql).all(...args).map(plainRow) }),
+    all: async () => {
+      queries++
+      return { success: true, meta: {}, results: db.prepare(sql).all(...args).map(plainRow) }
+    },
     run: async () => {
+      queries++
       const r = db.prepare(sql).run(...args)
       return { success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) }, results: [] }
     },
     now() {
+      queries++
       if (/^\s*(SELECT|WITH|PRAGMA)\b/i.test(sql)) return { success: true, meta: {}, results: db.prepare(sql).all(...args).map(plainRow) }
       const r = db.prepare(sql).run(...args)
       return { success: true, meta: { changes: Number(r.changes) }, results: [] }
@@ -53,7 +61,10 @@ export function d1(path = ':memory:') {
       }
     },
     exec: async (sql) => db.exec(sql),
-    close: () => db.close()
+    close: () => db.close(),
+    get queries() {
+      return queries
+    }
   }
 }
 

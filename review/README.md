@@ -3,13 +3,20 @@
 A page on its own address, **tlcmedia.cutalong.io**, where the TLC pastors look at photos and videos before they go
 out, and say if they look good.
 
-- **The media team** drags photos and videos into a review, picks which pastors should look, and sends it.
+- **The media team** drags a whole Sunday's folder into a review (hundreds of photos go up three at a time, in the
+  order the camera named them), picks which pastors should look, and sends it.
 - **Each pastor** gets a text or email with their own link. They tap it and they're in: no password, no app, no
   account. Their phone stays signed in after that.
-- **On their phone**, a pastor sees one photo or video at a time and taps **Looks good** or **Needs changes**. For
-  changes they can type, record a voice note, and tap the photo (or a paused video) to show the spot.
-- **The media team** sees every answer and note, with pins on the picture where the pastors pointed. They upload a
-  fixed version, and the pastors who were asked look at it again.
+- **A Sunday's photos** come as a grid. Every photo is fine to go out unless the pastor marks it: they scroll, tap a
+  photo to see it full screen, swipe through, and tap **Leave it out** or **Needs changes** on the few that need it.
+  **Finish** says the rest are fine, in one tap.
+- **A handful of things** (a sermon clip, a few graphics; ten or fewer) come one at a time instead, with two big
+  answers: **Looks good** or **Needs changes**.
+- **For changes** a pastor can type, record a voice note, and tap the photo (or a paused video) to show the spot.
+- **The media team** sees every answer and note, with pins on the picture where the pastors pointed, and can show just
+  the photos that are fine to post, left out, need changes or haven't been answered. **Download these** saves the
+  originals of what's showing into a folder (in Chrome or Edge; other browsers download them one by one). A fixed
+  version goes back to the pastors for one more look.
 
 It is separate from the Cutalong app: nothing here touches the desktop editor. A Cutalong export is just another video
 to drop in.
@@ -26,7 +33,12 @@ Plain HTML, CSS and JavaScript in `public/`, and Cloudflare Pages Functions for 
 | Cloudflare R2 (bound as `FILES`) | The photos, videos and voice notes |
 
 Uploads go up in 8 MB parts, so videos of several gigabytes work on Cloudflare's free plan. Each photo also gets a
-screen-sized copy and a thumbnail made in the uploader's browser, so a pastor's phone never downloads a 40 MB original.
+screen-sized copy (about 300 KB) and a thumbnail (about 25 KB) made in the uploader's browser, so a pastor's phone
+never downloads a 40 MB original: scrolling 300 thumbnails is about 7 MB.
+
+Cloudflare's free plan allows each request 50 database queries and 10 ms of the server's own time. Every request here
+stays inside that however big the review is: counting answers is done by the database, "the rest are fine" is one
+statement, and deleting a review of 300 photos takes a handful. `npm test` checks this on a 300-photo review.
 
 ## Putting it live
 

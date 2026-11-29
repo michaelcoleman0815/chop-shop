@@ -55,6 +55,8 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
       onerror: () => fallback('This photo can’t be shown in this browser. Download it to look at it.'),
       onclick: (event) => onPoint && onPoint({ ...where(event), t: null })
     })
+    // The small picture shows underneath while the screen-sized one arrives, so swiping never shows black.
+    if (v.thumb && v.view) img.style.setProperty('background-image', `url("${fileUrl(v.id, 'thumb')}")`)
     media = img
     frame.append(img)
     stage.append(frame)

@@ -81,16 +81,17 @@ export const SCHEMA = [
     type TEXT,
     size INTEGER NOT NULL,
     kind TEXT NOT NULL,
+    position REAL,
     has_view INTEGER NOT NULL DEFAULT 0,
     has_thumb INTEGER NOT NULL DEFAULT 0,
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
-  // "Looks good" or "Needs changes", one per person per version.
+  // "Looks good", "Needs changes" or "Leave this out", one per person per version.
   `CREATE TABLE IF NOT EXISTS decisions (
     version_id TEXT NOT NULL,
     person_id TEXT NOT NULL,
-    verdict TEXT NOT NULL CHECK (verdict IN ('approved', 'changes')),
+    verdict TEXT NOT NULL CHECK (verdict IN ('approved', 'changes', 'out')),
     at TEXT NOT NULL,
     PRIMARY KEY (version_id, person_id)
   )`,

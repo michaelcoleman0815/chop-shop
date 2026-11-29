@@ -122,12 +122,17 @@ export async function database(env) {
   return db
 }
 
-// "2 photos", "1 video", "3 things".
+// "2 photos", "1 video", "200 photos and 2 videos", "3 things".
 export function counted(items) {
-  const kinds = new Set(items.map((i) => i.kind))
-  const n = items.length
-  const word = kinds.size === 1 && kinds.has('photo') ? 'photo' : kinds.size === 1 && kinds.has('video') ? 'video' : 'thing'
-  return `${n} ${word}${n === 1 ? '' : 's'}`
+  return countWords(items.length, items.filter((i) => i.kind === 'photo').length, items.filter((i) => i.kind === 'video').length)
+}
+
+export function countWords(n, photos, videos) {
+  const many = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`
+  if (n && photos === n) return many(n, 'photo')
+  if (n && videos === n) return many(n, 'video')
+  if (n && photos + videos === n) return `${many(photos, 'photo')} and ${many(videos, 'video')}`
+  return many(n, 'thing')
 }
 
 export function firstName(name) {
