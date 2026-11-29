@@ -1,0 +1,113 @@
+# TLC Media review
+
+A page on its own address, **tlcmedia.cutalong.io**, where the TLC pastors look at photos and videos before they go
+out, and say if they look good.
+
+- **The media team** drags photos and videos into a review, picks which pastors should look, and sends it.
+- **Each pastor** gets a text or email with their own link. They tap it and they're in: no password, no app, no
+  account. Their phone stays signed in after that.
+- **On their phone**, a pastor sees one photo or video at a time and taps **Looks good** or **Needs changes**. For
+  changes they can type, record a voice note, and tap the photo (or a paused video) to show the spot.
+- **The media team** sees every answer and note, with pins on the picture where the pastors pointed. They upload a
+  fixed version, and the pastors who were asked look at it again.
+
+It is separate from the Cutalong app: nothing here touches the desktop editor. A Cutalong export is just another video
+to drop in.
+
+## What it's made of
+
+Plain HTML, CSS and JavaScript in `public/`, and Cloudflare Pages Functions for everything the page asks the server
+(`functions/` hands every request to `server/app.js`). No build step and no dependencies.
+
+| Where | What |
+| --- | --- |
+| Cloudflare Pages | The page and its Functions |
+| Cloudflare D1 (bound as `DB`) | People, reviews, answers and notes. The tables are made on the first visit |
+| Cloudflare R2 (bound as `FILES`) | The photos, videos and voice notes |
+
+Uploads go up in 8 MB parts, so videos of several gigabytes work on Cloudflare's free plan. Each photo also gets a
+screen-sized copy and a thumbnail made in the uploader's browser, so a pastor's phone never downloads a 40 MB original.
+
+## Putting it live
+
+You need the Cloudflare account that has the `cutalong.io` domain. About 15 minutes.
+
+1. **Make the database.** In the Cloudflare dashboard: *Storage & Databases → D1 → Create*. Name it `tlc-review`.
+2. **Make the file storage.** *R2 Object Storage → Create bucket*. Name it `tlc-review-files`. Leave it private
+   (don't turn on public access: the page hands files only to people who are signed in).
+3. **Make the Pages project.** *Workers & Pages → Create → Pages → Connect to Git*, and pick this repository.
+   - Production branch: `main`
+   - Root directory: `review`
+   - Build command: leave it empty
+   - Build output directory: `public`
+4. **Connect the database and storage.** In the new project: *Settings → Bindings → Add*.
+   - D1 database: variable name `DB`, database `tlc-review`
+   - R2 bucket: variable name `FILES`, bucket `tlc-review-files`
+5. **Set the setup code.** *Settings → Variables and Secrets → Add*: name `SETUP_CODE`, type *Secret*, and any value
+   only you know. It lets the first person in, once.
+6. **Give it its address.** *Custom domains → Set up a custom domain* → `tlcmedia.cutalong.io`. Cloudflare adds the
+   DNS record itself because `cutalong.io` is already on the account.
+7. **Deploy again** (*Deployments → Retry deployment*) so the bindings and the secret take effect.
+8. **Open tlcmedia.cutalong.io**, type the setup code and your name. You're on the media team. Add the pastors on the
+   People page and send each one their link.
+
+Cloudflare's free plan covers a church's use: Pages and its Functions are free up to 100,000 requests a day, D1 is
+free up to 5 GB, and R2 stores 10 GB free, then about 1.5 cents per GB a month, with no charge for downloads. Deleting a
+review deletes its files, so storage stays small if the team tidies up after each Sunday.
+
+## Sending texts and emails
+
+**With nothing set up**, the page sends nothing itself. When the media team sends a review or a link, the page shows a
+**Text from my phone** button for each pastor. On a phone it opens Messages with the text and the pastor's own link
+already written, so the text comes from someone the pastor knows. There's an **Email** button too, and
+**Copy message** for WhatsApp or anything else.
+
+**To send automatically**, add these in *Settings → Variables and Secrets* and deploy again. Either one, or both.
+
+| Name | What |
+| --- | --- |
+| `RESEND_API_KEY` | A key from [Resend](https://resend.com), for email. Verify `cutalong.io` there first |
+| `MAIL_FROM` | Who email comes from, for example `TLC Media <review@cutalong.io>` |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | A [Twilio](https://www.twilio.com) account and number, for texts |
+
+With these set, sending goes out on its own (a text when the pastor has a mobile number, otherwise email), a pastor who
+lost the text can ask for a new link from the page, and whoever sent a review hears when each pastor finishes. US
+carriers only deliver Twilio texts from a number registered for A2P 10DLC, which Twilio walks you through and which
+takes a few days; until then, the "Text from my phone" button works.
+
+## Who can see what
+
+- Nobody has a password. A link holds a long random key; the database keeps only a hash of it. Links stop working
+  after 60 days (`linkDays` in `review.config.mjs`). A phone that opened one stays signed in for 400 days after it
+  was last used.
+- On the People page, **Sign out everywhere** signs someone out on every device and stops every link they were sent.
+  **Remove** does that and takes them off the list.
+- Pastors see only the reviews they were asked to look at, after they're sent, and only their own answers and notes.
+  The media team sees everything.
+- Photos and videos are served only to people signed in who may see them, never cached publicly, and every page tells
+  search engines to stay away. These are photos of people in the church, children among them: delete a review once
+  it's posted.
+
+## The words and names
+
+`review.config.mjs` has the church's name (`TLC`), who messages come from (`TLC Media`), the country code for phone
+numbers, how long links last, and the largest upload. The words on the page are in `public/js/`.
+
+## Running it on your computer
+
+```bash
+cd review
+npm run serve              # http://localhost:4400, setup code "local", kept in review/.data/
+node scripts/serve.mjs --fresh --outbox   # start empty, and print texts and emails instead of sending them
+```
+
+The local server runs the same `server/app.js` on stand-ins for D1 (Node's own SQLite) and R2 (a folder). It needs
+Node 22.5 or later. For Cloudflare's own runtime: `npx wrangler pages dev public --d1 DB --r2 FILES`.
+
+## Tests
+
+```bash
+npm test             # the server: setup, links, uploads in parts, sending, answers, a fixed version, cleaning up
+npm run test:e2e     # the whole thing in Chromium: the team on a computer, a pastor on an iPhone (needs ffmpeg)
+node tests/e2e.mjs --shots shots/   # the same, saving a screenshot of each step
+```

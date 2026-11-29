@@ -1,0 +1,117 @@
+// The tables, made the first time the page runs on a database that doesn't have them yet, so setting up
+// Cloudflare is only "make a D1 database and bind it as DB". Every statement can run again safely.
+
+export const SCHEMA = [
+  // Everyone who can open the page: the media team, who upload and see every answer, and the pastors, who review.
+  `CREATE TABLE IF NOT EXISTS people (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('team', 'pastor')),
+    phone TEXT,
+    email TEXT,
+    created_at TEXT NOT NULL,
+    seen_at TEXT,
+    removed_at TEXT
+  )`,
+  // Sign-in links. Only a hash of each is kept, so the database alone can't sign anyone in.
+  `CREATE TABLE IF NOT EXISTS links (
+    hash TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL,
+    made_by TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT
+  )`,
+  // A phone or computer that opened a link and stays signed in. Again only a hash of the cookie.
+  `CREATE TABLE IF NOT EXISTS sessions (
+    hash TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    seen_at TEXT NOT NULL,
+    device TEXT
+  )`,
+  // A review: a set of photos and videos the media team wants the pastors to look at.
+  `CREATE TABLE IF NOT EXISTS requests (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    sent_at TEXT,
+    archived_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS reviewers (
+    request_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    told_at TEXT,
+    finished_at TEXT,
+    PRIMARY KEY (request_id, person_id)
+  )`,
+  // One photo, video or file in a review. Its picture is the newest of its versions.
+  `CREATE TABLE IF NOT EXISTS items (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    position REAL NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('photo', 'video', 'file')),
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS versions (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT,
+    size INTEGER,
+    width INTEGER,
+    height INTEGER,
+    duration REAL,
+    has_view INTEGER NOT NULL DEFAULT 0,
+    has_thumb INTEGER NOT NULL DEFAULT 0,
+    uploaded_by TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  // A file on its way up, in parts, before it becomes a version.
+  `CREATE TABLE IF NOT EXISTS uploads (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    item_id TEXT,
+    version_id TEXT NOT NULL,
+    r2_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT,
+    size INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    has_view INTEGER NOT NULL DEFAULT 0,
+    has_thumb INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  // "Looks good" or "Needs changes", one per person per version.
+  `CREATE TABLE IF NOT EXISTS decisions (
+    version_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('approved', 'changes')),
+    at TEXT NOT NULL,
+    PRIMARY KEY (version_id, person_id)
+  )`,
+  // What someone said: typed, spoken, or both, and where (x and y are 0 to 1 across the picture, t is seconds).
+  `CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    version_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    voice_type TEXT,
+    voice_seconds REAL,
+    x REAL,
+    y REAL,
+    t REAL,
+    created_at TEXT NOT NULL,
+    done_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS links_person ON links (person_id)`,
+  `CREATE INDEX IF NOT EXISTS sessions_person ON sessions (person_id)`,
+  `CREATE INDEX IF NOT EXISTS reviewers_person ON reviewers (person_id)`,
+  `CREATE INDEX IF NOT EXISTS items_request ON items (request_id, position)`,
+  `CREATE INDEX IF NOT EXISTS versions_item ON versions (item_id, number)`,
+  `CREATE INDEX IF NOT EXISTS notes_version ON notes (version_id, created_at)`
+]

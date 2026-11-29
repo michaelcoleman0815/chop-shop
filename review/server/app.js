@@ -1,0 +1,918 @@
+// Everything the review page asks of the server, in one router. Cloudflare runs it as Pages Functions
+// (functions/api and functions/in hand every request here); scripts/serve.mjs runs the same code locally.
+//
+// env.DB is a D1 database and env.FILES an R2 bucket. env.SETUP_CODE lets the first person in, once.
+// The rest of env is optional: the sending services in send.js.
+
+import config from '../review.config.mjs'
+import { channels, wording, byHand, deliver } from './send.js'
+import {
+  json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, firstName
+} from './util.js'
+
+const COOKIE = 'tlc'
+const SESSION_SECONDS = 400 * 24 * 3600
+const DAY = 24 * 3600 * 1000
+// Files go up in parts this size: under any upload limit Cloudflare has, over R2's 5 MB smallest part.
+const PART = 8 * 1024 * 1024
+const MAX_PART = 12 * 1024 * 1024
+const MAX_PREVIEW = 12 * 1024 * 1024
+const MAX_VOICE = 12 * 1024 * 1024
+const MAX_JSON = 64 * 1024
+
+// Shown inline in the page. Anything else is offered as a download, so an uploaded web page can't run here.
+const INLINE = /^(image\/(jpeg|png|gif|webp|avif|heic|heif)|video\/(mp4|quicktime|webm|x-m4v)|audio\/[\w.+-]+|application\/pdf)$/i
+
+const routes = []
+function route(method, path, run, who = 'signed') {
+  const re = new RegExp(`^${path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}/?$`)
+  routes.push({ method, re, run, who })
+}
+
+export async function handle(request, env = {}, ctx = {}) {
+  const url = new URL(request.url)
+  try {
+    let matched = false
+    for (const r of routes) {
+      const m = r.re.exec(url.pathname)
+      if (!m) continue
+      matched = true
+      if (r.method !== request.method && !(r.method === 'GET' && request.method === 'HEAD')) continue
+      if (request.method !== 'GET' && request.method !== 'HEAD') sameSite(request, url)
+      const db = await database(env)
+      const me = await signedIn(request, db)
+      if (r.who !== 'public' && !me) fail(401, 'signed-out', 'Open the link the media team sent you to sign in.')
+      if (r.who === 'team' && me.role !== 'team') fail(403, 'team-only', 'Only the media team can do that.')
+      const params = Object.fromEntries(Object.entries(m.groups || {}).map(([k, v]) => [k, decodeURIComponent(v)]))
+      return await r.run({ request, env, ctx, url, params, db, me })
+    }
+    if (matched) return json({ ok: false, error: 'method', message: 'That isn’t something this address does.' }, 405)
+    return json({ ok: false, error: 'not-found', message: 'There’s nothing at this address.' }, 404)
+  } catch (error) {
+    if (error instanceof Fail) return json({ ok: false, error: error.code, message: error.message }, error.status)
+    console.error(`review: ${request.method} ${url.pathname} failed (${error?.stack || error})`)
+    return json({ ok: false, error: 'broken', message: 'Something went wrong and nothing was saved. Try again in a minute.' }, 500)
+  }
+}
+
+// A write must come from this page, not from another site that happens to have the cookie.
+function sameSite(request, url) {
+  const origin = request.headers.get('Origin')
+  if (origin && origin !== url.origin) fail(403, 'cross-site', 'Use the review page itself for that.')
+  if (request.headers.get('Sec-Fetch-Site') === 'cross-site') fail(403, 'cross-site', 'Use the review page itself for that.')
+}
+
+async function body(request) {
+  if (!/^application\/json\b/i.test(request.headers.get('Content-Type') || '')) {
+    fail(415, 'not-json', 'The page sent something it shouldn’t have. Reload it and try again.')
+  }
+  const raw = await request.text()
+  if (raw.length > MAX_JSON) fail(413, 'too-large', 'That was too long to save.')
+  try {
+    const data = JSON.parse(raw || '{}')
+    return data && typeof data === 'object' ? data : {}
+  } catch {
+    fail(400, 'not-json', 'The page sent something it shouldn’t have. Reload it and try again.')
+  }
+}
+
+async function bytes(request, max) {
+  const declared = Number(request.headers.get('Content-Length'))
+  if (declared > max) fail(413, 'too-large', 'That part is larger than the page sends.')
+  const buffer = await request.arrayBuffer()
+  if (buffer.byteLength > max) fail(413, 'too-large', 'That part is larger than the page sends.')
+  return buffer
+}
+
+function files(env) {
+  if (!env.FILES) fail(503, 'no-storage', 'The review page isn’t connected to its file storage yet. The README says how.')
+  return env.FILES
+}
+
+// ---------- Who is asking ----------
+
+async function signedIn(request, db) {
+  const token = cookie(request, COOKIE)
+  if (!token || token.length > 128) return null
+  const hash = await sha256(token)
+  const row = await db.first(
+    `SELECT p.id, p.name, p.role, p.phone, p.email, s.seen_at AS session_seen
+     FROM sessions s JOIN people p ON p.id = s.person_id
+     WHERE s.hash = ? AND p.removed_at IS NULL`,
+    hash
+  )
+  if (!row) return null
+  if (Date.now() - Date.parse(row.session_seen) > 3600 * 1000) {
+    const at = now()
+    await db.batch([
+      ['UPDATE sessions SET seen_at = ? WHERE hash = ?', at, hash],
+      ['UPDATE people SET seen_at = ? WHERE id = ?', at, row.id]
+    ])
+  }
+  return { id: row.id, name: row.name, role: row.role, phone: row.phone, email: row.email, token, hash }
+}
+
+function sessionCookie(url, token, maxAge = SESSION_SECONDS) {
+  const secure = url.protocol === 'https:' ? '; Secure' : ''
+  return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`
+}
+
+async function startSession(db, personId, request) {
+  const token = secret()
+  const at = now()
+  await db.batch([
+    ['INSERT INTO sessions (hash, person_id, created_at, seen_at, device) VALUES (?, ?, ?, ?, ?)',
+      await sha256(token), personId, at, at, device(request)],
+    ['UPDATE people SET seen_at = ? WHERE id = ?', at, personId]
+  ])
+  return token
+}
+
+// "iPhone", "Android phone", "Mac": enough for the team to recognise which device is signed in.
+function device(request) {
+  const ua = request.headers.get('User-Agent') || ''
+  if (/iPhone/.test(ua)) return 'iPhone'
+  if (/iPad/.test(ua)) return 'iPad'
+  if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Android phone' : 'Android tablet'
+  if (/Macintosh/.test(ua)) return 'Mac'
+  if (/Windows/.test(ua)) return 'Windows computer'
+  if (/CrOS/.test(ua)) return 'Chromebook'
+  return 'Computer'
+}
+
+async function makeLink(db, url, person, { to = '/', by = null } = {}) {
+  const key = secret()
+  await db.run(
+    'INSERT INTO links (hash, person_id, made_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+    await sha256(key), person.id, by, now(), new Date(Date.now() + config.linkDays * DAY).toISOString()
+  )
+  return `${url.origin}/in/${key}${to && to !== '/' ? `?to=${encodeURIComponent(to)}` : ''}`
+}
+
+function safePath(value) {
+  const path = typeof value === 'string' ? value : ''
+  return path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/\\') && !path.startsWith('/in/') ? path : '/'
+}
+
+const person = (p) => p && { id: p.id, name: p.name, role: p.role, phone: p.phone || '', email: p.email || '' }
+
+// ---------- Signing in ----------
+
+// The link in a text or email. Opening it signs this phone in and goes where the link points.
+route('GET', '/in/:key', async ({ request, url, params, db }) => {
+  const to = safePath(url.searchParams.get('to'))
+  const hash = await sha256(params.key)
+  const link = await db.first(
+    `SELECT l.person_id, l.expires_at FROM links l JOIN people p ON p.id = l.person_id
+     WHERE l.hash = ? AND p.removed_at IS NULL`,
+    hash
+  )
+  const me = await signedIn(request, db)
+  if (!link || Date.parse(link.expires_at) < Date.now()) {
+    // An old link on a phone that is already signed in still goes where it pointed.
+    return me ? redirect(to) : redirect('/?link=old')
+  }
+  await db.run('UPDATE links SET used_at = ? WHERE hash = ?', now(), hash)
+  if (me && me.id === link.person_id) return redirect(to)
+  const token = await startSession(db, link.person_id, request)
+  return redirect(to, { 'Set-Cookie': sessionCookie(url, token) })
+}, 'public')
+
+route('GET', '/api/me', async ({ env, url, db, me }) => {
+  const nobody = me ? false : !(await db.first('SELECT id FROM people WHERE removed_at IS NULL LIMIT 1'))
+  return json(
+    {
+      ok: true,
+      me: person(me),
+      church: config.church,
+      team: config.team,
+      can: channels(env),
+      setup: nobody,
+      maxUploadMB: config.maxUploadMB,
+      maxVoiceSeconds: config.maxVoiceSeconds
+    },
+    200,
+    // Each visit keeps the phone signed in for another 400 days.
+    me ? { 'Set-Cookie': sessionCookie(url, me.token) } : {}
+  )
+}, 'public')
+
+// The very first person in: the media team lead, with the code set in Cloudflare.
+route('POST', '/api/setup', async ({ request, env, url, db }) => {
+  const data = await body(request)
+  if (await db.first('SELECT id FROM people WHERE removed_at IS NULL LIMIT 1')) {
+    fail(409, 'set-up', 'The review page is already set up. Ask the media team for a link.')
+  }
+  if (!env.SETUP_CODE) fail(503, 'no-code', 'Add SETUP_CODE to the Cloudflare project first. The README says how.')
+  if ((await sha256(text(data.code))) !== (await sha256(String(env.SETUP_CODE).trim()))) {
+    fail(403, 'wrong-code', 'That isn’t the setup code. Check it in the Cloudflare project’s settings.')
+  }
+  const fields = personFields(data)
+  const pid = id()
+  await db.run(
+    'INSERT INTO people (id, name, role, phone, email, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    pid, fields.name, 'team', fields.phone, fields.email, now()
+  )
+  const token = await startSession(db, pid, request)
+  const link = await makeLink(db, url, { id: pid }, { by: pid })
+  return json({ ok: true, me: { id: pid, ...fields, role: 'team' }, link }, 200, { 'Set-Cookie': sessionCookie(url, token) })
+}, 'public')
+
+route('POST', '/api/signout', async ({ url, db, me }) => {
+  await db.run('DELETE FROM sessions WHERE hash = ?', me.hash)
+  return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(url, '', 0) })
+})
+
+// "Send me a new link", for someone whose text is lost. Only works when sending is set up, and gives the
+// same answer whether or not the number is on the list.
+route('POST', '/api/link', async ({ request, env, url, db }) => {
+  const data = await body(request)
+  const can = channels(env)
+  if (!can.text && !can.email) fail(503, 'cannot-send', 'Ask the media team to send you a new link.')
+  const given = text(data.contact, 200)
+  const digits = given.replace(/\D/g, '')
+  const email = given.includes('@') ? given.toLowerCase() : ''
+  if (!email && digits.length < 7) fail(400, 'missing', 'Write your mobile number or email address.')
+  const people = await db.all('SELECT id, name, role, phone, email FROM people WHERE removed_at IS NULL')
+  const found = people.find((p) =>
+    email ? (p.email || '').toLowerCase() === email : (p.phone || '').replace(/\D/g, '').endsWith(digits.slice(-10))
+  )
+  if (found) {
+    const recent = await db.first(
+      "SELECT created_at FROM links WHERE person_id = ? AND made_by = 'self' ORDER BY created_at DESC LIMIT 1", found.id
+    )
+    if (!recent || Date.now() - Date.parse(recent.created_at) > 2 * 60 * 1000) {
+      const link = await makeLink(db, url, found, { by: 'self' })
+      const reach = email ? { ...found, phone: '' } : { ...found, email: '' }
+      await deliver(env, reach, wording('invite', { person: found, url: link }))
+    }
+  }
+  return json({ ok: true, message: 'If that’s on the media team’s list, a new link is on its way. It can take a minute.' })
+}, 'public')
+
+// ---------- People ----------
+
+function personFields(data, { partial = false } = {}) {
+  const out = {}
+  if (!partial || 'name' in data) {
+    out.name = text(data.name, 80)
+    if (!out.name) fail(400, 'no-name', 'Write a name first.')
+  }
+  if (!partial || 'phone' in data) {
+    out.phone = text(data.phone, 40)
+    if (out.phone && out.phone.replace(/\D/g, '').length < 7) fail(400, 'phone', 'That phone number looks too short.')
+  }
+  if (!partial || 'email' in data) {
+    out.email = text(data.email, 200).toLowerCase()
+    if (out.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(out.email)) fail(400, 'email', 'That email address looks incomplete.')
+  }
+  if (!partial || 'role' in data) {
+    out.role = data.role === 'team' ? 'team' : 'pastor'
+  }
+  return out
+}
+
+route('GET', '/api/people', async ({ db }) => {
+  const people = await db.all(
+    `SELECT p.id, p.name, p.role, p.phone, p.email, p.created_at, p.seen_at,
+       (SELECT COUNT(*) FROM sessions s WHERE s.person_id = p.id) AS devices,
+       (SELECT GROUP_CONCAT(DISTINCT s.device) FROM sessions s WHERE s.person_id = p.id) AS device_names
+     FROM people p WHERE p.removed_at IS NULL ORDER BY p.role DESC, p.name COLLATE NOCASE`
+  )
+  return json({ ok: true, people })
+}, 'team')
+
+route('POST', '/api/people', async ({ request, db }) => {
+  const fields = personFields(await body(request))
+  const pid = id()
+  await db.run(
+    'INSERT INTO people (id, name, role, phone, email, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    pid, fields.name, fields.role, fields.phone, fields.email, now()
+  )
+  return json({ ok: true, person: { id: pid, ...fields } })
+}, 'team')
+
+async function findPerson(db, pid) {
+  const p = await db.first('SELECT id, name, role, phone, email FROM people WHERE id = ? AND removed_at IS NULL', pid)
+  if (!p) fail(404, 'no-person', 'That person isn’t on the list any more.')
+  return p
+}
+
+async function teamLeft(db, without) {
+  const row = await db.first("SELECT COUNT(*) AS n FROM people WHERE role = 'team' AND removed_at IS NULL AND id != ?", without)
+  return row.n
+}
+
+route('PATCH', '/api/people/:id', async ({ request, db, params }) => {
+  const p = await findPerson(db, params.id)
+  const fields = personFields(await body(request), { partial: true })
+  if (fields.role === 'pastor' && p.role === 'team' && (await teamLeft(db, p.id)) === 0) {
+    fail(409, 'last-team', 'Someone has to stay on the media team. Add another team member first.')
+  }
+  const next = { ...p, ...fields }
+  await db.run('UPDATE people SET name = ?, role = ?, phone = ?, email = ? WHERE id = ?', next.name, next.role, next.phone, next.email, p.id)
+  return json({ ok: true, person: person(next) })
+}, 'team')
+
+route('DELETE', '/api/people/:id', async ({ db, params, me }) => {
+  const p = await findPerson(db, params.id)
+  if (p.id === me.id) fail(409, 'yourself', 'You can’t remove yourself. Ask another team member.')
+  await db.batch([
+    ['UPDATE people SET removed_at = ? WHERE id = ?', now(), p.id],
+    ['DELETE FROM sessions WHERE person_id = ?', p.id],
+    ['DELETE FROM links WHERE person_id = ?', p.id]
+  ])
+  return json({ ok: true })
+}, 'team')
+
+// A sign-in link for someone, to send now or by hand.
+route('POST', '/api/people/:id/link', async ({ request, env, url, db, params, me }) => {
+  const data = await body(request)
+  const p = await findPerson(db, params.id)
+  const link = await makeLink(db, url, p, { by: me.id })
+  const message = wording('invite', { person: p, url: link })
+  const sent = data.send ? await deliver(env, p, message) : null
+  return json({ ok: true, url: link, sent, ...byHand(p, message) })
+}, 'team')
+
+// Signs someone out on every phone and computer, and stops every link they were sent.
+route('POST', '/api/people/:id/signout', async ({ url, db, params, me }) => {
+  const p = await findPerson(db, params.id)
+  await db.batch([['DELETE FROM sessions WHERE person_id = ?', p.id], ['DELETE FROM links WHERE person_id = ?', p.id]])
+  return json({ ok: true }, 200, p.id === me.id ? { 'Set-Cookie': sessionCookie(url, '', 0) } : {})
+}, 'team')
+
+// ---------- Reviews ----------
+
+const CURRENT = 'v.number = (SELECT MAX(v2.number) FROM versions v2 WHERE v2.item_id = i.id)'
+
+// Who has said what on the newest version of each item, read for many reviews at once.
+async function readSummaries(db, scope, args) {
+  const [requests, items, reviewers, decisions, notes] = await db.batch([
+    [`SELECT r.* FROM requests r WHERE ${scope} ORDER BY COALESCE(r.sent_at, r.created_at) DESC LIMIT 300`, ...args],
+    [`SELECT i.id, i.request_id, i.kind, i.position, v.id AS version_id, v.has_thumb
+      FROM requests r JOIN items i ON i.request_id = r.id JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+      WHERE ${scope}`, ...args],
+    [`SELECT rv.request_id, rv.told_at, rv.finished_at, p.id, p.name, p.role
+      FROM requests r JOIN reviewers rv ON rv.request_id = r.id JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL
+      WHERE ${scope}`, ...args],
+    [`SELECT d.version_id, d.person_id, d.verdict
+      FROM requests r JOIN items i ON i.request_id = r.id JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+      JOIN decisions d ON d.version_id = v.id WHERE ${scope}`, ...args],
+    [`SELECT n.version_id, COUNT(*) AS open
+      FROM requests r JOIN items i ON i.request_id = r.id JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+      JOIN notes n ON n.version_id = v.id AND n.done_at IS NULL WHERE ${scope} GROUP BY n.version_id`, ...args]
+  ]).then((results) => results.map((r) => r.results || []))
+  return requests.map((r) => summarize(r, items, reviewers, decisions, notes))
+}
+
+function summarize(r, allItems, allReviewers, allDecisions, allNotes) {
+  const items = allItems.filter((i) => i.request_id === r.id).sort((a, b) => a.position - b.position)
+  const versionIds = new Set(items.map((i) => i.version_id))
+  const decisions = allDecisions.filter((d) => versionIds.has(d.version_id))
+  const reviewers = allReviewers
+    .filter((p) => p.request_id === r.id)
+    .map((p) => {
+      const mine = decisions.filter((d) => d.person_id === p.id)
+      const approved = mine.filter((d) => d.verdict === 'approved').length
+      const changes = mine.filter((d) => d.verdict === 'changes').length
+      return { id: p.id, name: p.name, role: p.role, toldAt: p.told_at, approved, changes, waiting: items.length - approved - changes }
+    })
+    .sort((a, b) => a.name.localeCompare(b.name))
+  const openNotes = allNotes.filter((n) => versionIds.has(n.version_id)).reduce((sum, n) => sum + n.open, 0)
+  return {
+    id: r.id,
+    title: r.title,
+    note: r.note,
+    createdAt: r.created_at,
+    sentAt: r.sent_at,
+    archivedAt: r.archived_at,
+    things: counted(items),
+    count: items.length,
+    thumbs: items.filter((i) => i.has_thumb).slice(0, 4).map((i) => i.version_id),
+    reviewers,
+    openNotes,
+    status: status(r, items, reviewers)
+  }
+}
+
+function status(r, items, reviewers) {
+  if (!r.sent_at) return 'draft'
+  if (!items.length || !reviewers.length) return 'waiting'
+  if (reviewers.some((p) => p.changes)) return 'changes'
+  if (reviewers.every((p) => p.approved === items.length)) return 'approved'
+  return 'waiting'
+}
+
+route('GET', '/api/requests', async ({ url, db, me }) => {
+  if (me.role === 'team') {
+    // A review started and left empty for a day is tidied away.
+    await db.run(
+      `DELETE FROM requests WHERE sent_at IS NULL AND created_at < ? AND NOT EXISTS (SELECT 1 FROM items i WHERE i.request_id = requests.id)
+       AND NOT EXISTS (SELECT 1 FROM uploads u WHERE u.request_id = requests.id)`,
+      new Date(Date.now() - DAY).toISOString()
+    )
+    const archived = url.searchParams.get('archived') === '1'
+    const list = await readSummaries(db, archived ? 'r.archived_at IS NOT NULL' : 'r.archived_at IS NULL', [])
+    return json({ ok: true, requests: list })
+  }
+  const list = await readSummaries(
+    db,
+    'r.sent_at IS NOT NULL AND r.archived_at IS NULL AND EXISTS (SELECT 1 FROM reviewers x WHERE x.request_id = r.id AND x.person_id = ?)',
+    [me.id]
+  )
+  // A pastor sees their own progress, not everyone's.
+  return json({
+    ok: true,
+    requests: list.map(({ reviewers, openNotes, ...r }) => {
+      const mine = reviewers.find((p) => p.id === me.id) || { approved: 0, changes: 0, waiting: r.count }
+      return { ...r, mine: { approved: mine.approved, changes: mine.changes, waiting: mine.waiting } }
+    })
+  })
+})
+
+route('POST', '/api/requests', async ({ request, db, me }) => {
+  const data = await body(request)
+  const rid = id()
+  const pastors = await db.all("SELECT id FROM people WHERE role = 'pastor' AND removed_at IS NULL")
+  await db.batch([
+    ['INSERT INTO requests (id, title, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)', rid, text(data.title, 120), '', me.id, now()],
+    // Every pastor is asked by default; the team can take anyone off before sending.
+    ...pastors.map((p) => ['INSERT INTO reviewers (request_id, person_id) VALUES (?, ?)', rid, p.id])
+  ])
+  return json({ ok: true, id: rid })
+}, 'team')
+
+async function findRequest(db, rid, me) {
+  const r = await db.first('SELECT * FROM requests WHERE id = ?', rid)
+  if (r && me.role === 'team') return r
+  if (r && r.sent_at && !r.archived_at && (await isReviewer(db, rid, me.id))) return r
+  fail(404, 'no-request', 'This review isn’t here any more. The media team may have finished with it.')
+}
+
+async function isReviewer(db, rid, pid) {
+  return Boolean(await db.first('SELECT 1 AS yes FROM reviewers WHERE request_id = ? AND person_id = ?', rid, pid))
+}
+
+route('GET', '/api/requests/:id', async ({ db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  const team = me.role === 'team'
+  const [items, versions, reviewers, decisions, notes] = await db.batch([
+    ['SELECT id, kind, position, created_at FROM items WHERE request_id = ? ORDER BY position', r.id],
+    [`SELECT v.* FROM versions v JOIN items i ON i.id = v.item_id WHERE i.request_id = ? ORDER BY v.number`, r.id],
+    [`SELECT rv.told_at, rv.finished_at, p.id, p.name, p.role, p.phone, p.email
+      FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL WHERE rv.request_id = ? ORDER BY p.name COLLATE NOCASE`, r.id],
+    [`SELECT d.* FROM decisions d JOIN versions v ON v.id = d.version_id JOIN items i ON i.id = v.item_id WHERE i.request_id = ?`, r.id],
+    [`SELECT n.*, p.name AS person_name, p.role AS person_role FROM notes n JOIN versions v ON v.id = n.version_id
+      JOIN items i ON i.id = v.item_id JOIN people p ON p.id = n.person_id WHERE i.request_id = ? ORDER BY n.created_at`, r.id]
+  ]).then((results) => results.map((x) => x.results || []))
+
+  const shapeNote = (n) => ({
+    id: n.id, by: { id: n.person_id, name: n.person_name, role: n.person_role }, text: n.text,
+    voice: n.voice_type ? { type: n.voice_type, seconds: n.voice_seconds } : null,
+    x: n.x, y: n.y, t: n.t, at: n.created_at, done: Boolean(n.done_at), mine: n.person_id === me.id
+  })
+  const shapeVersion = (v) => ({
+    id: v.id, number: v.number, name: v.name, type: v.type, size: v.size, width: v.width, height: v.height,
+    duration: v.duration, view: Boolean(v.has_view), thumb: Boolean(v.has_thumb), at: v.created_at,
+    decisions: decisions.filter((d) => d.version_id === v.id && (team || d.person_id === me.id))
+      .map((d) => ({ by: d.person_id, verdict: d.verdict, at: d.at })),
+    notes: notes.filter((n) => n.version_id === v.id && (team || n.person_id === me.id)).map(shapeNote)
+  })
+  const shaped = items.map((i) => {
+    const all = versions.filter((v) => v.item_id === i.id).map(shapeVersion)
+    return { id: i.id, kind: i.kind, current: all[all.length - 1], earlier: team ? all.slice(0, -1).reverse() : [] }
+  }).filter((i) => i.current)
+
+  const progress = (pid) => {
+    const said = shaped.map((i) => i.current.decisions.find((d) => d.by === pid)?.verdict)
+    return {
+      approved: said.filter((v) => v === 'approved').length,
+      changes: said.filter((v) => v === 'changes').length,
+      waiting: said.filter((v) => !v).length
+    }
+  }
+  return json({
+    ok: true,
+    request: {
+      id: r.id, title: r.title, note: r.note, createdAt: r.created_at, sentAt: r.sent_at, archivedAt: r.archived_at,
+      things: counted(shaped)
+    },
+    // A pastor sees the request and their own answers; the team sees who else was asked and every answer.
+    reviewers: team
+      ? reviewers.map((p) => ({ ...person(p), toldAt: p.told_at, finishedAt: p.finished_at, ...progress(p.id) }))
+      : [],
+    reviewing: await isReviewer(db, r.id, me.id),
+    items: shaped
+  })
+})
+
+route('PATCH', '/api/requests/:id', async ({ request, db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  const data = await body(request)
+  const writes = []
+  if ('title' in data) writes.push(['UPDATE requests SET title = ? WHERE id = ?', text(data.title, 120), r.id])
+  if ('note' in data) writes.push(['UPDATE requests SET note = ? WHERE id = ?', text(data.note, 2000), r.id])
+  if ('archived' in data) writes.push(['UPDATE requests SET archived_at = ? WHERE id = ?', data.archived ? now() : null, r.id])
+  if (Array.isArray(data.reviewers)) {
+    const wanted = new Set(data.reviewers.filter((x) => typeof x === 'string').slice(0, 100))
+    const people = await db.all('SELECT id FROM people WHERE removed_at IS NULL')
+    const valid = people.map((p) => p.id).filter((pid) => wanted.has(pid))
+    const current = (await db.all('SELECT person_id FROM reviewers WHERE request_id = ?', r.id)).map((x) => x.person_id)
+    for (const pid of valid) if (!current.includes(pid)) writes.push(['INSERT INTO reviewers (request_id, person_id) VALUES (?, ?)', r.id, pid])
+    for (const pid of current) if (!valid.includes(pid)) writes.push(['DELETE FROM reviewers WHERE request_id = ? AND person_id = ?', r.id, pid])
+  }
+  if (writes.length) await db.batch(writes)
+  return json({ ok: true })
+}, 'team')
+
+route('DELETE', '/api/requests/:id', async ({ env, db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  const versions = await db.all('SELECT v.id FROM versions v JOIN items i ON i.id = v.item_id WHERE i.request_id = ?', r.id)
+  await removeVersions(env, db, versions.map((v) => v.id))
+  const uploads = await db.all('SELECT * FROM uploads WHERE request_id = ?', r.id)
+  for (const u of uploads) await abortUpload(env, db, u)
+  await db.batch([
+    ['DELETE FROM items WHERE request_id = ?', r.id],
+    ['DELETE FROM reviewers WHERE request_id = ?', r.id],
+    ['DELETE FROM requests WHERE id = ?', r.id]
+  ])
+  return json({ ok: true })
+}, 'team')
+
+// Sends the review to the pastors, or reminds the ones named. Each gets their own link to it.
+route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  const data = await body(request)
+  const items = await db.all('SELECT kind FROM items WHERE request_id = ?', r.id)
+  if (!items.length) fail(409, 'empty', 'Add at least one photo or video first.')
+  const reviewers = await db.all(
+    `SELECT p.id, p.name, p.role, p.phone, p.email, rv.told_at FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL
+     WHERE rv.request_id = ?`, r.id
+  )
+  if (!reviewers.length) fail(409, 'nobody', 'Choose who should look at this first.')
+  const only = Array.isArray(data.only) ? new Set(data.only) : null
+  const first = !r.sent_at
+  const at = now()
+  if (first) await db.run('UPDATE requests SET sent_at = ? WHERE id = ?', at, r.id)
+  const results = []
+  for (const p of reviewers.filter((x) => !only || only.has(x.id))) {
+    const link = await makeLink(db, url, p, { to: `/r/${r.id}`, by: me.id })
+    const message = wording(p.told_at ? 'reminder' : 'review', { person: p, url: link, title: r.title, things: counted(items) })
+    const sent = data.auto ? await deliver(env, p, message) : null
+    await db.run('UPDATE reviewers SET told_at = ? WHERE request_id = ? AND person_id = ?', at, r.id, p.id)
+    results.push({ person: person(p), url: link, sent, ...byHand(p, message) })
+  }
+  return json({ ok: true, sentAt: r.sent_at || at, results })
+}, 'team')
+
+// ---------- Uploading ----------
+
+route('POST', '/api/requests/:id/uploads', async ({ request, env, db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  const data = await body(request)
+  const name = text(data.name, 200) || 'Untitled'
+  const size = number(data.size)
+  if (!size || size < 1) fail(400, 'empty-file', `“${name}” is empty.`)
+  if (size > config.maxUploadMB * 1024 * 1024) fail(413, 'too-large', `“${name}” is larger than ${config.maxUploadMB} MB.`)
+  const kind = ['photo', 'video', 'file'].includes(data.kind) ? data.kind : 'file'
+  let itemId = null
+  if (data.itemId) {
+    const item = await db.first('SELECT id FROM items WHERE id = ? AND request_id = ?', String(data.itemId), r.id)
+    if (!item) fail(404, 'no-item', 'That photo or video isn’t in this review any more.')
+    itemId = item.id
+  }
+  const type = text(data.type, 100).toLowerCase() || 'application/octet-stream'
+  const versionId = id()
+  const multipart = await files(env).createMultipartUpload(`v/${versionId}/original`, { httpMetadata: { contentType: type } })
+  const uid = id()
+  await db.run(
+    `INSERT INTO uploads (id, request_id, item_id, version_id, r2_id, name, type, size, kind, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    uid, r.id, itemId, versionId, multipart.uploadId, name, type, size, kind, me.id, now()
+  )
+  return json({ ok: true, id: uid, partSize: PART, parts: Math.ceil(size / PART) })
+}, 'team')
+
+async function findUpload(db, uid) {
+  const u = await db.first('SELECT * FROM uploads WHERE id = ?', uid)
+  if (!u) fail(404, 'no-upload', 'That upload was stopped. Drop the file in again.')
+  return u
+}
+
+route('PUT', '/api/uploads/:id/part/:n', async ({ request, env, db, params }) => {
+  const u = await findUpload(db, params.id)
+  const n = Number(params.n)
+  if (!Number.isInteger(n) || n < 1 || n > Math.ceil(u.size / PART)) fail(400, 'part', 'That part isn’t one this file has.')
+  const buffer = await bytes(request, MAX_PART)
+  const multipart = files(env).resumeMultipartUpload(`v/${u.version_id}/original`, u.r2_id)
+  const part = await multipart.uploadPart(n, buffer)
+  return json({ ok: true, n: part.partNumber, etag: part.etag })
+}, 'team')
+
+// The page makes a picture to show on screen and a small one for lists, in the browser, while the original
+// goes up. A pastor's phone then never has to load a 40 MB photo.
+for (const which of ['view', 'thumb']) {
+  route('PUT', `/api/uploads/:id/${which}`, async ({ request, env, db, params }) => {
+    const u = await findUpload(db, params.id)
+    const buffer = await bytes(request, MAX_PREVIEW)
+    if (!/^image\/(jpeg|webp|png)$/.test(request.headers.get('Content-Type') || '')) fail(415, 'not-image', 'A preview has to be a picture.')
+    await files(env).put(`v/${u.version_id}/${which}`, buffer, { httpMetadata: { contentType: request.headers.get('Content-Type') } })
+    await db.run(`UPDATE uploads SET has_${which} = 1 WHERE id = ?`, u.id)
+    return json({ ok: true })
+  }, 'team')
+}
+
+route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) => {
+  const u = await findUpload(db, params.id)
+  const data = await body(request)
+  const parts = (Array.isArray(data.parts) ? data.parts : [])
+    .map((p) => ({ partNumber: Number(p.n), etag: String(p.etag || '') }))
+    .filter((p) => Number.isInteger(p.partNumber) && p.etag)
+    .sort((a, b) => a.partNumber - b.partNumber)
+  if (parts.length !== Math.ceil(u.size / PART)) fail(400, 'parts', 'Some of the file didn’t arrive. Drop it in again.')
+  const multipart = files(env).resumeMultipartUpload(`v/${u.version_id}/original`, u.r2_id)
+  const object = await multipart.complete(parts)
+  if (object.size !== u.size) {
+    await files(env).delete(`v/${u.version_id}/original`)
+    fail(400, 'size', 'The file arrived a different size than it left. Drop it in again.')
+  }
+  const at = now()
+  let itemId = u.item_id
+  const writes = []
+  if (itemId && !(await db.first('SELECT id FROM items WHERE id = ?', itemId))) itemId = null
+  if (!itemId) {
+    itemId = id()
+    const last = await db.first('SELECT MAX(position) AS p FROM items WHERE request_id = ?', u.request_id)
+    writes.push(['INSERT INTO items (id, request_id, position, kind, created_at) VALUES (?, ?, ?, ?, ?)', itemId, u.request_id, (last?.p ?? 0) + 1, u.kind, at])
+  } else {
+    // A fixed version: everyone looks again, so nobody is finished with this review until they have.
+    writes.push(['UPDATE items SET kind = ? WHERE id = ?', u.kind, itemId])
+    writes.push(['UPDATE reviewers SET finished_at = NULL WHERE request_id = ?', u.request_id])
+  }
+  const prior = await db.first('SELECT MAX(number) AS n FROM versions WHERE item_id = ?', itemId)
+  const width = number(data.width)
+  const height = number(data.height)
+  const duration = number(data.duration)
+  writes.push([
+    `INSERT INTO versions (id, item_id, number, name, type, size, width, height, duration, has_view, has_thumb, uploaded_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    u.version_id, itemId, (prior?.n ?? 0) + 1, u.name, u.type, u.size,
+    width && Math.round(width), height && Math.round(height), duration, u.has_view, u.has_thumb, me.id, at
+  ])
+  writes.push(['DELETE FROM uploads WHERE id = ?', u.id])
+  await db.batch(writes)
+  return json({ ok: true, itemId, versionId: u.version_id })
+}, 'team')
+
+async function abortUpload(env, db, u) {
+  try {
+    await files(env).resumeMultipartUpload(`v/${u.version_id}/original`, u.r2_id).abort()
+  } catch {
+    // Already finished or already gone.
+  }
+  await files(env).delete([`v/${u.version_id}/view`, `v/${u.version_id}/thumb`])
+  await db.run('DELETE FROM uploads WHERE id = ?', u.id)
+}
+
+route('DELETE', '/api/uploads/:id', async ({ env, db, params }) => {
+  await abortUpload(env, db, await findUpload(db, params.id))
+  return json({ ok: true })
+}, 'team')
+
+async function removeVersions(env, db, versionIds) {
+  if (!versionIds.length) return
+  const voices = []
+  for (const vid of versionIds) {
+    for (const n of await db.all('SELECT id FROM notes WHERE version_id = ? AND voice_type IS NOT NULL', vid)) voices.push(`n/${n.id}/voice`)
+  }
+  const keys = versionIds.flatMap((vid) => [`v/${vid}/original`, `v/${vid}/view`, `v/${vid}/thumb`]).concat(voices)
+  for (let i = 0; i < keys.length; i += 900) await files(env).delete(keys.slice(i, i + 900))
+  await db.batch(versionIds.flatMap((vid) => [
+    ['DELETE FROM notes WHERE version_id = ?', vid],
+    ['DELETE FROM decisions WHERE version_id = ?', vid],
+    ['DELETE FROM versions WHERE id = ?', vid]
+  ]))
+}
+
+route('DELETE', '/api/items/:id', async ({ env, db, params }) => {
+  const item = await db.first('SELECT id FROM items WHERE id = ?', params.id)
+  if (!item) return json({ ok: true })
+  const versions = await db.all('SELECT id FROM versions WHERE item_id = ?', item.id)
+  await removeVersions(env, db, versions.map((v) => v.id))
+  await db.run('DELETE FROM items WHERE id = ?', item.id)
+  return json({ ok: true })
+}, 'team')
+
+// ---------- Looking ----------
+
+// The version, its item and its review, if this person may see it.
+async function findVersion(db, vid, me) {
+  const v = await db.first(
+    `SELECT v.*, i.request_id, i.kind, (SELECT MAX(number) FROM versions x WHERE x.item_id = v.item_id) AS newest
+     FROM versions v JOIN items i ON i.id = v.item_id WHERE v.id = ?`,
+    vid
+  )
+  if (!v) fail(404, 'no-version', 'This photo or video isn’t here any more.')
+  await findRequest(db, v.request_id, me)
+  return v
+}
+
+route('GET', '/api/files/:version/:which', async ({ request, env, url, db, params, me }) => {
+  if (!['original', 'view', 'thumb'].includes(params.which)) fail(404, 'not-found', 'There’s nothing at this address.')
+  const v = await findVersion(db, params.version, me)
+  const download = url.searchParams.get('download') === '1'
+  return serve(request, env, `v/${v.id}/${params.which}`, {
+    name: params.which === 'original' ? v.name : `${v.name.replace(/\.[^.]+$/, '')}-${params.which}.jpg`,
+    download
+  })
+})
+
+async function serve(request, env, key, { name, download }) {
+  const bucket = files(env)
+  const head = await bucket.head(key)
+  if (!head) return json({ ok: false, error: 'not-found', message: 'That file isn’t here any more.' }, 404)
+  const type = head.httpMetadata?.contentType || 'application/octet-stream'
+  const inline = INLINE.test(type) && !download
+  const headers = {
+    'Content-Type': inline || download ? type : 'application/octet-stream',
+    'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(name)}`,
+    'Accept-Ranges': 'bytes',
+    // A version's files never change (a fix is a new version), so a phone can keep them.
+    'Cache-Control': 'private, max-age=31536000, immutable',
+    'Content-Security-Policy': "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox",
+    'X-Content-Type-Options': 'nosniff',
+    'X-Robots-Tag': 'noindex, nofollow',
+    'Referrer-Policy': 'no-referrer',
+    ETag: head.httpEtag
+  }
+  if (request.headers.get('If-None-Match') === head.httpEtag) return plain(null, 304, headers)
+  const size = head.size
+  const range = parseRange(request.headers.get('Range'), size)
+  if (range === 'bad') return plain(null, 416, { ...headers, 'Content-Range': `bytes */${size}` })
+  if (request.method === 'HEAD') return plain(null, 200, { ...headers, 'Content-Length': String(size) })
+  if (range) {
+    const object = await bucket.get(key, { range: { offset: range.start, length: range.end - range.start + 1 } })
+    return plain(object.body, 206, {
+      ...headers, 'Content-Length': String(range.end - range.start + 1), 'Content-Range': `bytes ${range.start}-${range.end}/${size}`
+    })
+  }
+  const object = await bucket.get(key)
+  return plain(object.body, 200, { ...headers, 'Content-Length': String(size) })
+}
+
+export function parseRange(header, size) {
+  if (!header) return null
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!m || (m[1] === '' && m[2] === '')) return 'bad'
+  let start
+  let end
+  if (m[1] === '') {
+    const suffix = Number(m[2])
+    if (!suffix) return 'bad'
+    start = Math.max(0, size - suffix)
+    end = size - 1
+  } else {
+    start = Number(m[1])
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1)
+  }
+  if (start > end || start >= size) return 'bad'
+  return { start, end }
+}
+
+// ---------- Answering ----------
+
+async function answerable(db, vid, me) {
+  const v = await findVersion(db, vid, me)
+  if (v.number !== v.newest) fail(409, 'old-version', 'There’s a newer version of this one. Reload the page to see it.')
+  return v
+}
+
+// When someone has answered every item, the person who sent the review hears about it, if sending is set up.
+async function maybeFinished(env, ctx, db, url, v, me) {
+  const r = await db.first('SELECT * FROM requests WHERE id = ?', v.request_id)
+  const rows = await db.all(
+    `SELECT v.id, d.verdict FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+     LEFT JOIN decisions d ON d.version_id = v.id AND d.person_id = ? WHERE i.request_id = ?`,
+    me.id, r.id
+  )
+  const done = rows.length > 0 && rows.every((x) => x.verdict)
+  const reviewer = await db.first('SELECT finished_at FROM reviewers WHERE request_id = ? AND person_id = ?', r.id, me.id)
+  if (!reviewer) return done
+  if (!done) {
+    if (reviewer.finished_at) await db.run('UPDATE reviewers SET finished_at = NULL WHERE request_id = ? AND person_id = ?', r.id, me.id)
+    return false
+  }
+  if (reviewer.finished_at) return true
+  await db.run('UPDATE reviewers SET finished_at = ? WHERE request_id = ? AND person_id = ?', now(), r.id, me.id)
+  const good = rows.filter((x) => x.verdict === 'approved').length
+  const changes = rows.length - good
+  const sender = await db.first('SELECT id, name, phone, email FROM people WHERE id = ? AND removed_at IS NULL', r.created_by)
+  const can = channels(env)
+  if (sender && sender.id !== me.id && (can.email || can.text)) {
+    const said = changes ? `${good} look good, ${changes} need${changes === 1 ? 's' : ''} changes` : `all ${rows.length} look good`
+    const message = {
+      subject: `${firstName(me.name)} finished “${r.title || 'a review'}”`,
+      body: `${me.name} finished looking at “${r.title || 'a review'}”: ${said}.\n${url.origin}/r/${r.id}`
+    }
+    const sending = deliver(env, sender, message)
+    if (ctx.waitUntil) ctx.waitUntil(sending)
+    else await sending
+  }
+  return true
+}
+
+route('PUT', '/api/versions/:id/decision', async ({ request, env, ctx, url, db, params, me }) => {
+  const v = await answerable(db, params.id, me)
+  if (!(await isReviewer(db, v.request_id, me.id))) fail(403, 'not-asked', 'You weren’t asked to review this one.')
+  const data = await body(request)
+  const verdict = data.verdict === 'approved' || data.verdict === 'changes' ? data.verdict : null
+  if (verdict) {
+    await db.run(
+      `INSERT INTO decisions (version_id, person_id, verdict, at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (version_id, person_id) DO UPDATE SET verdict = excluded.verdict, at = excluded.at`,
+      v.id, me.id, verdict, now()
+    )
+  } else {
+    await db.run('DELETE FROM decisions WHERE version_id = ? AND person_id = ?', v.id, me.id)
+  }
+  const finished = await maybeFinished(env, ctx, db, url, v, me)
+  return json({ ok: true, verdict, finished })
+}, 'signed')
+
+route('POST', '/api/versions/:id/notes', async ({ request, env, ctx, url, db, params, me }) => {
+  const v = await answerable(db, params.id, me)
+  const reviewer = await isReviewer(db, v.request_id, me.id)
+  if (!reviewer && me.role !== 'team') fail(403, 'not-asked', 'You weren’t asked to review this one.')
+  if (!/^multipart\/form-data\b/i.test(request.headers.get('Content-Type') || '')) fail(415, 'not-form', 'Reload the page and try again.')
+  if (Number(request.headers.get('Content-Length')) > MAX_VOICE + MAX_JSON) fail(413, 'too-large', 'That voice note is too long to save.')
+  const form = await request.formData()
+  const said = text(form.get('text'), 4000)
+  const voice = form.get('voice')
+  const hasVoice = voice && typeof voice === 'object' && voice.size > 0
+  if (!said && !hasVoice) fail(400, 'empty', 'Type something or record a voice note first.')
+  if (hasVoice && voice.size > MAX_VOICE) fail(413, 'too-large', 'That voice note is too long to save.')
+  const voiceType = hasVoice ? String(voice.type || 'audio/webm').split(';')[0].toLowerCase() : null
+  if (hasVoice && !/^audio\/[\w.+-]+$/.test(voiceType)) fail(415, 'not-audio', 'That voice note didn’t record properly. Try again.')
+  const seconds = number(form.get('seconds'))
+  const nid = id()
+  if (hasVoice) await files(env).put(`n/${nid}/voice`, await voice.arrayBuffer(), { httpMetadata: { contentType: voiceType } })
+  const x = fraction(form.get('x'))
+  const y = fraction(form.get('y'))
+  const t = number(form.get('t'))
+  const at = now()
+  const writes = [[
+    `INSERT INTO notes (id, version_id, person_id, text, voice_type, voice_seconds, x, y, t, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    nid, v.id, me.id, said, voiceType, seconds && Math.min(seconds, config.maxVoiceSeconds + 5),
+    x !== null && y !== null ? x : null, x !== null && y !== null ? y : null, t !== null && t >= 0 ? t : null, at
+  ]]
+  // A note from someone asked to review, who hadn't answered yet, means it needs changes.
+  if (reviewer) {
+    writes.push([
+      `INSERT INTO decisions (version_id, person_id, verdict, at) VALUES (?, ?, 'changes', ?) ON CONFLICT (version_id, person_id) DO NOTHING`,
+      v.id, me.id, at
+    ])
+  }
+  await db.batch(writes)
+  const decision = await db.first('SELECT verdict FROM decisions WHERE version_id = ? AND person_id = ?', v.id, me.id)
+  const finished = reviewer ? await maybeFinished(env, ctx, db, url, v, me) : false
+  return json({
+    ok: true,
+    note: {
+      id: nid, by: { id: me.id, name: me.name, role: me.role }, text: said, voice: hasVoice ? { type: voiceType, seconds } : null,
+      x: x !== null && y !== null ? x : null, y: x !== null && y !== null ? y : null, t: t !== null && t >= 0 ? t : null,
+      at, done: false, mine: true
+    },
+    verdict: decision?.verdict || null,
+    finished
+  })
+})
+
+async function findNote(db, nid, me) {
+  const n = await db.first('SELECT * FROM notes WHERE id = ?', nid)
+  if (!n) fail(404, 'no-note', 'That note isn’t here any more.')
+  await findVersion(db, n.version_id, me)
+  if (me.role !== 'team' && n.person_id !== me.id) fail(404, 'no-note', 'That note isn’t here any more.')
+  return n
+}
+
+route('GET', '/api/notes/:id/voice', async ({ request, env, db, params, me }) => {
+  const n = await findNote(db, params.id, me)
+  if (!n.voice_type) fail(404, 'no-voice', 'That note has no voice recording.')
+  return serve(request, env, `n/${n.id}/voice`, { name: `voice-note.${n.voice_type.includes('mp4') ? 'm4a' : 'webm'}`, download: false })
+})
+
+route('PATCH', '/api/notes/:id', async ({ request, db, params, me }) => {
+  const n = await findNote(db, params.id, me)
+  const data = await body(request)
+  await db.run('UPDATE notes SET done_at = ? WHERE id = ?', data.done ? now() : null, n.id)
+  return json({ ok: true })
+}, 'team')
+
+route('DELETE', '/api/notes/:id', async ({ env, db, params, me }) => {
+  const n = await findNote(db, params.id, me)
+  if (n.person_id !== me.id && me.role !== 'team') fail(403, 'not-yours', 'Only the person who left a note can delete it.')
+  if (n.voice_type) await files(env).delete(`n/${n.id}/voice`)
+  await db.run('DELETE FROM notes WHERE id = ?', n.id)
+  return json({ ok: true })
+})

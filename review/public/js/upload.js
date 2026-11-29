@@ -1,0 +1,174 @@
+// Sending a file up: a screen-sized copy and a thumbnail are made here in the browser (so a pastor's phone
+// never loads a 40 MB original), then the original goes in 8 MB parts, three at a time, each tried again if
+// the connection drops.
+
+import { api, ApiError } from './ui.js'
+
+const PHOTO = /\.(jpe?g|png|gif|webp|heic|heif|avif|tiff?)$/i
+const VIDEO = /\.(mp4|mov|m4v|webm|mkv|avi)$/i
+
+export function kindOf(file) {
+  if (file.type.startsWith('image/') || PHOTO.test(file.name)) return 'photo'
+  if (file.type.startsWith('video/') || VIDEO.test(file.name)) return 'video'
+  return 'file'
+}
+
+function typeOf(file) {
+  if (file.type) return file.type
+  const ext = (file.name.split('.').pop() || '').toLowerCase()
+  return { heic: 'image/heic', heif: 'image/heif', mov: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/x-m4v', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' }[ext] || 'application/octet-stream'
+}
+
+function scaled(source, width, height, longest, quality) {
+  const s = Math.min(1, longest / Math.max(width, height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(width * s))
+  canvas.height = Math.max(1, Math.round(height * s))
+  const ctx = canvas.getContext('2d')
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/jpeg', quality))
+}
+
+const wait = (target, event, ms) => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error('timeout')), ms)
+  target.addEventListener(event, () => {
+    clearTimeout(timer)
+    resolve()
+  }, { once: true })
+  target.addEventListener('error', () => {
+    clearTimeout(timer)
+    reject(new Error('error'))
+  }, { once: true })
+})
+
+// What can be learned about a file before it goes up, and its two small pictures where the browser can make them.
+export async function prepare(file) {
+  const kind = kindOf(file)
+  if (kind === 'photo') {
+    try {
+      const bitmap = await createImageBitmap(file)
+      const out = {
+        kind,
+        width: bitmap.width,
+        height: bitmap.height,
+        view: await scaled(bitmap, bitmap.width, bitmap.height, 2400, 0.86),
+        thumb: await scaled(bitmap, bitmap.width, bitmap.height, 480, 0.8)
+      }
+      bitmap.close?.()
+      return out
+    } catch {
+      // A photo this browser can't read (an iPhone's HEIC in Chrome): the original still goes up.
+      return { kind }
+    }
+  }
+  if (kind === 'video') {
+    const url = URL.createObjectURL(file)
+    const video = document.createElement('video')
+    video.muted = true
+    video.playsInline = true
+    video.preload = 'auto'
+    video.src = url
+    try {
+      await wait(video, 'loadedmetadata', 20000)
+      const out = { kind, width: video.videoWidth || null, height: video.videoHeight || null, duration: Number.isFinite(video.duration) ? video.duration : null }
+      if (video.videoWidth) {
+        video.currentTime = Math.min(1.5, (video.duration || 0) * 0.1)
+        await wait(video, 'seeked', 20000)
+        out.view = await scaled(video, video.videoWidth, video.videoHeight, 1280, 0.82)
+        out.thumb = await scaled(video, video.videoWidth, video.videoHeight, 480, 0.8)
+      }
+      return out
+    } catch {
+      return { kind }
+    } finally {
+      video.removeAttribute('src')
+      video.load()
+      URL.revokeObjectURL(url)
+    }
+  }
+  return { kind }
+}
+
+// One part, with progress as it goes.
+function putPart(path, blob, onBytes, signal) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', path)
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.setRequestHeader('Accept', 'application/json')
+    xhr.upload.onprogress = (event) => onBytes(event.loaded)
+    xhr.onload = () => {
+      let data = null
+      try {
+        data = JSON.parse(xhr.responseText)
+      } catch {
+        // fall through
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data?.ok) resolve(data)
+      else reject(new ApiError(xhr.status, data?.error || 'broken', data?.message || 'Part of the file didn’t arrive.'))
+    }
+    xhr.onerror = () => reject(new ApiError(0, 'offline', 'The connection dropped.'))
+    xhr.onabort = () => reject(new ApiError(0, 'stopped', 'Stopped.'))
+    if (signal) signal.addEventListener('abort', () => xhr.abort(), { once: true })
+    xhr.send(blob)
+  })
+}
+
+async function tries(run, signal, times = 4) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run()
+    } catch (error) {
+      if (signal?.aborted || attempt >= times || (error.status >= 400 && error.status < 500)) throw error
+      await new Promise((r) => setTimeout(r, 800 * 2 ** attempt))
+    }
+  }
+}
+
+export async function upload(requestId, file, { itemId = null, onProgress = () => {}, onPrepared = () => {}, signal } = {}) {
+  onProgress(0, 'Getting it ready')
+  const info = await prepare(file)
+  onPrepared(info)
+  const started = await api.post(`/api/requests/${requestId}/uploads`, {
+    name: file.name, type: typeOf(file), size: file.size, kind: info.kind, itemId
+  })
+  const uid = started.id
+  const stop = () => api.del(`/api/uploads/${uid}`).catch(() => {})
+  try {
+    for (const which of ['thumb', 'view']) {
+      if (info[which]) {
+        await tries(() => fetch(`/api/uploads/${uid}/${which}`, {
+          method: 'PUT', body: info[which], headers: { 'Content-Type': 'image/jpeg', Accept: 'application/json' }, signal
+        }).then((r) => {
+          if (!r.ok) throw new ApiError(r.status, 'preview', 'The preview didn’t arrive.')
+        }), signal)
+      }
+    }
+    const loaded = new Array(started.parts).fill(0)
+    const report = () => onProgress(loaded.reduce((a, b) => a + b, 0) / file.size, 'Uploading')
+    const done = []
+    let next = 1
+    const worker = async () => {
+      while (next <= started.parts) {
+        const n = next++
+        const slice = file.slice((n - 1) * started.partSize, Math.min(file.size, n * started.partSize))
+        const part = await tries(() => putPart(`/api/uploads/${uid}/part/${n}`, slice, (bytes) => {
+          loaded[n - 1] = bytes
+          report()
+        }, signal), signal)
+        loaded[n - 1] = slice.size
+        report()
+        done.push({ n: part.n, etag: part.etag })
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, started.parts) }, worker))
+    onProgress(1, 'Finishing')
+    return await api.post(`/api/uploads/${uid}/done`, {
+      parts: done, width: info.width, height: info.height, duration: info.duration
+    })
+  } catch (error) {
+    await stop()
+    throw error
+  }
+}

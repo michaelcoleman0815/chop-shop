@@ -1,0 +1,265 @@
+// The whole review loop through the server, on the local D1 and R2 stand-ins: setting up, adding a pastor,
+// signing in with a link, uploading in parts, sending, answering, a fixed version, and cleaning up.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { d1, r2 } from '../scripts/local.mjs'
+import { handle, parseRange } from '../server/app.js'
+
+const ORIGIN = 'https://tlcmedia.cutalong.io'
+
+function world({ outbox = null } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'tlc-review-'))
+  const env = { DB: d1(':memory:'), FILES: r2(dir), SETUP_CODE: 'grace-2026', ...(outbox ? { OUTBOX: outbox } : {}) }
+  return { env, done: () => rmSync(dir, { recursive: true, force: true }) }
+}
+
+// A browser: keeps its cookie, sends JSON or bytes, says where it came from.
+function browser(env, ua = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)') {
+  let jar = ''
+  const call = async (method, path, { json, body, headers = {} } = {}) => {
+    const h = new Headers({ 'User-Agent': ua, ...headers })
+    if (jar) h.set('Cookie', jar)
+    if (method !== 'GET') h.set('Origin', ORIGIN)
+    let payload = body
+    if (json !== undefined) {
+      h.set('Content-Type', 'application/json')
+      payload = JSON.stringify(json)
+    }
+    const response = await handle(new Request(ORIGIN + path, { method, headers: h, body: payload }), env, {})
+    const set = response.headers.get('Set-Cookie')
+    if (set) jar = /Max-Age=0/.test(set) ? '' : set.split(';')[0]
+    return response
+  }
+  const api = async (method, path, options) => {
+    const response = await call(method, path, options)
+    const data = await response.json()
+    return { status: response.status, ...data }
+  }
+  return { call, api, signedIn: () => Boolean(jar) }
+}
+
+async function signInWith(env, link, ua) {
+  const b = browser(env, ua)
+  const response = await b.call('GET', new URL(link).pathname + new URL(link).search)
+  return { b, response }
+}
+
+test('a range header reads as the bytes it names', () => {
+  assert.deepEqual(parseRange('bytes=0-1', 10), { start: 0, end: 1 })
+  assert.deepEqual(parseRange('bytes=5-', 10), { start: 5, end: 9 })
+  assert.deepEqual(parseRange('bytes=-3', 10), { start: 7, end: 9 })
+  assert.deepEqual(parseRange('bytes=8-100', 10), { start: 8, end: 9 })
+  assert.equal(parseRange('bytes=10-', 10), 'bad')
+  assert.equal(parseRange('items=0-1', 10), 'bad')
+  assert.equal(parseRange(null, 10), null)
+})
+
+test('the review loop, from setup to a fixed version', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)')
+
+    // Nobody yet: the page offers setup, and only with the right code.
+    assert.equal((await lead.api('GET', '/api/me')).setup, true)
+    assert.equal((await lead.api('POST', '/api/setup', { json: { code: 'nope', name: 'Sam' } })).status, 403)
+    const setup = await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    assert.equal(setup.ok, true)
+    assert.equal(setup.me.role, 'team')
+    assert.match(setup.link, /^https:\/\/tlcmedia\.cutalong\.io\/in\//)
+    assert.equal((await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Someone else' } })).status, 409)
+    const me = await lead.api('GET', '/api/me')
+    assert.equal(me.me.name, 'Sam Rivera')
+    assert.equal(me.setup, false)
+    assert.deepEqual(me.can, { email: false, text: false })
+
+    // A pastor, and their link. Nothing is sent without a service; the team gets the message to send by hand.
+    const added = await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave Collins', phone: '(615) 555-0142' } })
+    assert.equal(added.person.role, 'pastor')
+    const invite = await lead.api('POST', `/api/people/${added.person.id}/link`, { json: { send: true } })
+    assert.equal(invite.sent, null)
+    assert.match(invite.message, /^Hi Pastor Dave, here is your link/)
+    assert.match(invite.sms, /^sms:6155550142\?&body=/)
+    assert.equal(invite.mailto, null)
+
+    // Opening the link signs the phone in, and an outsider without it gets nowhere.
+    const { b: dave, response: opened } = await signInWith(env, invite.url)
+    assert.equal(opened.status, 303)
+    assert.equal(opened.headers.get('Location'), '/')
+    assert.match(opened.headers.get('Set-Cookie'), /HttpOnly; SameSite=Lax; Max-Age=34560000; Secure/)
+    assert.equal((await dave.api('GET', '/api/me')).me.role, 'pastor')
+    assert.equal((await dave.api('GET', '/api/people')).status, 403)
+    const stranger = browser(env)
+    assert.equal((await stranger.api('GET', '/api/requests')).status, 401)
+    const bad = await stranger.call('GET', '/in/not-a-real-key')
+    assert.equal(bad.headers.get('Location'), '/?link=old')
+
+    // A review. The pastor is asked by default.
+    const made = await lead.api('POST', '/api/requests', { json: { title: 'Sunday, December 7' } })
+    let detail = await lead.api('GET', `/api/requests/${made.id}`)
+    assert.deepEqual(detail.reviewers.map((p) => p.name), ['Pastor Dave Collins'])
+    assert.equal((await dave.api('GET', `/api/requests/${made.id}`)).status, 404, 'a draft is the team’s alone')
+
+    // A 9 MB video goes up in two parts, with a poster picture.
+    const size = 9 * 1024 * 1024
+    const video = new Uint8Array(size).map((_, i) => i % 251)
+    const up = await lead.api('POST', `/api/requests/${made.id}/uploads`, { json: { name: 'welcome.mp4', type: 'video/mp4', size, kind: 'video' } })
+    assert.equal(up.parts, 2)
+    const parts = []
+    for (let n = 1; n <= up.parts; n++) {
+      const slice = video.slice((n - 1) * up.partSize, n * up.partSize)
+      parts.push(await lead.api('PUT', `/api/uploads/${up.id}/part/${n}`, { body: slice, headers: { 'Content-Type': 'application/octet-stream' } }))
+    }
+    assert.equal((await lead.api('PUT', `/api/uploads/${up.id}/thumb`, { body: new Uint8Array([255, 216, 255]), headers: { 'Content-Type': 'image/jpeg' } })).ok, true)
+    const finished = await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts, width: 1920, height: 1080, duration: 12.5 } })
+    assert.equal(finished.ok, true)
+
+    // A photo too, in one part.
+    const photo = await lead.api('POST', `/api/requests/${made.id}/uploads`, { json: { name: 'choir.jpg', type: 'image/jpeg', size: 4, kind: 'photo' } })
+    const only = await lead.api('PUT', `/api/uploads/${photo.id}/part/1`, { body: new Uint8Array([1, 2, 3, 4]), headers: { 'Content-Type': 'application/octet-stream' } })
+    assert.equal((await lead.api('POST', `/api/uploads/${photo.id}/done`, { json: { parts: [only], width: 4000, height: 3000 } })).ok, true)
+
+    detail = await lead.api('GET', `/api/requests/${made.id}`)
+    assert.equal(detail.items.length, 2)
+    assert.equal(detail.request.things, '2 things')
+    const [clip, choir] = detail.items
+    assert.equal(clip.current.size, size)
+    assert.equal(clip.current.thumb, true)
+    assert.equal(clip.current.duration, 12.5)
+
+    // Sending: one link each, pointing at the review, with the words ready.
+    const sent = await lead.api('POST', `/api/requests/${made.id}/send`, { json: {} })
+    assert.equal(sent.results.length, 1)
+    assert.match(sent.results[0].message, /TLC Media has 2 things for “Sunday, December 7” ready for you to look at/)
+    assert.match(sent.results[0].url, /\?to=%2Fr%2F/)
+
+    // The pastor sees it waiting, and can play the video from any point.
+    let list = await dave.api('GET', '/api/requests')
+    assert.equal(list.requests.length, 1)
+    assert.deepEqual(list.requests[0].mine, { approved: 0, changes: 0, waiting: 2 })
+    assert.equal(list.requests[0].reviewers, undefined, 'a pastor doesn’t see everyone’s answers')
+    const ranged = await dave.call('GET', `/api/files/${clip.current.id}/original`, { headers: { Range: 'bytes=8388600-8388610' } })
+    assert.equal(ranged.status, 206)
+    assert.equal(ranged.headers.get('Content-Range'), `bytes 8388600-8388610/${size}`)
+    assert.deepEqual([...new Uint8Array(await ranged.arrayBuffer())], [...video.slice(8388600, 8388611)])
+    assert.equal((await stranger.call('GET', `/api/files/${clip.current.id}/original`)).status, 401)
+
+    // Looks good on the video; a voice note pinned on the photo means it needs changes.
+    assert.equal((await dave.api('PUT', `/api/versions/${clip.current.id}/decision`, { json: { verdict: 'approved' } })).finished, false)
+    const form = new FormData()
+    form.set('text', 'Please crop out the boy in the back row')
+    form.set('x', '0.81')
+    form.set('y', '0.22')
+    form.set('seconds', '4.2')
+    form.set('voice', new Blob([new Uint8Array(500)], { type: 'audio/mp4' }), 'voice.m4a')
+    const note = await dave.api('POST', `/api/versions/${choir.current.id}/notes`, { body: form })
+    assert.equal(note.verdict, 'changes')
+    assert.equal(note.finished, true)
+    assert.equal(note.note.x, 0.81)
+    assert.equal((await dave.call('GET', `/api/notes/${note.note.id}/voice`)).headers.get('Content-Type'), 'audio/mp4')
+
+    // The team sees every answer.
+    let summary = (await lead.api('GET', '/api/requests')).requests[0]
+    assert.equal(summary.status, 'changes')
+    assert.deepEqual(summary.reviewers.map((p) => [p.approved, p.changes, p.waiting]), [[1, 1, 0]])
+    assert.equal(summary.openNotes, 1)
+
+    // A fixed photo: the pastor looks again, and the old note stays with the old version.
+    const fix = await lead.api('POST', `/api/requests/${made.id}/uploads`, { json: { name: 'choir-cropped.jpg', type: 'image/jpeg', size: 3, kind: 'photo', itemId: choir.id } })
+    const fixPart = await lead.api('PUT', `/api/uploads/${fix.id}/part/1`, { body: new Uint8Array([9, 9, 9]), headers: { 'Content-Type': 'application/octet-stream' } })
+    await lead.api('POST', `/api/uploads/${fix.id}/done`, { json: { parts: [fixPart] } })
+    detail = await lead.api('GET', `/api/requests/${made.id}`)
+    const fixed = detail.items.find((i) => i.id === choir.id)
+    assert.equal(fixed.current.number, 2)
+    assert.equal(fixed.earlier[0].notes[0].text, 'Please crop out the boy in the back row')
+    list = await dave.api('GET', '/api/requests')
+    assert.deepEqual(list.requests[0].mine, { approved: 1, changes: 0, waiting: 1 })
+    assert.equal((await dave.api('PUT', `/api/versions/${choir.current.id}/decision`, { json: { verdict: 'approved' } })).status, 409, 'the old version can’t be answered')
+    assert.equal((await dave.api('PUT', `/api/versions/${fixed.current.id}/decision`, { json: { verdict: 'approved' } })).finished, true)
+    summary = (await lead.api('GET', '/api/requests')).requests[0]
+    assert.equal(summary.status, 'approved')
+
+    // Another site can't write with the pastor's cookie.
+    const forged = await handle(new Request(`${ORIGIN}/api/versions/${fixed.current.id}/decision`, {
+      method: 'PUT', headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' }, body: '{"verdict":"changes"}'
+    }), env, {})
+    assert.equal(forged.status, 403)
+
+    // Signing the pastor out everywhere stops their phone and their links.
+    await lead.api('POST', `/api/people/${added.person.id}/signout`, { json: {} })
+    assert.equal((await dave.api('GET', '/api/requests')).status, 401)
+    assert.equal((await signInWith(env, invite.url)).response.headers.get('Location'), '/?link=old')
+
+    // Deleting the review takes its files with it.
+    assert.ok(env.FILES.keys().length >= 5)
+    await lead.api('DELETE', `/api/requests/${made.id}`)
+    assert.deepEqual(env.FILES.keys(), [])
+  } finally {
+    done()
+  }
+})
+
+test('with sending set up, reviews and new links go out by text or email, and the sender hears when a pastor finishes', async () => {
+  const outbox = []
+  const { env, done } = world({ outbox })
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const text = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Ruth', phone: '615 555 0199' } })).person
+    const mail = (await lead.api('POST', '/api/people', { json: { name: 'Elder Joe Park', email: 'Joe@Example.org' } })).person
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Easter photos' } })
+    const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name: 'a.jpg', type: 'image/jpeg', size: 2, kind: 'photo' } })
+    const p = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1, 2]), headers: { 'Content-Type': 'application/octet-stream' } })
+    await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [p] } })
+
+    const sent = await lead.api('POST', `/api/requests/${r.id}/send`, { json: { auto: true } })
+    assert.deepEqual(sent.results.map((x) => [x.person.name, x.sent]).sort(), [['Elder Joe Park', 'email'], ['Pastor Ruth', 'text']])
+    assert.deepEqual(outbox.map((m) => [m.by, m.to]).sort(), [['email', 'joe@example.org'], ['text', '+16155550199']])
+    assert.match(outbox.find((m) => m.by === 'text').body, /^Hi Pastor Ruth, TLC Media has 1 photo for “Easter photos”/)
+
+    // A reminder says so.
+    outbox.length = 0
+    await lead.api('POST', `/api/requests/${r.id}/send`, { json: { auto: true, only: [text.id] } })
+    assert.match(outbox[0].body, /a reminder from TLC Media: “Easter photos” is still waiting for you/)
+
+    // A pastor who lost the text asks for a new link, and the answer gives nothing away either way.
+    outbox.length = 0
+    const anyone = browser(env)
+    const asked = await anyone.api('POST', '/api/link', { json: { contact: '(615) 555-0199' } })
+    const nobody = await anyone.api('POST', '/api/link', { json: { contact: '(615) 555-0000' } })
+    assert.equal(asked.message, nobody.message)
+    assert.equal(outbox.length, 1)
+    assert.equal(outbox[0].to, '+16155550199')
+    const again = await anyone.api('POST', '/api/link', { json: { contact: '6155550199' } })
+    assert.equal(again.ok, true)
+    assert.equal(outbox.length, 1, 'one new link every two minutes at most')
+
+    // Ruth opens the review link and approves; Sam gets an email saying she finished.
+    const ruthLink = sent.results.find((x) => x.person.id === text.id).url
+    const { b: ruth, response } = await signInWith(env, ruthLink)
+    assert.equal(response.headers.get('Location'), `/r/${r.id}`)
+    const item = (await ruth.api('GET', `/api/requests/${r.id}`)).items[0]
+    outbox.length = 0
+    assert.equal((await ruth.api('PUT', `/api/versions/${item.current.id}/decision`, { json: { verdict: 'approved' } })).finished, true)
+    assert.equal(outbox.length, 1)
+    assert.equal(outbox[0].to, 'sam@example.org')
+    assert.match(outbox[0].body, /Pastor Ruth finished looking at “Easter photos”: all 1 look good/)
+  } finally {
+    done()
+  }
+})
+
+test('the last person on the media team stays on it', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    const setup = await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam' } })
+    assert.equal((await lead.api('PATCH', `/api/people/${setup.me.id}`, { json: { role: 'pastor' } })).status, 409)
+    assert.equal((await lead.api('DELETE', `/api/people/${setup.me.id}`)).status, 409)
+  } finally {
+    done()
+  }
+})

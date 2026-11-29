@@ -1,0 +1,198 @@
+// The whole thing in a real browser: the media team sets up, adds a pastor, makes a review with photos and
+// a video and sends it; the pastor opens their link on a phone, approves one, marks a spot and leaves a typed
+// and a voice note; the team sees the answers and uploads a fixed version.
+//
+//   node tests/e2e.mjs [--shots <folder>]
+//
+// Needs Playwright's Chromium and ffmpeg (to make the test photos and video).
+
+import { spawn, execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+
+// Playwright is installed where require() finds it, not as this folder's dependency, so ask require().
+const { chromium, devices } = createRequire(import.meta.url)('playwright')
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const args = process.argv.slice(2)
+const SHOTS = args.includes('--shots') ? resolve(args[args.indexOf('--shots') + 1]) : null
+if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+const work = mkdtempSync(join(tmpdir(), 'tlc-e2e-'))
+const port = 4500 + Math.floor(Math.random() * 400)
+const base = `http://localhost:${port}`
+
+function fixtures() {
+  const out = join(work, 'media')
+  mkdirSync(out)
+  const ff = (...a) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...a])
+  // Two "photos": soft colour fields at camera size, one wide and one tall.
+  ff('-f', 'lavfi', '-i', 'gradients=s=3000x2000:c0=0xf4c27a:c1=0x6c8fd6:c2=0xe6889a:n=3:seed=4', '-frames:v', '1', '-q:v', '3', join(out, 'choir.jpg'))
+  ff('-f', 'lavfi', '-i', 'gradients=s=1800x2400:c0=0x7ec4a4:c1=0x3a4f8c:n=2:seed=9', '-frames:v', '1', '-q:v', '3', join(out, 'greeting-team.jpg'))
+  // A 12-second video with sound.
+  ff('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=12', '-f', 'lavfi', '-i', 'sine=f=440:d=12',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-c:a', 'aac', '-shortest', join(out, 'welcome-video.mp4'))
+  return out
+}
+
+const shot = async (page, name) => {
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true })
+}
+
+const server = spawn(process.execPath, [join(ROOT, 'scripts/serve.mjs'), '--port', String(port), '--data', join(work, 'data')], {
+  stdio: ['ignore', 'pipe', 'inherit']
+})
+await new Promise((resolve) => server.stdout.once('data', resolve))
+
+const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] })
+try {
+  const media = fixtures()
+
+  // ---------- The media team, on a computer ----------
+  const desk = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 })
+  const team = await desk.newPage()
+  const errors = []
+  team.on('pageerror', (e) => errors.push(`team: ${e.message}`))
+  await team.goto(base)
+  await team.getByRole('heading', { name: 'Set up TLC Media review' }).waitFor()
+  await shot(team, '01-setup')
+  await team.getByLabel('Setup code').fill('local')
+  await team.getByLabel('Your name').fill('Sam Rivera')
+  await team.getByLabel(/Your email/).fill('sam@example.org')
+  await team.getByRole('button', { name: 'Set it up' }).click()
+  await team.getByRole('heading', { name: 'You’re in.' }).waitFor()
+  await team.getByRole('button', { name: 'Add the pastors' }).click()
+  await team.getByRole('heading', { name: 'People' }).waitFor()
+
+  await team.getByRole('button', { name: 'Add someone' }).click()
+  await team.getByLabel('Name').fill('Pastor Dave Collins')
+  await team.getByLabel('Mobile number').fill('(615) 555-0142')
+  await team.getByRole('button', { name: 'Add them' }).click()
+  await team.getByRole('heading', { name: 'Send Pastor Dave their link?' }).waitFor()
+  await team.getByRole('button', { name: 'Send the link' }).click()
+  await team.getByRole('heading', { name: 'Pastor Dave’s link' }).waitFor()
+  await shot(team, '02-link-by-hand')
+  const sms = await team.getByRole('link', { name: 'Text from my phone' }).getAttribute('href')
+  assert.match(sms, /^sms:6155550142\?&body=Hi%20Pastor%20Dave/)
+  await team.getByRole('button', { name: 'Done' }).click()
+
+  await team.getByRole('button', { name: 'Add someone' }).click()
+  await team.getByLabel('Name').fill('Pastor Ruth Okafor')
+  await team.getByLabel(/Email/).fill('ruth@example.org')
+  await team.getByRole('button', { name: 'Add them' }).click()
+  await team.getByRole('button', { name: 'Cancel' }).click()
+  await team.getByText('Pastor Ruth Okafor').waitFor()
+  await shot(team, '03-people')
+
+  // A review with two photos and a video.
+  await team.getByRole('link', { name: 'Reviews' }).click()
+  await team.getByRole('button', { name: 'New review' }).click()
+  await team.getByLabel('What this review is called').fill('Sunday, December 7')
+  await team.getByLabel(/A note for the pastors/).fill('These go on Instagram on Friday. Please check the children’s faces.')
+  await team.locator('#pick').setInputFiles([join(media, 'choir.jpg'), join(media, 'greeting-team.jpg'), join(media, 'welcome-video.mp4')])
+  await team.locator('a.item').nth(2).waitFor({ timeout: 30000 })
+  await team.getByRole('button', { name: 'Send to 2 people' }).waitFor()
+  await shot(team, '04-review-draft')
+  await team.getByRole('button', { name: 'Send to 2 people' }).click()
+  await team.getByRole('heading', { name: 'Sent for review' }).waitFor()
+  await shot(team, '05-sent')
+  const daveSms = await team.locator('.tell', { hasText: 'Pastor Dave Collins' }).getByRole('link', { name: 'Text from my phone' }).getAttribute('href')
+  const daveLink = decodeURIComponent(daveSms).match(/https?:\/\/\S+/)[0]
+  assert.ok(daveLink.includes('/in/'))
+  assert.ok(await team.locator('.tell', { hasText: 'Pastor Ruth Okafor' }).getByRole('link', { name: 'Email' }).count())
+  await team.getByRole('button', { name: 'Done' }).click()
+  const reviewUrl = team.url()
+
+  // ---------- Pastor Dave, on his phone ----------
+  const phone = await browser.newContext({ ...devices['iPhone 13'], permissions: ['microphone'] })
+  const dave = await phone.newPage()
+  dave.on('pageerror', (e) => errors.push(`pastor: ${e.message}`))
+  await dave.goto(daveLink.replace(/^https?:\/\/[^/]+/, base))
+  await dave.getByText('Photo 1 of 3').waitFor()
+  await dave.locator('.frame img').waitFor()
+  await dave.waitForFunction(() => document.querySelector('.frame img')?.complete)
+  await shot(dave, '06-pastor-first-photo')
+
+  await dave.getByRole('button', { name: 'Looks good' }).click()
+  await dave.getByText('Photo 2 of 3').waitFor()
+  await dave.waitForFunction(() => document.querySelector('.frame img')?.complete)
+
+  // Tap the photo to show the spot, then say what should change.
+  const box = await dave.locator('.frame img').boundingBox()
+  await dave.mouse.click(box.x + box.width * 0.7, box.y + box.height * 0.3)
+  await dave.getByText('Spot marked').waitFor()
+  await dave.getByRole('textbox', { name: 'What should change?' }).fill('Please crop out the boy on the right, his family asked us not to post him.')
+  await shot(dave, '07-pastor-marks-a-spot')
+  await dave.getByRole('button', { name: 'Send this note' }).click()
+  await dave.getByText('Your notes on this photo').waitFor()
+  assert.equal(await dave.getByRole('button', { name: 'Needs changes' }).getAttribute('aria-pressed'), 'true')
+
+  // A voice note too.
+  await dave.getByRole('button', { name: 'Record a voice note' }).click()
+  await dave.getByRole('button', { name: 'Stop' }).waitFor()
+  await dave.waitForTimeout(1600)
+  await shot(dave, '08-pastor-recording')
+  await dave.getByRole('button', { name: 'Stop' }).click()
+  await dave.getByText(/Your voice note/).waitFor()
+  await dave.getByRole('button', { name: 'Send this note' }).click()
+  await dave.locator('.note audio').waitFor()
+  await shot(dave, '09-pastor-notes')
+
+  await dave.getByRole('button', { name: 'Next video' }).click()
+  await dave.getByText('Video 3 of 3').waitFor()
+  await dave.locator('video').waitFor()
+  await dave.waitForFunction(() => document.querySelector('video')?.readyState >= 1)
+  await shot(dave, '10-pastor-video')
+  await dave.getByRole('button', { name: 'Looks good' }).click()
+  await dave.getByRole('heading', { name: 'Thank you, Pastor Dave.' }).waitFor()
+  await shot(dave, '11-pastor-done')
+
+  await dave.getByRole('link', { name: 'Back to the list' }).click()
+  await dave.getByRole('heading', { name: 'Hello, Pastor Dave.' }).waitFor()
+  await shot(dave, '12-pastor-home')
+
+  // ---------- The team sees the answers ----------
+  await team.goto(reviewUrl)
+  await team.getByRole('heading', { name: 'Answers' }).waitFor()
+  await team.getByText('Hasn’t looked yet').waitFor()
+  await shot(team, '13-team-answers')
+  await team.goto(base)
+  await team.getByText('Sunday, December 7').waitFor()
+  await shot(team, '14-team-reviews')
+  await team.goto(reviewUrl)
+  await team.locator('a.item', { hasText: 'greeting-team.jpg' }).click()
+  await team.getByText('Please crop out the boy on the right').waitFor()
+  await team.waitForFunction(() => document.querySelector('.frame img')?.complete)
+  assert.equal(await team.locator('.pin').count(), 1)
+  await shot(team, '15-team-item-notes')
+
+  // A fixed version: Dave is asked to look again.
+  await team.locator('#replace').setInputFiles(join(media, 'choir.jpg'))
+  await team.getByText('Version 2', { exact: true }).waitFor({ timeout: 30000 })
+  await team.getByText('Earlier versions').waitFor()
+  await dave.goto(base)
+  await dave.getByText('One review is waiting for you.').waitFor()
+  await dave.getByText('1 left to look at').waitFor()
+  await shot(dave, '16-pastor-fixed-version-waiting')
+
+  // Signed out: the page says how to get in, and an old link says it stopped.
+  const stranger = await browser.newContext({ ...devices['iPhone 13'] })
+  const nobody = await stranger.newPage()
+  await nobody.goto(`${base}/in/not-a-real-link`)
+  await nobody.getByText('That link has stopped working').waitFor()
+  await shot(nobody, '17-old-link')
+
+  // The pastor's phone at the widest text size iOS offers without accessibility sizes: nothing scrolls sideways.
+  const wide = await dave.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+  assert.equal(wide, false, 'the pastor’s page scrolls sideways')
+
+  assert.deepEqual(errors, [])
+  console.log(`e2e: passed${SHOTS ? `, screenshots in ${SHOTS}` : ''}`)
+} finally {
+  await browser.close()
+  server.kill()
+  rmSync(work, { recursive: true, force: true })
+}
