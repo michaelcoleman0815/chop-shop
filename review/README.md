@@ -97,7 +97,7 @@ team can always sign in with the setup code.
 ## Notifications on their phones
 
 Free, nothing to set up, and never required: a small line under each person's reviews offers them, with **Turn on**
-and **No thanks** (which puts it away for a month). Everything works the same without them. Then they get a notification, like a text, when there's something to look at, a daily reminder
+and **No thanks** (which puts it away for a month). Everything works the same without them. With them on, they get a notification, like a text, when there's something to look at, a daily reminder
 while it's waiting, and (for the media team) when a pastor finishes a review. Tapping one opens the review. The
 browser's own push service carries them (Google's on Android and Chrome, Apple's on iPhone), signed with a key the
 page makes for itself the first time.
