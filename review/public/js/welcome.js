@@ -24,7 +24,7 @@ export function signedOut(app) {
   h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Sign in'))
 
   const media = h('details', { class: 'recover' },
-    h('summary', null, 'On the media team? Sign in with the setup code'),
+    h('summary', null, 'Media team? Use the setup code'),
     recover)
 
   // Signing in: an email address, then the 6-digit code sent to it. The code is in the email's subject, so it
@@ -45,10 +45,10 @@ export function signedOut(app) {
         send.disabled = false
       }
     } },
-    h('label', { class: 'field' }, h('span', null, 'Your email'), email,
-      h('span', { class: 'hint' }, `The email ${app.team} has for you. A code comes to it.`)),
+    h('label', { class: 'field' }, h('span', null, 'Your email'), email),
     send)
     fill(area, form)
+    media.hidden = false
     email.focus()
   }
   const askCode = (address) => {
@@ -64,7 +64,7 @@ export function signedOut(app) {
         problem(error)
         again.disabled = false
       }
-    } }, 'Send another code')
+    } }, 'Send again')
     const wait = () => setTimeout(() => (again.disabled = false), 30000)
     let busy = false
     const submit = async () => {
@@ -88,12 +88,15 @@ export function signedOut(app) {
       event.preventDefault()
       submit()
     } },
-    h('p', { class: 'lead', role: 'status' }, `We emailed a code to ${address}. It can take a minute. If it isn’t there, look in Junk or Spam.`),
-    h('label', { class: 'field' }, h('span', null, 'The code from the email'), code),
+    h('p', { role: 'status', style: { 'overflow-wrap': 'anywhere' } }, 'We emailed a code to ', h('b', null, address), '.'),
+    h('label', { class: 'field' }, h('span', null, 'The code from the email'), code,
+      h('span', { class: 'hint' }, 'Not there in a minute? Look in Junk or Spam.')),
     go,
     h('div', { class: 'row', style: { 'justify-content': 'space-between' } },
       again,
-      h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => askEmail(address) }, 'Use a different email'))))
+      h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => askEmail(address) }, 'Wrong email?'))))
+    // Typing a code is no time for the setup code.
+    media.hidden = true
     wait()
     code.focus()
   }
@@ -103,7 +106,6 @@ export function signedOut(app) {
 
   return h('main', { class: 'welcome', id: 'main' }, h('div', { class: 'card' },
     h('h1', null, 'Sign in'),
-    h('p', { class: 'lead' }, `${app.team} review: where the ${app.church} pastors look at photos and videos before they go out.`),
     area,
     media
   ))

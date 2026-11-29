@@ -34,7 +34,7 @@ function bar() {
 }
 
 async function signOut() {
-  const ok = await confirmBox('Sign out?', `You’ll need a new link from ${app.team} to open the page on this ${/Mobi|iPhone|Android/.test(navigator.userAgent) ? 'phone' : 'computer'} again.`, 'Sign out')
+  const ok = await confirmBox('Sign out?', `To open the page on this ${/Mobi|iPhone|Android/.test(navigator.userAgent) ? 'phone' : 'computer'} again, you’ll sign in with your email.`, 'Sign out')
   if (!ok) return
   try {
     await api.post('/api/signout')
