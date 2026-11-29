@@ -96,15 +96,22 @@ team can always sign in with the setup code.
 
 ## Notifications on their phones
 
-Free, nothing to set up, and never required: a small line under each person's reviews offers them, with **Turn on**
-and **No thanks** (which puts it away for a month). Everything works the same without them. With them on, they get a notification, like a text, when there's something to look at, a daily reminder
-while it's waiting, and (for the media team) when a pastor finishes a review. Tapping one opens the review. The
-browser's own push service carries them (Google's on Android and Chrome, Apple's on iPhone), signed with a key the
-page makes for itself the first time.
+Free, with nothing to set up. **Pastors have to turn them on before they can use the page**: until they have, on at
+least one phone or computer, signing in shows only a **Turn on notifications** screen, and once they allow them it
+goes straight on to where they were headed. (Their phone being set up is enough, so an email link opened on a
+computer isn't stopped again. A browser that can't do notifications at all, such as an app's built-in one, lets them
+through.) The media team gets a small optional line under their reviews instead. Set `requireNotifications: false`
+in `review.config.mjs` to make it optional for pastors too.
+
+With them on, people get a notification, like a text, when there's something to look at, a daily reminder while
+it's waiting, and (for the media team) when a pastor finishes a review. Tapping one opens the review. The browser's
+own push service carries them (Google's on Android and Chrome, Apple's on iPhone), signed with a key the page makes
+for itself the first time.
 
 - **Android:** works straight away in Chrome.
 - **iPhone:** Apple only allows it for pages on the home screen. In Safari: *Share → Add to Home Screen*, open TLC
-  Review from the home screen, sign in, and tap **Turn on** there. The page says this on an iPhone.
+  Review from the home screen, sign in, and turn notifications on there. The page walks them through it.
+- **Blocked by mistake:** the page says how to allow them again in the phone's settings, with a **Try again** button.
 
 The People page shows who has notifications on. Emails still go out as well, for new reviews and finished ones.
 

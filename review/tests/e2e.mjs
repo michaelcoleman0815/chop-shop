@@ -9,6 +9,7 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { fakeDrive, serviceAccount } from './fake-drive.mjs'
+import { fakePush, fakePhone } from './fake-push.mjs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -64,9 +65,14 @@ for (let n = 1; n <= 6; n++) {
 driveItems.baptismVideo01 = { name: 'DSC_0900.mp4', mimeType: 'video/mp4', parent: 'folderBaptism1', bytes: readFileSync(join(media, 'welcome-video.mp4')), thumb: readFileSync(join(media, 'choir.jpg')), meta: { videoMediaMetadata: { width: 1280, height: 720, durationMillis: '12000' } } }
 const drive = await fakeDrive({ items: driveItems, publicKey: sa.publicKey, email: sa.email })
 
+// Phones' push service, pretend: Dave's phone turns notifications on through it.
+const push = await fakePush()
+const davePhone = fakePhone(push, 'dave')
+
 const server = spawn(process.execPath, [join(ROOT, 'scripts/serve.mjs'), '--port', String(port), '--data', join(work, 'data')], {
   env: {
     ...process.env,
+    PUSH_ALLOW_LOCAL: '1',
     DRIVE_API: drive.url,
     GOOGLE_SERVICE_ACCOUNT: JSON.stringify({ type: 'service_account', client_email: sa.email, private_key: sa.privateKey, token_uri: `${drive.url}/token` })
   },
@@ -134,10 +140,30 @@ try {
 
   // ---------- Pastor Dave, on his phone ----------
   const phone = await browser.newContext({ ...devices['iPhone 13'], permissions: ['microphone'] })
+  // The phone's notifications, as a browser offers them: not asked yet, then allowed when he taps.
+  await phone.addInitScript((sub) => {
+    let perm = sessionStorage.getItem('perm') || 'default'
+    Object.defineProperty(Notification, 'permission', { configurable: true, get: () => perm })
+    const made = { endpoint: sub.endpoint, options: {}, toJSON: () => sub, unsubscribe: async () => true }
+    PushManager.prototype.subscribe = async function () {
+      perm = 'granted'
+      sessionStorage.setItem('perm', perm)
+      return made
+    }
+    PushManager.prototype.getSubscription = async function () {
+      return perm === 'granted' ? made : null
+    }
+  }, davePhone.subscription)
   const dave = await phone.newPage()
   dave.on('pageerror', (e) => errors.push(`pastor: ${e.message}`))
   await dave.goto(daveLink.replace(/^https?:\/\/[^/]+/, base))
+  // Notifications first: nothing else until they're on, then straight on to the review.
+  await dave.getByRole('heading', { name: 'Turn on notifications' }).waitFor()
+  assert.equal(await dave.getByText('Photo 1 of 3').count(), 0)
+  await shot(dave, '06a-pastor-notifications')
+  await dave.getByRole('button', { name: 'Turn on notifications' }).click()
   await dave.getByText('Photo 1 of 3').waitFor()
+  assert.deepEqual(davePhone.inbox().map((m) => m.title), ['Notifications are on'])
   await dave.locator('.frame img').waitFor()
   await dave.waitForFunction(() => document.querySelector('.frame img')?.complete)
   await shot(dave, '06-pastor-first-photo')
@@ -309,6 +335,7 @@ try {
 } finally {
   await browser.close()
   server.kill()
+  push.close()
   drive.close()
   rmSync(work, { recursive: true, force: true })
 }

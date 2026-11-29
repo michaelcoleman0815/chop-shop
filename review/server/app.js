@@ -198,8 +198,11 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
       gridAfter: config.gridAfter,
       // Whether Google Drive folders can be brought in, and the address to share them with.
       drive: me?.role === 'team' ? driveInfo(env) : null,
-      // The key a phone needs to turn on notifications.
+      // The key a phone needs to turn on notifications, how many of this person's phones have, and whether they
+      // must before going on.
       push: me ? { key: (await vapidKeys(db)).publicKey } : null,
+      alerts: me ? (await db.first('SELECT COUNT(*) AS n FROM push_subs WHERE person_id = ?', me.id)).n : 0,
+      mustNotify: Boolean(config.requireNotifications && me?.role === 'pastor'),
       // The media team's time zone as the page has it, so their browser can correct it.
       timeZone: me?.role === 'team' ? await timeZone(db) : null
     },

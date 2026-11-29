@@ -11,7 +11,7 @@ import { h, icon, api, mark, link, setNavigator, problem, confirmBox, ApiError, 
 import { pastorHome, pastorReview } from './pastor.js'
 import { teamHome, teamRequest, teamItem, peoplePage } from './team.js'
 import { signedOut, setup } from './welcome.js'
-import { startWorker, keepPush, turnOff } from './notify.js'
+import { startWorker, keepPush, turnOff, needsGate, notifyGate } from './notify.js'
 
 const top = h('header', { class: 'top' })
 const body = h('div', { id: 'view' })
@@ -54,6 +54,8 @@ async function view() {
     if (app.setup) return setup(app, (to) => boot(to))
     return signedOut(app)
   }
+  // Pastors turn notifications on first, then carry on to where they were going.
+  if (needsGate(app)) return notifyGate(app, () => boot(location.pathname + location.search))
   const team = app.me.role === 'team'
   if (path === '/') return team ? teamHome(app, { archived: query.get('archived') === '1' }) : pastorHome(app)
   if (parts[0] === 'people' && team) return peoplePage(app)

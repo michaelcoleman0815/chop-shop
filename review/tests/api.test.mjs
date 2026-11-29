@@ -585,11 +585,16 @@ test('phone notifications: turned on, sent with reviews, when someone finishes, 
     // Signed in, the page has the key a phone needs. Dave turns notifications on and hears hello.
     const davePhone = fakePhone(service, 'dave')
     const daveB = (await signInWith(env, (await lead.api('POST', `/api/people/${dave.id}/link`, { json: {} })).url)).b
-    const key = (await daveB.api('GET', '/api/me')).push.key
+    const before = await daveB.api('GET', '/api/me')
+    const key = before.push.key
     assert.equal(Buffer.from(key, 'base64url').length, 65)
+    // A pastor must turn them on before going on; the media team needn't.
+    assert.deepEqual([before.mustNotify, before.alerts], [true, 0])
+    assert.equal((await lead.api('GET', '/api/me')).mustNotify, false)
     assert.equal((await daveB.api('POST', '/api/push', { json: { endpoint: 'https://example.com/steal', keys: davePhone.subscription.keys } })).error, 'push')
     assert.equal((await daveB.api('POST', '/api/push', { json: { ...davePhone.subscription, hello: true } })).ok, true)
     assert.deepEqual(davePhone.inbox().map((m) => [m.title, m.key]), [['Notifications are on', key]])
+    assert.equal((await daveB.api('GET', '/api/me')).alerts, 1)
     // Seeing it again on the next visit says nothing new.
     await daveB.api('POST', '/api/push', { json: { ...davePhone.subscription, hello: true } })
     assert.equal(davePhone.inbox().length, 1)

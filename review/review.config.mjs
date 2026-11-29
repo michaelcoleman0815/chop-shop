@@ -32,6 +32,10 @@ export default {
   // haven't turned notifications on), from remindFrom o'clock and before remindUntil o'clock, for remindDays
   // days after the review was sent. The hours are in the media team's time zone, which their browser tells the
   // page; timeZone is only used until it has.
+  // Pastors turn on notifications before they can use the page (on one phone or computer is enough), so
+  // reviews and reminders reach them. Where a browser can't do notifications at all, they're let through.
+  requireNotifications: true,
+
   remindFrom: 9,
   remindUntil: 20,
   remindDays: 7,
