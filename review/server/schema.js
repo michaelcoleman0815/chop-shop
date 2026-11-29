@@ -88,6 +88,9 @@ export const SCHEMA = [
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
+  // Uploads finished in the last day, so finishing one twice (the answer lost on a bad connection, and the
+  // browser asking again) gives back the same photo instead of a second copy.
+  `CREATE TABLE IF NOT EXISTS finished_uploads (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, version_id TEXT NOT NULL, at TEXT NOT NULL)`,
   // Approved, needs changes, or not approved (a photo left unchecked when the pastor sent their answers).
   `CREATE TABLE IF NOT EXISTS decisions (
     version_id TEXT NOT NULL,
@@ -114,6 +117,10 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS setup_tries (at TEXT NOT NULL)`,
   // Emails typed at sign-in that aren't on the list, so the list can't be found out by trying them.
   `CREATE TABLE IF NOT EXISTS login_misses (at TEXT NOT NULL)`,
+  // Wrong guesses (a setup code, an email not on the list), counted per connection, so one stranger guessing
+  // slows only themselves down.
+  `CREATE TABLE IF NOT EXISTS guesses (kind TEXT NOT NULL, who TEXT NOT NULL, at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS guesses_kind ON guesses (kind, at)`,
   // Small things the page keeps: its key for signing phone notifications, the media team's time zone, and
   // when reminders last went out.
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,

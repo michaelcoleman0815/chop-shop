@@ -4,7 +4,7 @@
 import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill } from './ui.js'
 import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
-import { upload, dropped, usable } from './upload.js'
+import { upload, dropped, usable, keepAwake, patiently } from './upload.js'
 import { answeredMarks } from './pastor.js'
 
 const STATUS = { draft: 'Not sent yet', waiting: 'Waiting for answers', changes: 'Needs changes', approved: 'Ready to post' }
@@ -149,6 +149,16 @@ async function saveAll(items, onProgress) {
   return 'downloads'
 }
 
+// Each review's uploads: what's waiting, what's going, and how the last batch went. Kept here rather than on
+// the review's page, so the uploads carry on (and their failures stay listed) while the team looks elsewhere.
+const uploadsByReview = new Map()
+function uploadsFor(id) {
+  if (!uploadsByReview.has(id)) {
+    uploadsByReview.set(id, { queue: [], running: new Map(), batch: { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }, nextPosition: 1, page: null })
+  }
+  return uploadsByReview.get(id)
+}
+
 export async function teamRequest(app, id) {
   let [data, { people }] = await Promise.all([api.get(`/api/requests/${id}`), api.get('/api/people')])
   const root = h('main', { class: 'page wide stack-lg', id: 'main' })
@@ -188,10 +198,11 @@ export async function teamRequest(app, id) {
 
   // ---------- Uploading: a Sunday is a few hundred photos, three going up at a time ----------
 
-  const queue = []
-  const running = new Map()
-  let batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }
-  let nextPosition = Math.max(0, ...data.items.map((i) => i.position || 0)) + 1
+  // The uploads belong to the review, not to this page: leaving and coming back finds them still going (or
+  // what didn't make it), and this page only draws them.
+  const up = uploadsFor(id)
+  const { queue, running } = up
+  up.nextPosition = Math.max(up.nextPosition, Math.max(0, ...data.items.map((i) => i.position || 0)) + 1)
   let reloading = null
   const busy = () => running.size + queue.length > 0
   const uploadingBar = h('i')
@@ -219,11 +230,11 @@ export async function teamRequest(app, id) {
   const jobSize = (job) => job.file?.size ?? job.drive.size
 
   function queueUp(jobs, from) {
-    if (!busy()) batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [], from }
+    if (!busy()) up.batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [], from }
     for (const job of jobs) {
       queue.push(job)
-      batch.total += 1
-      batch.bytes += jobSize(job)
+      up.batch.total += 1
+      up.batch.bytes += jobSize(job)
     }
     drawUploading()
     renderFooter()
@@ -233,16 +244,17 @@ export async function teamRequest(app, id) {
   function add(files) {
     files = usable(files)
     if (!files.length) return toast('Those weren’t photos or videos.', { bad: true })
-    queueUp(files.map((file) => ({ file, position: nextPosition++ })), 'computer')
+    queueUp(files.map((file) => ({ file, position: up.nextPosition++ })), 'computer')
   }
 
   function addFromDrive(list) {
-    queueUp(list.map((drive) => ({ drive, position: nextPosition++ })), 'drive')
+    queueUp(list.map((drive) => ({ drive, position: up.nextPosition++ })), 'drive')
   }
 
   function startNext() {
     const job = queue.shift()
     if (!job) return
+    keepAwake(true)
     const key = Math.random().toString(36).slice(2)
     const entry = { size: jobSize(job), fraction: 0, controller: new AbortController() }
     running.set(key, entry)
@@ -253,28 +265,28 @@ export async function teamRequest(app, id) {
         signal: entry.controller.signal,
         onProgress: (fraction) => {
           entry.fraction = fraction
-          drawUploading()
+          up.page?.drawUploading()
         }
       })
-      : api.post(`/api/requests/${id}/drive`, { fileId: job.drive.id, position: job.position })
+      : patiently(() => api.post(`/api/requests/${id}/drive`, { fileId: job.drive.id, position: job.position }), entry.controller.signal)
+    // What happens next is drawn on whichever page shows this review by then, if any.
     going
       .then(() => {
-        batch.done += 1
-        batch.doneBytes += jobSize(job)
-        soon()
+        up.batch.done += 1
+        up.batch.doneBytes += jobSize(job)
+        up.page?.soon()
       })
       .catch((error) => {
-        if (!entry.controller.signal.aborted) batch.failed.push({ ...job, message: error.message })
+        if (!entry.controller.signal.aborted) up.batch.failed.push({ ...job, message: error.message })
       })
       .finally(() => {
         running.delete(key)
         if (queue.length) startNext()
-        drawUploading()
+        up.page?.drawUploading()
         if (!busy()) {
-          clearTimeout(reloading)
-          reloading = null
-          if (!batch.failed.length && batch.done) toast(`${plural(batch.done, 'file')} ${batch.from === 'drive' ? 'brought in from Google Drive' : 'uploaded'}.`)
-          reload().catch(problem)
+          keepAwake(false)
+          up.page?.finished()
+          if (!up.batch.failed.length && up.batch.done) toast(`${plural(up.batch.done, 'file')} ${up.batch.from === 'drive' ? 'brought in from Google Drive' : 'uploaded'}.`)
         }
       })
   }
@@ -285,31 +297,31 @@ export async function teamRequest(app, id) {
   }
 
   function retry() {
-    const again = batch.failed.map(({ message, ...job }) => job)
-    const from = batch.from
-    batch.failed = []
+    const again = up.batch.failed.map(({ message, ...job }) => job)
+    const from = up.batch.from
+    up.batch.failed = []
     queueUp(again, from)
   }
 
   function drawUploading() {
-    if (!busy() && !batch.failed.length) {
+    if (!busy() && !up.batch.failed.length) {
       uploadingBox.hidden = true
       return
     }
     uploadingBox.hidden = false
     const moving = [...running.values()].reduce((sum, e) => sum + e.fraction * e.size, 0)
-    const fraction = batch.bytes ? Math.min(1, (batch.doneBytes + moving) / batch.bytes) : 0
+    const fraction = up.batch.bytes ? Math.min(1, (up.batch.doneBytes + moving) / up.batch.bytes) : 0
     uploadingBar.style.setProperty('width', `${Math.round(fraction * 100)}%`)
     if (busy()) {
-      fill(uploadingText, h('b', null, `${batch.from === 'drive' ? 'Bringing in from Google Drive' : 'Uploading'}: ${batch.done} of ${batch.total}`), h('span', { class: 'muted' }, ` · ${size(batch.doneBytes + moving)} of ${size(batch.bytes)}`))
+      fill(uploadingText, h('b', null, `${up.batch.from === 'drive' ? 'Bringing in from Google Drive' : 'Uploading'}: ${up.batch.done} of ${up.batch.total}`), h('span', { class: 'muted' }, ` · ${size(up.batch.doneBytes + moving)} of ${size(up.batch.bytes)}`))
       fill(uploadingActions, h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: stopAll }, 'Stop'))
     } else {
-      const names = batch.failed.slice(0, 3).map(jobName).join(', ') + (batch.failed.length > 3 ? ` and ${batch.failed.length - 3} more` : '')
-      fill(uploadingText, h('b', null, `${plural(batch.failed.length, 'file')} didn’t ${batch.from === 'drive' ? 'come in' : 'upload'}`), h('span', { class: 'muted' }, `: ${names}. ${batch.failed[0].message}`))
+      const names = up.batch.failed.slice(0, 3).map(jobName).join(', ') + (up.batch.failed.length > 3 ? ` and ${up.batch.failed.length - 3} more` : '')
+      fill(uploadingText, h('b', null, `${plural(up.batch.failed.length, 'file')} didn’t ${up.batch.from === 'drive' ? 'come in' : 'upload'}`), h('span', { class: 'muted' }, `: ${names}. ${up.batch.failed[0].message}`))
       fill(uploadingActions,
         h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: retry }, icon('refresh', 18), 'Try again'),
         h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => {
-          batch.failed = []
+          up.batch.failed = []
           drawUploading()
         } }, 'Never mind'))
     }
@@ -616,11 +628,25 @@ export async function teamRequest(app, id) {
     footer
   )
   render()
+  const page = {
+    drawUploading,
+    soon,
+    renderFooter,
+    finished: () => {
+      clearTimeout(reloading)
+      reloading = null
+      reload().catch(problem)
+    }
+  }
+  up.page = page
+  drawUploading()
   if (!data.request.title) requestAnimationFrame(() => title.focus())
   return {
     el: root,
     // Leaving the page lets uploads in progress finish; the beforeunload warning covers closing the tab.
     stop: () => {
+      if (up.page === page) up.page = null
+      clearTimeout(reloading)
       if (!busy()) window.removeEventListener('beforeunload', warn)
     }
   }
@@ -809,6 +835,13 @@ export async function sendLink(app, p) {
   }
 }
 
+// A US number written the usual way, (256) 321-7433, however it was typed; anything else as it was typed.
+function phoneWords(phone) {
+  const d = String(phone || '').replace(/\D/g, '')
+  const ten = d.length === 11 && d.startsWith('1') ? d.slice(1) : d
+  return ten.length === 10 ? `(${ten.slice(0, 3)}) ${ten.slice(3, 6)}-${ten.slice(6)}` : phone
+}
+
 export async function peoplePage(app) {
   const root = h('main', { class: 'page wide stack-lg', id: 'main' })
   let people = []
@@ -847,6 +880,7 @@ export async function peoplePage(app) {
   }
 
   const seen = (p) => {
+    if (p.id === app.me.id) return `On the page now${p.alerts ? ' · notifications on' : ''}`
     if (!p.seen_at) return 'Hasn’t signed in yet'
     const where = p.device_names ? ` on ${p.device_names.split(',').join(' and ')}` : ''
     return `Last on the page ${ago(p.seen_at)}${where}${p.alerts ? ' · notifications on' : ''}`
@@ -856,11 +890,11 @@ export async function peoplePage(app) {
     h('span', { class: 'avatar', 'aria-hidden': 'true' }, initial(p.name)),
     h('div', { class: 'stack', style: { gap: '2px', 'min-width': '0' } },
       h('span', { class: 'person-name' }, p.name, p.id === app.me.id ? h('span', { class: 'muted' }, ' (you)') : null),
-      h('span', { class: 'muted small', style: { 'overflow-wrap': 'anywhere' } }, [p.phone, p.email].filter(Boolean).join(' · ') || 'No number or email yet'),
+      h('span', { class: 'muted small', style: { 'overflow-wrap': 'anywhere' } }, [phoneWords(p.phone), p.email].filter(Boolean).join(' · ') || 'No number or email yet'),
       h('span', { class: 'muted small' }, seen(p))
     ),
     h('div', { class: 'person-actions' },
-      h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: async () => {
+      p.id === app.me.id ? null : h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: async () => {
         await sendLink(app, p)
         await reload()
       } }, icon('send', 18), 'Invite'),

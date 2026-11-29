@@ -231,15 +231,33 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
   )
 }, 'public')
 
-// The setup code, checked slowly: after five wrong ones in fifteen minutes it refuses for a while, so it can't be
-// guessed by trying.
-async function checkSetupCode(env, db, given) {
-  if (!env.SETUP_CODE) fail(503, 'no-code', 'Add SETUP_CODE to the Cloudflare project first. The README says how.')
+// Wrong guesses, counted for the connection they came from (Cloudflare says which), so one stranger guessing
+// slows down only themselves. `most` is how many in fifteen minutes; `all` caps everyone together.
+const who = (request) => request.headers.get('CF-Connecting-IP') || 'here'
+async function guessesLeft(db, request, kind, { most, all = Infinity }) {
   const since = new Date(Date.now() - 15 * 60 * 1000).toISOString()
-  const tries = await db.first('SELECT COUNT(*) AS n FROM setup_tries WHERE at > ?', since)
-  if (tries.n >= 5) fail(429, 'slow-down', 'That was the wrong code too many times. Wait 15 minutes, then try again.')
+  const [[mine], [everyone]] = (await db.batch([
+    ['SELECT COUNT(*) AS n FROM guesses WHERE kind = ? AND who = ? AND at > ?', kind, who(request), since],
+    ['SELECT COUNT(*) AS n FROM guesses WHERE kind = ? AND at > ?', kind, since]
+  ])).map((r) => r.results || [])
+  return mine.n < most && everyone.n < all
+}
+async function wrongGuess(db, request, kind) {
+  await db.batch([
+    ['INSERT INTO guesses (kind, who, at) VALUES (?, ?, ?)', kind, who(request), now()],
+    ['DELETE FROM guesses WHERE at < ?', new Date(Date.now() - DAY).toISOString()]
+  ])
+}
+
+// The setup code, checked slowly: after five wrong ones in fifteen minutes from one connection (or fifty from
+// everywhere) it refuses for a while, so it can't be guessed by trying.
+async function checkSetupCode(env, db, request, given) {
+  if (!env.SETUP_CODE) fail(503, 'no-code', 'Add SETUP_CODE to the Cloudflare project first. The README says how.')
+  if (!(await guessesLeft(db, request, 'setup', { most: 5, all: 50 }))) {
+    fail(429, 'slow-down', 'That was the wrong code too many times. Wait 15 minutes, then try again.')
+  }
   if ((await sha256(text(given))) !== (await sha256(String(env.SETUP_CODE).trim()))) {
-    await db.run('INSERT INTO setup_tries (at) VALUES (?)', now())
+    await wrongGuess(db, request, 'setup')
     fail(403, 'wrong-code', 'That isn’t the setup code. It’s the SETUP_CODE in the Cloudflare project’s settings.')
   }
 }
@@ -250,7 +268,7 @@ route('POST', '/api/setup', async ({ request, env, url, db }) => {
   if (await db.first('SELECT id FROM people WHERE removed_at IS NULL LIMIT 1')) {
     fail(409, 'set-up', 'The review page is already set up. Ask the media team for a link.')
   }
-  await checkSetupCode(env, db, data.code)
+  await checkSetupCode(env, db, request, data.code)
   const fields = personFields(data)
   const pid = id()
   await db.run(
@@ -266,7 +284,7 @@ route('POST', '/api/setup', async ({ request, env, url, db }) => {
 async function personByEmail(db, given) {
   const email = text(given, 200).toLowerCase()
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'email', 'Type your whole email address, like name@example.com.')
-  return db.first('SELECT id, name, role, phone, email FROM people WHERE removed_at IS NULL AND email = ?', email)
+  return db.first('SELECT id, name, role, phone, email FROM people WHERE removed_at IS NULL AND email = ? ORDER BY created_at LIMIT 1', email)
 }
 
 const noLogin = () => fail(503, 'no-login', `Signing in with a code isn’t set up yet. Use the link ${config.team} sent you.`)
@@ -274,13 +292,12 @@ const noLogin = () => fail(503, 'no-login', `Signing in with a code isn’t set 
 route('POST', '/api/login/start', async ({ request, env, db }) => {
   if (!loginReady(env)) noLogin()
   const data = await body(request)
-  const since = new Date(Date.now() - 15 * 60 * 1000).toISOString()
-  if ((await db.first('SELECT COUNT(*) AS n FROM login_misses WHERE at > ?', since)).n >= 20) {
+  if (!(await guessesLeft(db, request, 'email', { most: 20 }))) {
     fail(429, 'slow-down', 'Too many emails tried. Wait 15 minutes, then try again.')
   }
   const p = await personByEmail(db, data.email)
   if (!p) {
-    await db.run('INSERT INTO login_misses (at) VALUES (?)', now())
+    await wrongGuess(db, request, 'email')
     fail(404, 'not-on-list', `That email isn’t on ${config.team}’s list. Check it, or ask ${config.team} to add it.`)
   }
   await sendCode(env, db, p)
@@ -303,7 +320,7 @@ route('POST', '/api/login/check', async ({ request, env, url, db }) => {
 // with the setup code. With more than one on the team, their mobile number or email says which one they are.
 route('POST', '/api/recover', async ({ request, env, url, db }) => {
   const data = await body(request)
-  await checkSetupCode(env, db, data.code)
+  await checkSetupCode(env, db, request, data.code)
   const team = await db.all("SELECT id, name, role, phone, email FROM people WHERE role = 'team' AND removed_at IS NULL ORDER BY created_at")
   if (!team.length) fail(409, 'not-set-up', 'Nobody is set up yet. Reload the page to set it up.')
   const given = text(data.contact, 200)
@@ -493,8 +510,16 @@ route('GET', '/api/people', async ({ db }) => {
   return json({ ok: true, people })
 }, 'team')
 
+// Each person signs in with their own email, so two people on the list can't share one.
+async function emailFree(db, email, except = '') {
+  if (!email) return
+  const other = await db.first('SELECT name FROM people WHERE removed_at IS NULL AND email = ? AND id != ?', email, except)
+  if (other) fail(409, 'email-taken', `${other.name} already has that email. Each person needs their own to sign in.`)
+}
+
 route('POST', '/api/people', async ({ request, db }) => {
   const fields = personFields(await body(request))
+  await emailFree(db, fields.email)
   const pid = id()
   await db.run(
     'INSERT INTO people (id, name, role, phone, email, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -517,6 +542,7 @@ async function teamLeft(db, without) {
 route('PATCH', '/api/people/:id', async ({ request, db, params }) => {
   const p = await findPerson(db, params.id)
   const fields = personFields(await body(request), { partial: true })
+  if ('email' in fields) await emailFree(db, fields.email, p.id)
   if (fields.role === 'pastor' && p.role === 'team' && (await teamLeft(db, p.id)) === 0) {
     fail(409, 'last-team', 'Someone has to stay on the media team. Add another team member first.')
   }
@@ -632,11 +658,11 @@ function status(r, count, reviewers) {
 route('GET', '/api/requests', async ({ url, db, me }) => {
   if (me.role === 'team') {
     // A review started and left empty for a day is tidied away.
-    await db.run(
-      `DELETE FROM requests WHERE sent_at IS NULL AND created_at < ? AND NOT EXISTS (SELECT 1 FROM items i WHERE i.request_id = requests.id)
-       AND NOT EXISTS (SELECT 1 FROM uploads u WHERE u.request_id = requests.id)`,
-      new Date(Date.now() - DAY).toISOString()
-    )
+    await db.batch([
+      [`DELETE FROM requests WHERE sent_at IS NULL AND created_at < ? AND NOT EXISTS (SELECT 1 FROM items i WHERE i.request_id = requests.id)
+        AND NOT EXISTS (SELECT 1 FROM uploads u WHERE u.request_id = requests.id)`, new Date(Date.now() - DAY).toISOString()],
+      ['DELETE FROM reviewers WHERE NOT EXISTS (SELECT 1 FROM requests r WHERE r.id = reviewers.request_id)']
+    ])
     const archived = url.searchParams.get('archived') === '1'
     const list = await readSummaries(db, archived ? 'r.archived_at IS NOT NULL' : 'r.archived_at IS NULL', [])
     return json({ ok: true, requests: list })
@@ -800,7 +826,8 @@ route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, 
   const notes = new Map(asked.map((p) => [p.id, p.told_at
     ? { title: `Still waiting: ${r.title || 'photos and videos'}`, body: `${config.team} is waiting for your answers on ${things}.`, url: `/r/${r.id}`, tag: `review-${r.id}` }
     : { title: r.title || 'Something to look at', body: `${config.team} has ${things} ready for you to look at.`, url: `/r/${r.id}`, tag: `review-${r.id}` }]))
-  const pushed = data.auto ? await pushTo(env, db, notes) : new Set()
+  // Notifications are free and need nothing set up, so they always go; `auto` is about email and texts.
+  const pushed = await pushTo(env, db, notes)
   const results = []
   for (const p of asked) {
     const link = await makeLink(db, url, p, { to: `/r/${r.id}`, by: me.id })
@@ -873,8 +900,14 @@ for (const which of ['view', 'thumb']) {
 }
 
 route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) => {
-  const u = await findUpload(db, params.id)
   const data = await body(request)
+  const u = await db.first('SELECT * FROM uploads WHERE id = ?', params.id)
+  if (!u) {
+    // Finished already: the browser didn't hear the answer and asked again.
+    const before = await db.first('SELECT item_id, version_id FROM finished_uploads WHERE id = ?', params.id)
+    if (before) return json({ ok: true, itemId: before.item_id, versionId: before.version_id, again: true })
+    fail(404, 'no-upload', 'That upload was stopped. Drop the file in again.')
+  }
   const parts = (Array.isArray(data.parts) ? data.parts : [])
     .map((p) => ({ partNumber: Number(p.n), etag: String(p.etag || '') }))
     .filter((p) => Number.isInteger(p.partNumber) && p.etag)
@@ -890,7 +923,11 @@ route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) 
     requestId: u.request_id, itemId: u.item_id, versionId: u.version_id, name: u.name, type: u.type, size: u.size,
     kind: u.kind, position: u.position, width: number(data.width), height: number(data.height), duration: number(data.duration),
     hasView: u.has_view, hasThumb: u.has_thumb, by: me.id,
-    also: [['DELETE FROM uploads WHERE id = ?', u.id]]
+    also: [
+      ['DELETE FROM uploads WHERE id = ?', u.id],
+      ['INSERT OR IGNORE INTO finished_uploads (id, item_id, version_id, at) VALUES (?, (SELECT item_id FROM versions WHERE id = ?), ?, ?)', u.id, u.version_id, u.version_id, now()],
+      ['DELETE FROM finished_uploads WHERE at < ?', new Date(Date.now() - DAY).toISOString()]
+    ]
   })
   return json({ ok: true, itemId, versionId: u.version_id })
 }, 'team')
@@ -1207,7 +1244,8 @@ route('POST', '/api/versions/:id/notes', async ({ request, env, ctx, url, db, pa
   if (hasVoice && voice.size > MAX_VOICE) fail(413, 'too-large', 'That voice note is too long to save.')
   const voiceType = hasVoice ? String(voice.type || 'audio/webm').split(';')[0].toLowerCase() : null
   if (hasVoice && !/^audio\/[\w.+-]+$/.test(voiceType)) fail(415, 'not-audio', 'That voice note didn’t record properly. Try again.')
-  const seconds = number(form.get('seconds'))
+  const given = number(form.get('seconds'))
+  const seconds = given === null ? null : Math.max(0, Math.min(given, config.maxVoiceSeconds + 5))
   const nid = id()
   if (hasVoice) await files(env).put(`n/${nid}/voice`, await voice.arrayBuffer(), { httpMetadata: { contentType: voiceType } })
   const x = fraction(form.get('x'))
@@ -1216,7 +1254,7 @@ route('POST', '/api/versions/:id/notes', async ({ request, env, ctx, url, db, pa
   const at = now()
   const writes = [[
     `INSERT INTO notes (id, version_id, person_id, text, voice_type, voice_seconds, x, y, t, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    nid, v.id, me.id, said, voiceType, seconds && Math.min(seconds, config.maxVoiceSeconds + 5),
+    nid, v.id, me.id, said, voiceType, hasVoice ? seconds : null,
     x !== null && y !== null ? x : null, x !== null && y !== null ? y : null, t !== null && t >= 0 ? t : null, at
   ]]
   // A note from someone asked to review, who hadn't answered yet, means it needs changes.

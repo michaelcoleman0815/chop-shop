@@ -67,12 +67,16 @@ export async function sendCode(env, db, person) {
 export async function checkCode(db, person, code) {
   const row = await db.first('SELECT hash, expires_at, tries FROM login_codes WHERE person_id = ?', person.id)
   if (!row || Date.parse(row.expires_at) < Date.now()) fail(410, 'code-old', 'That code has run out. Ask for a new one.')
-  if (row.tries >= TRIES) fail(429, 'too-many', 'That code was tried too many times. Ask for a new one.')
+  // Each try is counted before the code is compared, in one statement, so tries sent all at once can't get
+  // past the five.
+  const counted = await db.run('UPDATE login_codes SET tries = tries + 1 WHERE person_id = ? AND hash = ? AND tries < ?', person.id, row.hash, TRIES)
+  if (!counted?.meta?.changes) fail(429, 'too-many', 'That code was tried too many times. Ask for a new one.')
   if ((await codeHash(person.id, code)) !== row.hash) {
-    await db.run('UPDATE login_codes SET tries = tries + 1 WHERE person_id = ?', person.id)
     fail(400, 'wrong-code', row.tries + 1 >= TRIES
       ? 'That code isn’t right, and it’s been tried too many times. Ask for a new one.'
       : 'That code isn’t right. Check the email and try again.')
   }
-  await db.run("UPDATE login_codes SET hash = '', expires_at = ? WHERE person_id = ?", USED, person.id)
+  // Used up, once: two right answers at once can't both sign in.
+  const used = await db.run("UPDATE login_codes SET hash = '', expires_at = ? WHERE person_id = ? AND hash = ?", USED, person.id, row.hash)
+  if (!used?.meta?.changes) fail(410, 'code-old', 'That code has run out. Ask for a new one.')
 }

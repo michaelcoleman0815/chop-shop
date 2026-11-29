@@ -143,24 +143,78 @@ function putPart(path, blob, onBytes, signal) {
   })
 }
 
-async function tries(run, signal, times = 4) {
+// Until the phone is back: online again, and this page in front (a phone pauses a page in the background).
+function untilBack(signal) {
+  const back = () => navigator.onLine !== false && document.visibilityState !== 'hidden'
+  if (back()) return null
+  return new Promise((resolve) => {
+    // The events say when it's back; looking every two seconds as well covers a browser that doesn't say.
+    const every = setInterval(() => check(), 2000)
+    const check = () => {
+      if (!back() && !signal?.aborted) return
+      clearInterval(every)
+      window.removeEventListener('online', check)
+      document.removeEventListener('visibilitychange', check)
+      signal?.removeEventListener('abort', check)
+      resolve()
+    }
+    window.addEventListener('online', check)
+    document.addEventListener('visibilitychange', check)
+    signal?.addEventListener('abort', check)
+  })
+}
+
+// Tries again when the connection drops, waiting first. Time spent offline, or with the page in the background,
+// doesn't count against the tries: the upload carries on when the phone is back.
+async function tries(run, signal, times = 5) {
   for (let attempt = 1; ; attempt++) {
     try {
       return await run()
     } catch (error) {
-      if (signal?.aborted || attempt >= times || (error.status >= 400 && error.status < 500)) throw error
+      if (signal?.aborted || (error.status >= 400 && error.status < 500)) throw error
+      const away = untilBack(signal)
+      if (away) {
+        await away
+        attempt--
+        continue
+      }
+      if (attempt >= times) throw error
       await new Promise((r) => setTimeout(r, 800 * 2 ** attempt))
     }
   }
+}
+
+// For other steps worth the same patience (bringing a file in from Google Drive, which is safe to ask twice).
+export const patiently = (run, signal) => tries(run, signal)
+
+// The screen stays on while files go up: a phone that locks itself pauses the page, and the upload with it.
+let lock = null
+let awake = false
+async function holdLock() {
+  try {
+    if (awake && !lock && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+      lock = await navigator.wakeLock.request('screen')
+      lock.addEventListener('release', () => (lock = null))
+    }
+  } catch {
+    lock = null
+  }
+}
+document.addEventListener('visibilitychange', holdLock)
+export function keepAwake(on) {
+  awake = on
+  if (on) holdLock()
+  else if (lock) lock.release().catch(() => {}).finally(() => (lock = null))
 }
 
 export async function upload(requestId, file, { itemId = null, position = null, onProgress = () => {}, onPrepared = () => {}, signal } = {}) {
   onProgress(0, 'Getting it ready')
   const info = await prepare(file)
   onPrepared(info)
-  const started = await api.post(`/api/requests/${requestId}/uploads`, {
+  // A dropped connection here waits and tries again too, instead of failing every file still in the queue.
+  const started = await tries(() => api.post(`/api/requests/${requestId}/uploads`, {
     name: file.name, type: typeOf(file), size: file.size, kind: info.kind, itemId, position
-  })
+  }), signal)
   const uid = started.id
   const stop = () => api.del(`/api/uploads/${uid}`).catch(() => {})
   try {
@@ -192,9 +246,10 @@ export async function upload(requestId, file, { itemId = null, position = null, 
     }
     await Promise.all(Array.from({ length: Math.min(3, started.parts) }, worker))
     onProgress(1, 'Finishing')
-    return await api.post(`/api/uploads/${uid}/done`, {
+    // Safe to ask again: the server gives back the same photo if it had already finished it.
+    return await tries(() => api.post(`/api/uploads/${uid}/done`, {
       parts: done, width: info.width, height: info.height, duration: info.duration
-    })
+    }), signal)
   } catch (error) {
     await stop()
     throw error

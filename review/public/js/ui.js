@@ -137,14 +137,22 @@ export const memory = {
 // in one go, so this lasts no longer than the page takes to draw from it.
 let recalling = false
 let changed = 0
+// Only what run() asks for straight away is answered from memory: anything asked after that, from here or
+// elsewhere (like the check of who's signed in, started a moment later), goes to the server as usual.
 export async function fromMemory(run) {
+  let drawing
   recalling = true
   try {
-    return await run()
+    drawing = run()
   } catch {
     return null
   } finally {
     recalling = false
+  }
+  try {
+    return await drawing
+  } catch {
+    return null
   }
 }
 // How many answers from the server have differed from what was remembered, so a page drawn from memory is only

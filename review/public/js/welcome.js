@@ -73,7 +73,9 @@ export function signedOut(app) {
       go.disabled = true
       try {
         await api.post('/api/login/check', { email: address, code: code.value })
-        location.assign(location.pathname === '/' ? '/' : location.pathname)
+        // Back to the page they were opening, as long as it's a page here (never //another-site).
+        const here = location.pathname + location.search
+        location.assign(/^\/(?![\/\\])/.test(here) && !/[\x00-\x20]/.test(here) ? here : '/')
       } catch (error) {
         problem(error)
         go.disabled = false

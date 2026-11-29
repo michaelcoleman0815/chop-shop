@@ -216,4 +216,5 @@ Node 22.5 or later. For Cloudflare's own runtime: `npx wrangler pages dev public
 npm test             # the server: setup, links, uploads in parts, Google Drive (against a stand-in), answers, cleaning up
 npm run test:e2e     # the whole thing in Chromium: the team on a computer, a pastor on an iPhone (needs ffmpeg)
 node tests/e2e.mjs --shots shots/   # the same, saving a screenshot of each step
+node tests/uploads.mjs  # 44 files on a bad connection: failed parts, lost answers, a dropout, leaving the page
 ```

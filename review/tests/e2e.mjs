@@ -244,8 +244,10 @@ try {
   assert.deepEqual(await team.locator('.item-name').evaluateAll((els) => els.slice(0, 3).map((e) => e.textContent)), ['IMG_4101.jpg', 'IMG_4102.jpg', 'IMG_4103.jpg'], 'camera order')
   await team.getByRole('button', { name: 'Pastor Ruth Okafor' }).click()
   await team.getByRole('button', { name: 'Send to Pastor Dave Collins' }).click()
-  const bulkSms = await team.getByRole('link', { name: 'Text from my phone' }).getAttribute('href')
-  assert.match(decodeURIComponent(bulkSms), /30 photos for “Sunday photos, December 14”/)
+  // Dave has notifications on, so he's told on his phone straight away, with nothing to text by hand.
+  await team.locator('.tell', { hasText: 'Pastor Dave Collins' }).getByText('Notified').waitFor()
+  assert.equal(await team.getByRole('link', { name: 'Text from my phone' }).count(), 0)
+  assert.deepEqual(davePhone.inbox().at(-1), { key: davePhone.inbox()[0].key, title: 'Sunday photos, December 14', body: 'TLC Media has 30 photos ready for you to look at.', url: new URL(team.url()).pathname, tag: `review-${new URL(team.url()).pathname.split('/')[2]}` })
   await team.getByRole('button', { name: 'Done' }).click()
   const bulkUrl = team.url()
 

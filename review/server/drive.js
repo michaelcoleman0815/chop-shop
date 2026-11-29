@@ -98,7 +98,14 @@ async function token(env) {
 // ---------- Asking Drive ----------
 
 async function get(env, url, { asked } = {}) {
-  const t = await token(env)
+  let t = null
+  try {
+    t = await token(env)
+  } catch (error) {
+    // The service account is broken or refused: with an API key, folders open to anyone still open.
+    if (!env.GOOGLE_API_KEY) throw error
+    console.error(`drive: the service account didn’t work (${error?.message || error}); trying the API key`)
+  }
   const tries = []
   if (t) tries.push({ headers: { Authorization: `Bearer ${t}` } })
   if (env.GOOGLE_API_KEY) tries.push({ key: env.GOOGLE_API_KEY })

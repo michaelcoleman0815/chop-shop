@@ -698,3 +698,67 @@ test('phone notifications: turned on, sent with reviews, when someone finishes, 
   }
 })
 
+test('fixes: one email per person, guesses counted per connection, a code’s five tries hold when sent at once', async () => {
+  const outbox = []
+  const service = await fakePush()
+  const { env, done } = world({ outbox })
+  env.PUSH_ALLOW_LOCAL = '1'
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })).person
+
+    // Two people can't share an email, adding or editing.
+    const twin = await lead.api('POST', '/api/people', { json: { name: 'Pastor Ruth', email: 'DAVE@example.org' } })
+    assert.deepEqual([twin.status, twin.error], [409, 'email-taken'])
+    assert.match(twin.message, /^Pastor Dave already has that email/)
+    const ruth = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Ruth', email: 'ruth@example.org' } })).person
+    assert.equal((await lead.api('PATCH', `/api/people/${ruth.id}`, { json: { email: 'dave@example.org' } })).error, 'email-taken')
+    assert.equal((await lead.api('PATCH', `/api/people/${dave.id}`, { json: { email: 'dave@example.org', name: 'Pastor Dave C' } })).ok, true)
+
+    // A stranger guessing emails only slows themselves down.
+    const from = (ip) => ({ headers: { 'CF-Connecting-IP': ip } })
+    const stranger = browser(env)
+    for (let k = 0; k < 20; k++) await stranger.call('POST', '/api/login/start', { json: { email: `guess${k}@example.org` }, ...from('203.0.113.9') })
+    assert.equal((await stranger.call('POST', '/api/login/start', { json: { email: 'dave@example.org' }, ...from('203.0.113.9') })).status, 429)
+    assert.equal((await browser(env).call('POST', '/api/login/start', { json: { email: 'dave@example.org' }, ...from('198.51.100.7') })).status, 200)
+    // The same for the setup code: their five wrong ones don't lock the media team out.
+    for (let k = 0; k < 5; k++) await stranger.call('POST', '/api/recover', { json: { code: `guess-${k}` }, ...from('203.0.113.9') })
+    assert.equal((await stranger.call('POST', '/api/recover', { json: { code: 'grace-2026' }, ...from('203.0.113.9') })).status, 429)
+    assert.equal((await browser(env).call('POST', '/api/recover', { json: { code: 'grace-2026' }, ...from('198.51.100.7') })).status, 200)
+
+    // Twenty guesses at once at Dave's code: five are tried, the rest refused, and the code is then used up.
+    const code = outbox.at(-1).subject.match(/^(\d{6})/)[1]
+    const guesses = Array.from({ length: 20 }, (_, k) => String((Number(code) + 1 + k) % 1000000).padStart(6, '0'))
+    const answers = await Promise.all(guesses.map((g) => browser(env).api('POST', '/api/login/check', { json: { email: 'dave@example.org', code: g } })))
+    assert.equal(answers.filter((a) => a.error === 'wrong-code').length, 5)
+    assert.equal(answers.filter((a) => a.error === 'too-many').length, 15)
+    assert.equal((await browser(env).api('POST', '/api/login/check', { json: { email: 'dave@example.org', code } })).error, 'too-many')
+
+    // Finishing an upload twice (the first answer lost on the way) gives back the same photo, not a second one.
+    const twice = await lead.api('POST', '/api/requests', { json: { title: 'Twice' } })
+    const once = await lead.api('POST', `/api/requests/${twice.id}/uploads`, { json: { name: 'b.jpg', type: 'image/jpeg', size: 3, kind: 'photo' } })
+    const bit = await lead.api('PUT', `/api/uploads/${once.id}/part/1`, { body: new Uint8Array([1, 2, 3]), headers: { 'Content-Type': 'application/octet-stream' } })
+    const first = await lead.api('POST', `/api/uploads/${once.id}/done`, { json: { parts: [bit] } })
+    const second = await lead.api('POST', `/api/uploads/${once.id}/done`, { json: { parts: [bit] } })
+    assert.deepEqual([second.ok, second.again, second.itemId, second.versionId], [true, true, first.itemId, first.versionId])
+    assert.equal((await lead.api('GET', `/api/requests/${twice.id}`)).items.length, 1)
+    assert.equal((await lead.api('POST', '/api/uploads/never-was/done', { json: { parts: [bit] } })).error, 'no-upload')
+
+    // Notifications go with a review even when email and texts aren't set up to send by themselves.
+    const phone = fakePhone(service, 'dave')
+    const daveB = (await signInWith(env, (await lead.api('POST', `/api/people/${dave.id}/link`, { json: {} })).url)).b
+    await daveB.api('POST', '/api/push', { json: phone.subscription })
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Easter photos' } })
+    const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name: 'a.jpg', type: 'image/jpeg', size: 2, kind: 'photo' } })
+    const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1, 2]), headers: { 'Content-Type': 'application/octet-stream' } })
+    await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })
+    const sent = await lead.api('POST', `/api/requests/${r.id}/send`, { json: { auto: false, only: [dave.id] } })
+    assert.deepEqual(sent.results.map((x) => [x.sent, x.pushed]), [[null, true]])
+    assert.equal(phone.inbox().at(-1).title, 'Easter photos')
+  } finally {
+    service.close()
+    done()
+  }
+})
+
