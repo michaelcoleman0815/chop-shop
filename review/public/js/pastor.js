@@ -53,11 +53,12 @@ export async function pastorHome(app) {
         ? 'Nothing is waiting for you right now.'
         : waiting.length === 1 ? 'One review is waiting for you.' : `${waiting.length} reviews are waiting for you.`)
     ),
-    notifyCard(app),
     waiting.length
       ? h('div', { class: 'list' }, waiting.map((r) => card(r, true)))
       : h('div', { class: 'card' }, h('p', null,
         `When ${app.team} sends you photos or videos to look at, they’ll show here, and you’ll get an email (and a notification, if you turn them on).`)),
+    // Offered, never needed: below everything, one line, and gone for a month with No thanks.
+    notifyCard(app),
     done.length ? h('section', { class: 'stack' }, h('h2', null, 'Finished'), h('div', { class: 'list' }, done.map((r) => card(r, false)))) : null
   )
 }

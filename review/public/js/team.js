@@ -49,7 +49,6 @@ export async function teamHome(app, { archived = false } = {}) {
       h('h1', null, 'Reviews'),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: newReview }, icon('plus', 20), 'New review')
     ),
-    archived ? null : notifyCard(app),
     pastors.length ? null : h('div', { class: 'callout row-between' },
       h('p', null, 'Add your pastors first, so there’s someone to send reviews to.'),
       link('/people', { class: 'btn btn-primary btn-small' }, icon('plus', 20), 'Add pastors')),
@@ -60,7 +59,8 @@ export async function teamHome(app, { archived = false } = {}) {
       ? h('div', { class: 'list' }, requests.map(row))
       : h('div', { class: 'card' }, h('p', { class: 'lead' }, archived
         ? 'Nothing put away yet. When a review is finished, put it away from its page and it moves here.'
-        : 'No reviews yet. Press New review, drop in the photos and videos, and send it to the pastors.'))
+        : 'No reviews yet. Press New review, drop in the photos and videos, and send it to the pastors.')),
+    archived ? null : notifyCard(app)
   )
 }
 

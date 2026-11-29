@@ -96,15 +96,15 @@ team can always sign in with the setup code.
 
 ## Notifications on their phones
 
-Free, and nothing to set up: each person taps **Turn on notifications** on the page's home screen once, on each phone
-or computer they use. Then they get a notification, like a text, when there's something to look at, a daily reminder
+Free, nothing to set up, and never required: a small line under each person's reviews offers them, with **Turn on**
+and **No thanks** (which puts it away for a month). Everything works the same without them. Then they get a notification, like a text, when there's something to look at, a daily reminder
 while it's waiting, and (for the media team) when a pastor finishes a review. Tapping one opens the review. The
 browser's own push service carries them (Google's on Android and Chrome, Apple's on iPhone), signed with a key the
 page makes for itself the first time.
 
 - **Android:** works straight away in Chrome.
 - **iPhone:** Apple only allows it for pages on the home screen. In Safari: *Share → Add to Home Screen*, open TLC
-  Review from the home screen, sign in, and tap **Turn on notifications** there. The page says this on an iPhone.
+  Review from the home screen, sign in, and tap **Turn on** there. The page says this on an iPhone.
 
 The People page shows who has notifications on. Emails still go out as well, for new reviews and finished ones.
 
