@@ -152,9 +152,17 @@ async function makeLink(db, url, person, { to = '/', by = null } = {}) {
   return `${url.origin}/in/${key}${to && to !== '/' ? `?to=${encodeURIComponent(to)}` : ''}`
 }
 
-function safePath(value) {
-  const path = typeof value === 'string' ? value : ''
-  return path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/\\') && !path.startsWith('/in/') ? path : '/'
+// Where a sign-in link may go afterwards: only somewhere on this site. The address is read the way a browser
+// reads it (which ignores tabs and treats \ as /), so nothing that looks like a path here can lead elsewhere.
+function safePath(value, origin) {
+  if (typeof value !== 'string' || !value.startsWith('/') || /[\x00-\x20\\]/.test(value)) return '/'
+  try {
+    const u = new URL(value, origin)
+    if (u.origin !== origin || u.pathname.startsWith('/in/')) return '/'
+    return u.pathname + u.search + u.hash
+  } catch {
+    return '/'
+  }
 }
 
 const person = (p) => p && { id: p.id, name: p.name, role: p.role, phone: p.phone || '', email: p.email || '' }
@@ -163,7 +171,7 @@ const person = (p) => p && { id: p.id, name: p.name, role: p.role, phone: p.phon
 
 // The link in a text or email. Opening it signs this phone in and goes where the link points.
 route('GET', '/in/:key', async ({ request, url, params, db }) => {
-  const to = safePath(url.searchParams.get('to'))
+  const to = safePath(url.searchParams.get('to'), url.origin)
   const hash = await sha256(params.key)
   const link = await db.first(
     `SELECT l.person_id, l.expires_at FROM links l JOIN people p ON p.id = l.person_id

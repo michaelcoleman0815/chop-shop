@@ -51,6 +51,25 @@ async function signInWith(env, link, ua) {
   return { b, response }
 }
 
+test('a sign-in link only ever goes somewhere on this site afterwards', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })).person
+    const key = new URL((await lead.api('POST', `/api/people/${dave.id}/link`, { json: {} })).url).pathname.slice(4)
+    const goes = async (b, to, k = key) => (await b.call('GET', `/in/${k}?to=${to}`)).headers.get('Location')
+    for (const bad of ['/%09/evil.example/sign-in', '/%09%5Cevil.example', '//evil.example', '/%5Cevil.example', 'https://evil.example',
+      '/%0A/evil.example', '%09//evil.example', '/in/other', '/i%09n/other', 'javascript:alert(1)']) {
+      assert.equal(await goes(lead, bad, 'not-a-real-key'), '/', bad)
+      assert.equal(await goes(browser(env), bad), '/', bad)
+    }
+    assert.equal(await goes(lead, encodeURIComponent('/r/abc?x=1#top'), 'not-a-real-key'), '/r/abc?x=1#top')
+  } finally {
+    done()
+  }
+})
+
 test('a range header reads as the bytes it names', () => {
   assert.deepEqual(parseRange('bytes=0-1', 10), { start: 0, end: 1 })
   assert.deepEqual(parseRange('bytes=5-', 10), { start: 5, end: 9 })
