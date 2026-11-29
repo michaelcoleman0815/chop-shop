@@ -2,7 +2,7 @@
 // which phone is whose. They're free (the browser's own push service carries them). An iPhone only offers them
 // once the page is on its home screen, so there the card says how.
 
-import { h, icon, api, toast, problem, fill } from './ui.js'
+import { h, icon, api, toast, problem, fill, dialog } from './ui.js'
 
 const DAY = 24 * 3600 * 1000
 const supported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
@@ -44,11 +44,68 @@ export async function keepPush(app) {
   }
 }
 
-// From the tap itself: an iPhone only asks when it's the tap that asks.
+// From the tap itself: an iPhone only asks when it's the tap that asks. Chrome sometimes asks quietly, with a
+// small bell in the address bar instead of a question, so after half a minute it says to look there.
 async function turnOn(app) {
   const reg = registration || (await startWorker())
-  const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(app.push.key) })
+  if (!reg) throw new Error('This browser couldn’t start notifications. Reload the page and try again.')
+  const sub = await Promise.race([
+    reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(app.push.key) }),
+    new Promise((resolve, reject) => setTimeout(() => reject(new Error(
+      'The browser didn’t ask. Look for a bell or a “Notifications blocked” note by the address bar, tap it, and allow them.')), 30000))
+  ])
   await api.post('/api/push', { ...sub.toJSON(), hello: true })
+}
+
+// How to allow them again on this phone or computer, once they were blocked.
+function unblockSteps() {
+  if (onHomeScreen() && iPhone()) {
+    return ['Open the iPhone’s ', h('b', null, 'Settings'), ', then ', h('b', null, 'Notifications'), ', then ', h('b', null, 'TLC Review'), ', and turn on ', h('b', null, 'Allow Notifications'), '.']
+  }
+  if (/Android/.test(navigator.userAgent)) {
+    return ['Tap the icon at the left of the address bar, then ', h('b', null, 'Permissions'), ' (or ', h('b', null, 'Site settings'), '), then ', h('b', null, 'Notifications'), ', and choose ', h('b', null, 'Allow'), '.']
+  }
+  return ['Click the icon at the left of the address bar, and allow ', h('b', null, 'Notifications'), ' for this page.']
+}
+
+// Sends a test notification and says what happened at each step, on this phone and at the push service, so a
+// screenshot of it says where notifications stop.
+async function test(app) {
+  const facts = []
+  const fact = (label, value, good) => facts.push(h('li', null, h('span', { class: good ? 'ok' : 'not-ok' }, good ? '✓ ' : '✕ '), h('b', null, `${label}: `), value))
+  const permission = Notification.permission
+  fact('This phone allows them', permission === 'granted' ? 'yes' : permission === 'denied' ? 'no, they’re blocked' : 'not asked yet', permission === 'granted')
+  let sub = null
+  try {
+    const reg = await navigator.serviceWorker.getRegistration()
+    fact('Notification helper', reg?.active ? 'running' : reg ? 'starting' : 'missing', Boolean(reg?.active))
+    sub = await reg?.pushManager.getSubscription()
+    if (!sub && permission === 'granted') {
+      await keepPush(app)
+      sub = await reg?.pushManager.getSubscription()
+    }
+    fact('Signed up with the push service', sub ? new URL(sub.endpoint).host : 'no', Boolean(sub))
+    if (sub) await api.post('/api/push', sub.toJSON())
+  } catch (error) {
+    fact('Setting up', error?.message || String(error), false)
+  }
+  let sent = []
+  try {
+    sent = (await api.post('/api/push/test', {})).results
+  } catch (error) {
+    fact('Sending', error.message, false)
+  }
+  const rows = sent.map((r) => h('li', null, h('span', { class: r.ok ? 'ok' : 'not-ok' }, r.ok ? '✓ ' : '✕ '),
+    h('b', null, `${r.device || 'A phone'}: `),
+    r.ok ? `sent through ${r.host}` : `${r.host} didn’t take it (${r.status || 'no answer'}${r.said ? `: ${r.said}` : ''})`))
+  await dialog('Test notification', h('div', { class: 'stack' },
+    h('ul', { class: 'facts' }, ...facts),
+    h('p', { class: 'label' }, 'Sent to'),
+    rows.length ? h('ul', { class: 'facts' }, ...rows) : h('p', null, 'No phones are signed up for your notifications yet.'),
+    h('p', { class: 'muted small' }, sent.some((r) => r.ok)
+      ? 'It should show in a few seconds. If it says sent but nothing shows, check Do Not Disturb, and that Chrome may show notifications for this site.'
+      : 'Send a screenshot of this to whoever set the page up.')
+  ), { actions: [{ label: 'Done', primary: true }] })
 }
 
 // Signing out: this phone stops getting someone else's notifications.
@@ -70,47 +127,64 @@ const later = () => {
   }
 }
 
-// A small line under the reviews offering notifications, or nothing when there's nothing to offer. It's only an
-// offer: everything works without them, and No thanks puts it away for a month.
+// A small line under the reviews: an offer of notifications when this phone hasn't been asked (No thanks puts it
+// away for a month), that they're on with a way to test them, or that they're blocked with how to fix it.
 export function notifyCard(app) {
-  if (!app.me || !app.push || later()) return null
+  if (!app.me || !app.push) return null
   const phone = /Mobi|iPhone|Android/.test(navigator.userAgent) ? 'phone' : 'computer'
   const what = app.me.role === 'team' ? 'when a pastor finishes a review' : 'when there’s something to look at'
+  const bell = () => h('span', { class: 'notify-icon', 'aria-hidden': 'true' }, icon('bell', 20))
+  let card
   const noThanks = h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => {
     try {
       localStorage.setItem('notify-later', String(Date.now() + 30 * DAY))
     } catch {}
     card.remove()
   } }, 'No thanks')
-  let card
+  const testButton = () => h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: async (event) => {
+    event.currentTarget.disabled = true
+    const button = event.currentTarget
+    try {
+      await test(app)
+    } finally {
+      button.disabled = false
+    }
+  } }, 'Send a test')
+
   if (!supported()) {
-    if (!iPhone() || onHomeScreen()) return null
-    card = h('div', { class: 'notify' },
-      h('span', { class: 'notify-icon', 'aria-hidden': 'true' }, icon('bell', 20)),
+    if (!iPhone() || onHomeScreen() || later()) return null
+    card = h('div', { class: 'notify' }, bell(),
       h('p', null, `Want a notification ${what}? Tap `, h('span', { class: 'inline-icon' }, icon('share', 16)),
         ' Share, then ', h('b', null, 'Add to Home Screen'), ', and turn them on from there.'),
       noThanks)
     return card
   }
-  if (Notification.permission !== 'default') return null
+  if (Notification.permission === 'granted') {
+    return h('div', { class: 'notify' }, bell(),
+      h('p', null, `Notifications are on for this ${phone}.`),
+      h('div', { class: 'row notify-actions' }, testButton()))
+  }
+  if (Notification.permission === 'denied') {
+    return h('div', { class: 'notify' }, bell(),
+      h('p', null, `Notifications are blocked on this ${phone}.`),
+      h('div', { class: 'row notify-actions' }, h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => dialog('Allow notifications',
+        h('div', { class: 'stack' }, h('p', null, ...unblockSteps()), h('p', { class: 'muted' }, 'Then reload this page.')),
+        { actions: [{ label: 'Reload', primary: true, run: () => location.reload() }] }) }, 'How to fix')))
+  }
+  if (later()) return null
   const on = h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: async () => {
     on.disabled = true
     try {
       await turnOn(app)
-      card.remove()
-      toast('Notifications are on.')
+      card.replaceWith(notifyCard(app) || '')
+      toast('Notifications are on. A “Notifications are on” message should show in a moment.')
     } catch (error) {
       on.disabled = false
-      if (Notification.permission === 'denied' || error?.name === 'NotAllowedError') {
-        card.remove()
-        toast(`Notifications are blocked for this page. You can allow them in this ${phone}’s settings.`)
-      } else {
-        problem(error)
-      }
+      if (Notification.permission === 'denied' || error?.name === 'NotAllowedError') card.replaceWith(notifyCard(app) || '')
+      else problem(error)
     }
   } }, 'Turn on')
-  card = h('div', { class: 'notify' },
-    h('span', { class: 'notify-icon', 'aria-hidden': 'true' }, icon('bell', 20)),
+  card = h('div', { class: 'notify' }, bell(),
     h('p', null, `Get a notification on this ${phone} ${what}.`),
     h('div', { class: 'row notify-actions' }, on, noThanks))
   return card
@@ -132,12 +206,8 @@ export function notifyGate(app, done) {
   const again = h('button', { type: 'button', class: 'btn btn-primary btn-block btn-tall', onclick: () => location.reload() }, 'Try again')
 
   const blocked = () => {
-    const where = onHomeScreen() && iPhone()
-      ? ['Open the iPhone’s ', h('b', null, 'Settings'), ', then ', h('b', null, 'Notifications'), ', then ', h('b', null, 'TLC Review'), ', and turn on ', h('b', null, 'Allow Notifications'), '. Then come back and tap Try again.']
-      : /Android/.test(navigator.userAgent)
-        ? ['Tap the icon at the left of the address bar, then ', h('b', null, 'Permissions'), ' (or ', h('b', null, 'Site settings'), '), then ', h('b', null, 'Notifications'), ', and choose ', h('b', null, 'Allow'), '. Then tap Try again.']
-        : ['Click the icon at the left of the address bar, and allow ', h('b', null, 'Notifications'), ' for this page. Then press Try again.']
-    fill(card, heading('Notifications are blocked'), h('p', { class: 'lead' }, 'They were turned off for this page. To use it, turn them back on:'), h('p', null, ...where), again, help)
+    fill(card, heading('Notifications are blocked'), h('p', { class: 'lead' }, 'They were turned off for this page. To use it, turn them back on:'),
+      h('p', null, ...unblockSteps(), ' Then tap Try again.'), again, help)
   }
 
   const ask = () => {

@@ -8,7 +8,7 @@ import config from '../review.config.mjs'
 import { channels, wording, byHand, deliver } from './send.js'
 import { driveReady, driveInfo, folderId, listFolder, fileInfo, fileBody, picture } from './drive.js'
 import { loginReady, sendCode, checkCode } from './login.js'
-import { pushTo, pushEndpoint, pushKeys, vapidKeys, savePush } from './push.js'
+import { pushTo, pushEach, pushEndpoint, pushKeys, vapidKeys, savePush } from './push.js'
 import {
   json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, countWords, firstName
 } from './util.js'
@@ -329,6 +329,14 @@ route('POST', '/api/push', async ({ request, env, ctx, db, me }) => {
     }]])))
   }
   return json({ ok: true })
+})
+
+// A test notification to every phone this person has them on for, saying what each push service answered.
+route('POST', '/api/push/test', async ({ env, db, me }) => {
+  const results = await pushEach(env, db, new Map([[me.id, {
+    title: 'Test notification', body: 'Notifications work on this phone.', url: '/', tag: 'test'
+  }]]))
+  return json({ ok: true, results: results.map(({ device, host, ok, status, said }) => ({ device, host, ok, status, said })) })
 })
 
 route('POST', '/api/push/off', async ({ request, db, me }) => {

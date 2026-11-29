@@ -111,15 +111,19 @@ export async function encrypt(text, p256dh, auth) {
 
 // Sends each person their notification ({ title, body, url, tag }) on every phone they turned them on for.
 // `messages` maps a person's id to theirs. Returns the ids of the people it reached on at least one phone.
-// Phones that have turned them off since are forgotten.
 export async function pushTo(env, db, messages) {
-  const reached = new Set()
+  return new Set((await pushEach(env, db, messages)).filter((r) => r.ok).map((r) => r.person))
+}
+
+// The same, saying what each phone's push service answered. Phones that have turned them off since are forgotten.
+export async function pushEach(env, db, messages) {
+  const results = []
   const ids = [...messages.keys()]
-  if (!ids.length) return reached
+  if (!ids.length) return results
   const subs = await db.all(
-    `SELECT endpoint, person_id, p256dh, auth FROM push_subs WHERE person_id IN (${ids.map(() => '?').join(', ')})`, ...ids
+    `SELECT endpoint, person_id, p256dh, auth, device FROM push_subs WHERE person_id IN (${ids.map(() => '?').join(', ')})`, ...ids
   )
-  if (!subs.length) return reached
+  if (!subs.length) return results
   const keys = await vapidKeys(db)
   const headers = new Map()
   const gone = []
@@ -139,15 +143,17 @@ export async function pushTo(env, db, messages) {
         },
         body: await encrypt(JSON.stringify(messages.get(s.person_id)), s.p256dh, s.auth)
       })
-      if (response.ok) reached.add(s.person_id)
-      else if (response.status === 404 || response.status === 410) gone.push(s.endpoint)
-      else console.error(`push: ${host} answered ${response.status}: ${(await response.text().catch(() => '')).slice(0, 200)}`)
+      const said = response.ok ? '' : (await response.text().catch(() => '')).slice(0, 200)
+      results.push({ person: s.person_id, device: s.device, host, ok: response.ok, status: response.status, said })
+      if (response.status === 404 || response.status === 410) gone.push(s.endpoint)
+      else if (!response.ok) console.error(`push: ${host} answered ${response.status}: ${said}`)
     } catch (error) {
+      results.push({ person: s.person_id, device: s.device, host, ok: false, status: 0, said: String(error?.message || error).slice(0, 200) })
       console.error(`push: ${host} could not be reached (${error?.message || error})`)
     }
   }))
   if (gone.length) await db.batch(gone.map((endpoint) => ['DELETE FROM push_subs WHERE endpoint = ?', endpoint]))
-  return reached
+  return results
 }
 
 // Remembers this phone for this person, or moves it to them if someone else signed in on it before.

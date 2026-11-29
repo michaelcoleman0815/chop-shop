@@ -603,6 +603,15 @@ test('phone notifications: turned on, sent with reviews, when someone finishes, 
     // Sam turns them on too, on his computer.
     const samComputer = fakePhone(service, 'sam')
     await lead.api('POST', '/api/push', { json: samComputer.subscription })
+    // A test says what each push service answered.
+    const tried = await lead.api('POST', '/api/push/test', { json: {} })
+    assert.deepEqual(tried.results.map((x) => [x.device, x.ok, x.status]), [['Mac', true, 201]])
+    assert.deepEqual(samComputer.inbox().map((m) => m.title), ['Test notification'])
+    service.status.set('/send/sam', 403)
+    const refused = await lead.api('POST', '/api/push/test', { json: {} })
+    assert.deepEqual(refused.results.map((x) => [x.ok, x.status]), [[false, 403]])
+    service.status.delete('/send/sam')
+    service.received.splice(0, Infinity, ...service.received.filter((m) => m.path !== '/send/sam'))
 
     // Sending the review: Dave gets an email and a notification; Ruth, with none turned on, an email.
     const sent = await lead.api('POST', `/api/requests/${r.id}/send`, { json: { auto: true } })
