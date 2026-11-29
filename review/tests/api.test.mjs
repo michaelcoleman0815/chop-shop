@@ -459,3 +459,33 @@ test('a Google Drive folder comes in from Google, with Google’s pictures, once
     done()
   }
 })
+
+test('a media team member with no link signs back in with the setup code, and guessing it is slow', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', phone: '615 555 0142' } })
+
+    // A new browser, no link: the one team member comes back with the code alone.
+    const again = browser(env)
+    assert.equal((await again.api('GET', '/api/me')).me, null)
+    const back = await again.api('POST', '/api/recover', { json: { code: 'grace-2026' } })
+    assert.equal(back.me.name, 'Sam Rivera')
+    assert.equal((await again.api('GET', '/api/me')).me.role, 'team')
+
+    // With two on the team, the code needs to know which one; a pastor's number isn't a way in.
+    await lead.api('POST', '/api/people', { json: { name: 'Jo Park', role: 'team', phone: '615 555 0199' } })
+    const third = browser(env)
+    assert.equal((await third.api('POST', '/api/recover', { json: { code: 'grace-2026' } })).error, 'which')
+    assert.equal((await third.api('POST', '/api/recover', { json: { code: 'grace-2026', contact: '615-555-0142' } })).error, 'which')
+    assert.equal((await third.api('POST', '/api/recover', { json: { code: 'grace-2026', contact: '(615) 555-0199' } })).me.name, 'Jo Park')
+
+    // Five wrong codes, and even the right one waits.
+    const guesser = browser(env)
+    for (let k = 0; k < 5; k++) assert.equal((await guesser.api('POST', '/api/recover', { json: { code: `guess-${k}` } })).error, 'wrong-code')
+    assert.equal((await guesser.api('POST', '/api/recover', { json: { code: 'grace-2026', contact: 'sam@example.org' } })).status, 429)
+  } finally {
+    done()
+  }
+})

@@ -59,7 +59,8 @@ You need the Cloudflare account that has the `cutalong.io` domain. About 15 minu
    - D1 database: variable name `DB`, database `tlc-review`
    - R2 bucket: variable name `FILES`, bucket `tlc-review-files`
 5. **Set the setup code.** *Settings → Variables and Secrets → Add*: name `SETUP_CODE`, type *Secret*, and any value
-   only you know. It lets the first person in, once.
+   only you know. It lets the first person in, and later signs anyone on the media team back in when they have no link
+   (*On the media team? Sign in with the setup code* on the page). Five wrong guesses and it waits 15 minutes.
 6. **Give it its address.** *Custom domains → Set up a custom domain* → `tlcmedia.cutalong.io`. Cloudflare adds the
    DNS record itself because `cutalong.io` is already on the account.
 7. **Deploy again** (*Deployments → Retry deployment*) so the bindings and the secret take effect.

@@ -201,16 +201,26 @@ route('GET', '/api/me', async ({ env, url, db, me }) => {
   )
 }, 'public')
 
+// The setup code, checked slowly: after five wrong ones in fifteen minutes it refuses for a while, so it can't be
+// guessed by trying.
+async function checkSetupCode(env, db, given) {
+  if (!env.SETUP_CODE) fail(503, 'no-code', 'Add SETUP_CODE to the Cloudflare project first. The README says how.')
+  const since = new Date(Date.now() - 15 * 60 * 1000).toISOString()
+  const tries = await db.first('SELECT COUNT(*) AS n FROM setup_tries WHERE at > ?', since)
+  if (tries.n >= 5) fail(429, 'slow-down', 'That was the wrong code too many times. Wait 15 minutes, then try again.')
+  if ((await sha256(text(given))) !== (await sha256(String(env.SETUP_CODE).trim()))) {
+    await db.run('INSERT INTO setup_tries (at) VALUES (?)', now())
+    fail(403, 'wrong-code', 'That isn’t the setup code. It’s the SETUP_CODE in the Cloudflare project’s settings.')
+  }
+}
+
 // The very first person in: the media team lead, with the code set in Cloudflare.
 route('POST', '/api/setup', async ({ request, env, url, db }) => {
   const data = await body(request)
   if (await db.first('SELECT id FROM people WHERE removed_at IS NULL LIMIT 1')) {
     fail(409, 'set-up', 'The review page is already set up. Ask the media team for a link.')
   }
-  if (!env.SETUP_CODE) fail(503, 'no-code', 'Add SETUP_CODE to the Cloudflare project first. The README says how.')
-  if ((await sha256(text(data.code))) !== (await sha256(String(env.SETUP_CODE).trim()))) {
-    fail(403, 'wrong-code', 'That isn’t the setup code. Check it in the Cloudflare project’s settings.')
-  }
+  await checkSetupCode(env, db, data.code)
   const fields = personFields(data)
   const pid = id()
   await db.run(
@@ -220,6 +230,24 @@ route('POST', '/api/setup', async ({ request, env, url, db }) => {
   const token = await startSession(db, pid, request)
   const link = await makeLink(db, url, { id: pid }, { by: pid })
   return json({ ok: true, me: { id: pid, ...fields, role: 'team' }, link }, 200, { 'Set-Cookie': sessionCookie(url, token) })
+}, 'public')
+
+// A media team member without a link (a new phone, a cleared browser, the only one on the team) signs back in
+// with the setup code. With more than one on the team, their mobile number or email says which one they are.
+route('POST', '/api/recover', async ({ request, env, url, db }) => {
+  const data = await body(request)
+  await checkSetupCode(env, db, data.code)
+  const team = await db.all("SELECT id, name, role, phone, email FROM people WHERE role = 'team' AND removed_at IS NULL ORDER BY created_at")
+  if (!team.length) fail(409, 'not-set-up', 'Nobody is set up yet. Reload the page to set it up.')
+  const given = text(data.contact, 200)
+  const digits = given.replace(/\D/g, '')
+  const match = given && team.find((p) => (given.includes('@')
+    ? (p.email || '').toLowerCase() === given.toLowerCase()
+    : digits.length >= 7 && (p.phone || '').replace(/\D/g, '').endsWith(digits.slice(-10))))
+  const who = match || (team.length === 1 ? team[0] : null)
+  if (!who) fail(400, 'which', 'More than one person is on the media team. Type your mobile number or email the way it is on the People page.')
+  const token = await startSession(db, who.id, request)
+  return json({ ok: true, me: person(who) }, 200, { 'Set-Cookie': sessionCookie(url, token) })
 }, 'public')
 
 route('POST', '/api/signout', async ({ url, db, me }) => {

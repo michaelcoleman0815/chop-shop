@@ -110,6 +110,8 @@ export const SCHEMA = [
     created_at TEXT NOT NULL,
     done_at TEXT
   )`,
+  // Wrong setup codes, so guessing it is slow: five in fifteen minutes and it waits.
+  `CREATE TABLE IF NOT EXISTS setup_tries (at TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS links_person ON links (person_id)`,
   `CREATE INDEX IF NOT EXISTS sessions_person ON sessions (person_id)`,
   `CREATE INDEX IF NOT EXISTS reviewers_person ON reviewers (person_id)`,

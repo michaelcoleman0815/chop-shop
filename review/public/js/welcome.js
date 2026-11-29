@@ -27,12 +27,35 @@ export function signedOut(app) {
     h('span', { class: 'hint' }, `Your ${app.can.text ? 'mobile number' : ''}${app.can.text && app.can.email ? ' or ' : ''}${app.can.email ? 'email address' : ''}, as ${app.team} has it.`)),
   h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, icon('send', 20), 'Send me a new link')) : null
 
+  // The media team can always get back in with the setup code, even with no link and nobody to send one.
+  const code = h('input', { class: 'input', id: 'recover-code', type: 'password', autocomplete: 'current-password', required: true })
+  const who = h('input', { class: 'input', id: 'recover-who', type: 'text', autocomplete: 'email' })
+  const recover = h('form', { class: 'stack', onsubmit: async (event) => {
+    event.preventDefault()
+    const button = recover.querySelector('button')
+    button.disabled = true
+    try {
+      await api.post('/api/recover', { code: code.value, contact: who.value })
+      location.assign('/')
+    } catch (error) {
+      problem(error)
+      button.disabled = false
+    }
+  } },
+  h('label', { class: 'field' }, h('span', null, 'Setup code'), code,
+    h('span', { class: 'hint' }, 'The SETUP_CODE you put in the Cloudflare project.')),
+  h('label', { class: 'field' }, h('span', null, 'Your mobile number or email ', h('span', { class: 'muted' }, '(if more than one person is on the media team)')), who),
+  h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Sign in'))
+
   return h('main', { class: 'welcome', id: 'main' }, h('div', { class: 'card' },
     h('h1', null, `${app.team} review`),
     old ? h('p', { class: 'error-box' }, 'That link has stopped working. Links last a couple of months, and a new one opens it again.') : null,
     h('p', { class: 'lead' }, `This page is where the ${app.church} pastors look at photos and videos before they go out.`),
     h('p', null, `To open it, tap the link ${app.team} sent you by text or email. There’s no password.`),
-    form || h('p', { class: 'muted' }, `Lost the link? Ask ${app.team} to send you a new one.`)
+    form || h('p', { class: 'muted' }, `Lost the link? Ask ${app.team} to send you a new one.`),
+    h('details', { class: 'recover' },
+      h('summary', null, `On the media team? Sign in with the setup code`),
+      recover)
   ))
 }
 
