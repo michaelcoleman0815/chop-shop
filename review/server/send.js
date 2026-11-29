@@ -115,7 +115,8 @@ export async function sendEmail(env, to, subject, body, html = null) {
       headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ from: mailFrom(env), to: [to], subject, text: body, ...(html ? { html } : {}) })
     })
-    if (!response.ok) console.error(`email: Resend answered ${response.status}`)
+    // Resend says why in the body (an unverified domain, a bad key, the day's limit), which shows in Cloudflare's logs.
+    if (!response.ok) console.error(`email: Resend answered ${response.status}: ${(await response.text().catch(() => '')).slice(0, 300)}`)
     return response.ok
   } catch (error) {
     console.error(`email: Resend could not be reached (${error?.message || error})`)
