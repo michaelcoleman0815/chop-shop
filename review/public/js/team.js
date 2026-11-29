@@ -800,7 +800,7 @@ export async function sendLink(app, p) {
   try {
     const auto = Boolean((app.can.text && p.phone) || (app.can.email && p.email))
     const result = await api.post(`/api/people/${p.id}/link`, { send: auto })
-    await tellDialog(app, [{ person: p, ...result }], `${firstName(p.name)}’s link`)
+    await tellDialog(app, [{ person: p, ...result }], `Invite ${firstName(p.name)}`)
   } catch (error) {
     problem(error)
   }
@@ -825,7 +825,7 @@ export async function peoplePage(app) {
     })
     if (!made) return
     await reload()
-    if (await confirmBox(`Send ${firstName(made.name)} their link?`, `${made.name} is on the list. Send them the link they’ll use to open reviews?`, 'Send the link')) {
+    if (await confirmBox(`Invite ${firstName(made.name)}?`, `${made.name} is on the list. Send them a message saying how to sign in?`, 'Send invite')) {
       await sendLink(app, made)
       await reload()
     }
@@ -844,7 +844,7 @@ export async function peoplePage(app) {
   }
 
   const seen = (p) => {
-    if (!p.seen_at) return 'Hasn’t opened a link yet'
+    if (!p.seen_at) return 'Hasn’t signed in yet'
     const where = p.device_names ? ` on ${p.device_names.split(',').join(' and ')}` : ''
     return `Last on the page ${ago(p.seen_at)}${where}`
   }
@@ -860,10 +860,10 @@ export async function peoplePage(app) {
       h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: async () => {
         await sendLink(app, p)
         await reload()
-      } }, icon('link', 18), 'Send link'),
+      } }, icon('send', 18), 'Invite'),
       h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => edit(p) }, icon('edit', 18), 'Edit'),
       p.devices ? h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: async () => {
-        if (!(await confirmBox(`Sign ${firstName(p.name)} out everywhere?`, `Every phone and computer ${firstName(p.name)} used is signed out, and the links they were sent stop working. Send a new link to let them back in.`, 'Sign them out'))) return
+        if (!(await confirmBox(`Sign ${firstName(p.name)} out everywhere?`, `Every phone and computer ${firstName(p.name)} used is signed out. They can sign back in with their email.`, 'Sign them out'))) return
         try {
           await api.post(`/api/people/${p.id}/signout`)
           if (p.id === app.me.id) return location.assign('/')
@@ -892,7 +892,7 @@ export async function peoplePage(app) {
       h('div', { class: 'row-between' },
         h('h1', null, 'People'),
         h('button', { type: 'button', class: 'btn btn-primary', onclick: addPerson }, icon('plus', 20), 'Add someone')),
-      h('p', { class: 'lead' }, 'Nobody has a password. Each person gets a link by text or email, and the phone they open it on stays signed in.'),
+      h('p', { class: 'lead' }, 'Nobody has a password. Each person signs in with their email and a code we email them, and stays signed in on that phone or computer.'),
       h('section', { class: 'stack' }, h('h2', null, 'Pastors and reviewers'),
         pastors.length ? h('div', { class: 'people' }, pastors.map(row)) : h('p', { class: 'muted' }, 'Nobody yet. Add the pastors who should look at photos and videos.')),
       h('section', { class: 'stack' }, h('h2', null, 'Media team'), h('div', { class: 'people' }, team.map(row)))

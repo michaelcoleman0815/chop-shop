@@ -97,12 +97,12 @@ try {
   await team.getByLabel('Name').fill('Pastor Dave Collins')
   await team.getByLabel('Mobile number').fill('(615) 555-0142')
   await team.getByRole('button', { name: 'Add them' }).click()
-  await team.getByRole('heading', { name: 'Send Pastor Dave their link?' }).waitFor()
-  await team.getByRole('button', { name: 'Send the link' }).click()
-  await team.getByRole('heading', { name: 'Pastor Dave’s link' }).waitFor()
+  await team.getByRole('heading', { name: 'Invite Pastor Dave?' }).waitFor()
+  await team.getByRole('button', { name: 'Send invite' }).click()
+  await team.getByRole('heading', { name: 'Invite Pastor Dave', exact: true }).waitFor()
   await shot(team, '02-link-by-hand')
   const sms = await team.getByRole('link', { name: 'Text from my phone' }).getAttribute('href')
-  assert.match(sms, /^sms:6155550142\?&body=Hi%20Pastor%20Dave/)
+  assert.match(sms, /^sms:6155550142\?&body=Hi%20Pastor%20Dave%2C%20you%E2%80%99re%20on%20TLC%20Media%20review/)
   await team.getByRole('button', { name: 'Done' }).click()
 
   await team.getByRole('button', { name: 'Add someone' }).click()
@@ -291,12 +291,14 @@ try {
   await team.getByText('Everything in it is already in this review.').waitFor()
   await team.getByRole('button', { name: 'Close' }).click()
 
-  // Signed out: the page says how to get in, and an old link says it stopped.
+  // Signed out, even from an old link: just the sign-in page (here email isn't set up, so it says so).
   const stranger = await browser.newContext({ ...devices['iPhone 13'] })
   const nobody = await stranger.newPage()
   await nobody.goto(`${base}/in/not-a-real-link`)
-  await nobody.getByText('That link has stopped working').waitFor()
-  await shot(nobody, '17-old-link')
+  await nobody.getByRole('heading', { name: 'Sign in' }).waitFor()
+  await nobody.getByText('Signing in isn’t switched on yet.').waitFor()
+  assert.equal(await nobody.getByText(/link/i).count(), 0)
+  await shot(nobody, '17-signed-out')
 
   // The pastor's phone at the widest text size iOS offers without accessibility sizes: nothing scrolls sideways.
   const wide = await dave.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)

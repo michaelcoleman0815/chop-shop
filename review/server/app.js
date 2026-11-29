@@ -229,8 +229,7 @@ route('POST', '/api/setup', async ({ request, env, url, db }) => {
     pid, fields.name, 'team', fields.phone, fields.email, now()
   )
   const token = await startSession(db, pid, request)
-  const link = await makeLink(db, url, { id: pid }, { by: pid })
-  return json({ ok: true, me: { id: pid, ...fields, role: 'team' }, link }, 200, { 'Set-Cookie': sessionCookie(url, token) })
+  return json({ ok: true, me: { id: pid, ...fields, role: 'team' } }, 200, { 'Set-Cookie': sessionCookie(url, token) })
 }, 'public')
 
 // ---------- Signing in with an email address and a code ----------
@@ -293,33 +292,6 @@ route('POST', '/api/signout', async ({ url, db, me }) => {
   await db.run('DELETE FROM sessions WHERE hash = ?', me.hash)
   return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(url, '', 0) })
 })
-
-// "Send me a new link", for someone whose text is lost. Only works when sending is set up, and gives the
-// same answer whether or not the number is on the list.
-route('POST', '/api/link', async ({ request, env, url, db }) => {
-  const data = await body(request)
-  const can = channels(env)
-  if (!can.text && !can.email) fail(503, 'cannot-send', 'Ask the media team to send you a new link.')
-  const given = text(data.contact, 200)
-  const digits = given.replace(/\D/g, '')
-  const email = given.includes('@') ? given.toLowerCase() : ''
-  if (!email && digits.length < 7) fail(400, 'missing', 'Write your mobile number or email address.')
-  const people = await db.all('SELECT id, name, role, phone, email FROM people WHERE removed_at IS NULL')
-  const found = people.find((p) =>
-    email ? (p.email || '').toLowerCase() === email : (p.phone || '').replace(/\D/g, '').endsWith(digits.slice(-10))
-  )
-  if (found) {
-    const recent = await db.first(
-      "SELECT created_at FROM links WHERE person_id = ? AND made_by = 'self' ORDER BY created_at DESC LIMIT 1", found.id
-    )
-    if (!recent || Date.now() - Date.parse(recent.created_at) > 2 * 60 * 1000) {
-      const link = await makeLink(db, url, found, { by: 'self' })
-      const reach = email ? { ...found, phone: '' } : { ...found, email: '' }
-      await deliver(env, reach, wording('invite', { person: found, url: link }))
-    }
-  }
-  return json({ ok: true, message: 'If that’s on the media team’s list, a new link is on its way. It can take a minute.' })
-}, 'public')
 
 // ---------- People ----------
 

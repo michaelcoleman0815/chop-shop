@@ -71,7 +71,6 @@ test('the review loop, from setup to a fixed version', async () => {
     const setup = await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
     assert.equal(setup.ok, true)
     assert.equal(setup.me.role, 'team')
-    assert.match(setup.link, /^https:\/\/tlcmedia\.cutalong\.io\/in\//)
     assert.equal((await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Someone else' } })).status, 409)
     const me = await lead.api('GET', '/api/me')
     assert.equal(me.me.name, 'Sam Rivera')
@@ -83,7 +82,7 @@ test('the review loop, from setup to a fixed version', async () => {
     assert.equal(added.person.role, 'pastor')
     const invite = await lead.api('POST', `/api/people/${added.person.id}/link`, { json: { send: true } })
     assert.equal(invite.sent, null)
-    assert.match(invite.message, /^Hi Pastor Dave, here is your link/)
+    assert.match(invite.message, /^Hi Pastor Dave, you’re on TLC Media review/)
     assert.match(invite.sms, /^sms:6155550142\?&body=/)
     assert.equal(invite.mailto, null)
 
@@ -226,18 +225,6 @@ test('with sending set up, reviews and new links go out by text or email, and th
     outbox.length = 0
     await lead.api('POST', `/api/requests/${r.id}/send`, { json: { auto: true, only: [text.id] } })
     assert.match(outbox[0].body, /a reminder from TLC Media: “Easter photos” is still waiting for you/)
-
-    // A pastor who lost the text asks for a new link, and the answer gives nothing away either way.
-    outbox.length = 0
-    const anyone = browser(env)
-    const asked = await anyone.api('POST', '/api/link', { json: { contact: '(615) 555-0199' } })
-    const nobody = await anyone.api('POST', '/api/link', { json: { contact: '(615) 555-0000' } })
-    assert.equal(asked.message, nobody.message)
-    assert.equal(outbox.length, 1)
-    assert.equal(outbox[0].to, '+16155550199')
-    const again = await anyone.api('POST', '/api/link', { json: { contact: '6155550199' } })
-    assert.equal(again.ok, true)
-    assert.equal(outbox.length, 1, 'one new link every two minutes at most')
 
     // Ruth opens the review link and approves; Sam gets an email saying she finished.
     const ruthLink = sent.results.find((x) => x.person.id === text.id).url
@@ -497,6 +484,9 @@ test('signing in with an email address and a code', async () => {
     const lead = browser(env)
     await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera' } })
     const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'Dave@Example.org' } })).person
+    // The invite says how to sign in, and still opens the page in one tap the first time.
+    const invite = await lead.api('POST', `/api/people/${dave.id}/link`, { json: { send: false } })
+    assert.match(invite.message, /To sign in, go to tlcmedia\.cutalong\.io and type dave@example\.org\. We’ll email you a code\. Or tap here to open it now:\nhttps:\/\/tlcmedia\.cutalong\.io\/in\//)
 
     // Not set up: the page says so, and nothing is sent.
     const phone = browser(env)

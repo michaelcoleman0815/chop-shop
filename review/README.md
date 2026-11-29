@@ -65,7 +65,7 @@ You need the Cloudflare account that has the `cutalong.io` domain. About 15 minu
    DNS record itself because `cutalong.io` is already on the account.
 7. **Deploy again** (*Deployments → Retry deployment*) so the bindings and the secret take effect.
 8. **Open tlcmedia.cutalong.io**, type the setup code and your name. You're on the media team. Add the pastors on the
-   People page and send each one their link.
+   People page with their email, and tap **Invite** to tell them how to sign in.
 
 Cloudflare's free plan covers a church's use: Pages and its Functions are free up to 100,000 requests a day, D1 is
 free up to 5 GB, and R2 stores 10 GB free, then about 1.5 cents per GB a month, with no charge for downloads. Deleting a
@@ -91,7 +91,8 @@ also turns on emails telling pastors there's something to look at (see below).
 Email comes from `TLC Media <review@tlcmedia.cutalong.io>`. To send from somewhere else, add `MAIL_FROM` (for
 example `TLC Media <review@cutalong.io>`) and verify that address's domain in Resend instead.
 
-Until the key is set, the page asks for the link instead. The media team can always sign in with the setup code.
+The signed-out page is only this sign-in. Until the key is set, it says signing in isn't switched on yet. The media
+team can always sign in with the setup code.
 
 ## Sending texts and emails
 

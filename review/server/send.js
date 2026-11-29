@@ -48,9 +48,11 @@ export function wording(kind, { person, url, title, things }) {
       body: `${hi} a reminder from ${config.team}: ${what} is still waiting for you. Tap to open it:\n${url}`
     }
   }
+  // An invite: how to sign in, and a link that signs them in straight away the first time.
+  const signIn = person.email ? ` To sign in, go to ${config.domain} and type ${person.email}. We’ll email you a code.` : ''
   return {
-    subject: `Your link to ${config.team} review`,
-    body: `${hi} here is your link to ${config.team} review. Tap it to open, no password needed. Your phone will stay signed in after that:\n${url}`
+    subject: `You’re on ${config.team} review`,
+    body: `${hi} you’re on ${config.team} review, where you’ll look at photos and videos before they go out.${signIn} Or tap here to open it now:\n${url}`
   }
 }
 
