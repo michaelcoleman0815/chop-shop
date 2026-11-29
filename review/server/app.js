@@ -6,6 +6,7 @@
 
 import config from '../review.config.mjs'
 import { channels, wording, byHand, deliver } from './send.js'
+import { driveReady, driveInfo, folderId, listFolder, fileInfo, fileBody, picture } from './drive.js'
 import {
   json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, countWords, firstName
 } from './util.js'
@@ -190,7 +191,9 @@ route('GET', '/api/me', async ({ env, url, db, me }) => {
       setup: nobody,
       maxUploadMB: config.maxUploadMB,
       maxVoiceSeconds: config.maxVoiceSeconds,
-      gridAfter: config.gridAfter
+      gridAfter: config.gridAfter,
+      // Whether Google Drive folders can be brought in, and the address to share them with.
+      drive: me?.role === 'team' ? driveInfo(env) : null
     },
     200,
     // Each visit keeps the phone signed in for another 400 days.
@@ -663,33 +666,97 @@ route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) 
     await files(env).delete(`v/${u.version_id}/original`)
     fail(400, 'size', 'The file arrived a different size than it left. Drop it in again.')
   }
+  const itemId = await addVersion(db, {
+    requestId: u.request_id, itemId: u.item_id, versionId: u.version_id, name: u.name, type: u.type, size: u.size,
+    kind: u.kind, position: u.position, width: number(data.width), height: number(data.height), duration: number(data.duration),
+    hasView: u.has_view, hasThumb: u.has_thumb, by: me.id,
+    also: [['DELETE FROM uploads WHERE id = ?', u.id]]
+  })
+  return json({ ok: true, itemId, versionId: u.version_id })
+}, 'team')
+
+// A file whose bytes are in R2 becomes a version: of a new item at `position`, or a fixed version of `itemId`.
+// Either way there's something new to look at, so nobody asked is finished with the review until they have.
+async function addVersion(db, v) {
   const at = now()
-  let itemId = u.item_id
+  let itemId = v.itemId
   const writes = []
   if (itemId && !(await db.first('SELECT id FROM items WHERE id = ?', itemId))) itemId = null
   if (!itemId) {
     itemId = id()
-    const place = u.position ?? ((await db.first('SELECT MAX(position) AS p FROM items WHERE request_id = ?', u.request_id))?.p ?? 0) + 1
-    writes.push(['INSERT INTO items (id, request_id, position, kind, created_at) VALUES (?, ?, ?, ?, ?)', itemId, u.request_id, place, u.kind, at])
+    const place = v.position ?? ((await db.first('SELECT MAX(position) AS p FROM items WHERE request_id = ?', v.requestId))?.p ?? 0) + 1
+    writes.push(['INSERT INTO items (id, request_id, position, kind, created_at) VALUES (?, ?, ?, ?, ?)', itemId, v.requestId, place, v.kind, at])
   } else {
-    // A fixed version: everyone looks again, so nobody is finished with this review until they have.
-    writes.push(['UPDATE items SET kind = ? WHERE id = ?', u.kind, itemId])
-    writes.push(['UPDATE reviewers SET finished_at = NULL WHERE request_id = ?', u.request_id])
+    writes.push(['UPDATE items SET kind = ? WHERE id = ?', v.kind, itemId])
   }
+  writes.push(['UPDATE reviewers SET finished_at = NULL WHERE request_id = ?', v.requestId])
   const prior = await db.first('SELECT MAX(number) AS n FROM versions WHERE item_id = ?', itemId)
-  const width = number(data.width)
-  const height = number(data.height)
-  const duration = number(data.duration)
   writes.push([
-    `INSERT INTO versions (id, item_id, number, name, type, size, width, height, duration, has_view, has_thumb, uploaded_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    u.version_id, itemId, (prior?.n ?? 0) + 1, u.name, u.type, u.size,
-    width && Math.round(width), height && Math.round(height), duration, u.has_view, u.has_thumb, me.id, at
+    `INSERT INTO versions (id, item_id, number, name, type, size, width, height, duration, has_view, has_thumb, uploaded_by, source, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    v.versionId, itemId, (prior?.n ?? 0) + 1, v.name, v.type, v.size,
+    v.width && Math.round(v.width), v.height && Math.round(v.height), v.duration ?? null, v.hasView ? 1 : 0, v.hasThumb ? 1 : 0,
+    v.by, v.source || null, at
   ])
-  writes.push(['DELETE FROM uploads WHERE id = ?', u.id])
-  await db.batch(writes)
-  return json({ ok: true, itemId, versionId: u.version_id })
+  await db.batch([...writes, ...(v.also || [])])
+  return itemId
+}
+
+// ---------- Google Drive ----------
+
+// What's in a Drive folder, and which of it is already in this review.
+route('POST', '/api/requests/:id/drive/look', async ({ request, env, db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  if (!driveReady(env)) fail(503, 'no-drive', 'Google Drive isn’t set up for the review page yet. The README says how.')
+  const data = await body(request)
+  const folder = folderId(data.link)
+  if (!folder) fail(400, 'not-a-link', 'That doesn’t look like a Google Drive folder link. In Drive, open the folder and copy the address, or use Share, then Copy link.')
+  const listing = await listFolder(env, folder)
+  const here = new Set((await db.all(
+    `SELECT v.source FROM versions v JOIN items i ON i.id = v.item_id WHERE i.request_id = ? AND v.source LIKE 'drive:%'`, r.id
+  )).map((x) => x.source.slice(6)))
+  return json({ ok: true, ...listing, files: listing.files.map((f) => ({ ...f, already: here.has(f.id) })) })
 }, 'team')
+
+// One file from Drive into the review: the original straight from Google into R2, and Google's own pictures of it
+// for the grid and the screen. The page calls this once per file, a few at a time.
+route('POST', '/api/requests/:id/drive', async ({ request, env, db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  if (!driveReady(env)) fail(503, 'no-drive', 'Google Drive isn’t set up for the review page yet. The README says how.')
+  const data = await body(request)
+  const fileId = text(data.fileId, 200)
+  if (!/^[\w-]{10,}$/.test(fileId)) fail(400, 'not-a-file', 'That isn’t a Google Drive file.')
+  const source = `drive:${fileId}`
+  const already = await db.first(
+    'SELECT v.id, v.item_id FROM versions v JOIN items i ON i.id = v.item_id WHERE i.request_id = ? AND v.source = ?', r.id, source
+  )
+  if (already) return json({ ok: true, itemId: already.item_id, versionId: already.id, already: true })
+  const f = await fileInfo(env, fileId)
+  if (!f.kind) fail(415, 'not-media', `“${f.name}” isn’t a photo, video or PDF.`)
+  // R2 takes one piece up to 5 GB; anything larger comes in by dragging it in, in parts.
+  const most = Math.min(config.maxUploadMB, 5000) * 1024 * 1024
+  if (f.size > most) fail(413, 'too-large', `“${f.name}” is over ${Math.round(most / 1024 / 1024 / 1000)} GB. Download it from Drive and drag it in instead.`)
+  const versionId = id()
+  const original = await fileBody(env, fileId)
+  await files(env).put(`v/${versionId}/original`, sized(original.body, f.size), { httpMetadata: { contentType: f.type } })
+  const [view, thumb] = await Promise.all([picture(env, f.thumbnail, 1800), picture(env, f.thumbnail, 400)])
+  if (view) await files(env).put(`v/${versionId}/view`, view.bytes, { httpMetadata: { contentType: view.type } })
+  if (thumb) await files(env).put(`v/${versionId}/thumb`, thumb.bytes, { httpMetadata: { contentType: thumb.type } })
+  const itemId = await addVersion(db, {
+    requestId: r.id, itemId: null, versionId, name: f.name, type: f.type, size: f.size, kind: f.kind,
+    position: number(data.position), width: f.width, height: f.height, duration: f.duration,
+    hasView: Boolean(view), hasThumb: Boolean(thumb), by: me.id, source
+  })
+  return json({ ok: true, itemId, versionId })
+}, 'team')
+
+// On Cloudflare, R2 needs a stream's length up front; Drive says how long the file is.
+function sized(stream, length) {
+  if (typeof FixedLengthStream === 'undefined' || !length) return stream
+  const { readable, writable } = new FixedLengthStream(length)
+  stream.pipeTo(writable).catch(() => {})
+  return readable
+}
 
 async function abortUpload(env, db, u) {
   try {

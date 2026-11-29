@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { d1, r2 } from '../scripts/local.mjs'
 import { handle, parseRange } from '../server/app.js'
+import { fakeDrive, serviceAccount } from './fake-drive.mjs'
+import { folderId } from '../server/drive.js'
 
 const ORIGIN = 'https://tlcmedia.cutalong.io'
 
@@ -348,6 +350,112 @@ test('a Sunday of 300 photos: checked to approve, all at once or one by one, the
     await counted(lead, 'DELETE', `/api/requests/${r.id}`)
     assert.deepEqual(env.FILES.keys(), [])
   } finally {
+    done()
+  }
+})
+
+test('a Drive folder link reads as its folder', () => {
+  assert.equal(folderId('https://drive.google.com/drive/folders/1AbCdEfGhIjK_lmn-op?usp=sharing'), '1AbCdEfGhIjK_lmn-op')
+  assert.equal(folderId('https://drive.google.com/drive/u/1/folders/1AbCdEfGhIjK_lmn-op'), '1AbCdEfGhIjK_lmn-op')
+  assert.equal(folderId('https://drive.google.com/open?id=1AbCdEfGhIjK_lmn-op'), '1AbCdEfGhIjK_lmn-op')
+  assert.equal(folderId('  1AbCdEfGhIjK_lmn-op '), '1AbCdEfGhIjK_lmn-op')
+  assert.equal(folderId('https://example.com/photos'), null)
+})
+
+test('a Google Drive folder comes in from Google, with Google’s pictures, once, and only when it’s shared', async () => {
+  const sa = serviceAccount()
+  const jpeg = (n) => Buffer.from(Array.from({ length: n }, (_, k) => k % 256))
+  const items = {
+    folderSunday01: { name: 'Sunday, December 7', mimeType: 'application/vnd.google-apps.folder', shared: true },
+    imgTen00000001: { name: 'IMG_0010.jpg', mimeType: 'image/jpeg', parent: 'folderSunday01', bytes: jpeg(900), meta: { imageMediaMetadata: { width: 4000, height: 3000, rotation: 1 } } },
+    imgTwo00000001: { name: 'IMG_0002.jpg', mimeType: 'image/jpeg', parent: 'folderSunday01', bytes: jpeg(700), meta: { imageMediaMetadata: { width: 4000, height: 3000 } } },
+    imgOne00000001: { name: 'IMG_0001.HEIC', mimeType: 'image/heic', parent: 'folderSunday01', bytes: jpeg(800), meta: { imageMediaMetadata: { width: 4032, height: 3024, rotation: 1 } } },
+    sermonClip0001: { name: 'sermon.mp4', mimeType: 'video/mp4', parent: 'folderSunday01', bytes: jpeg(1500), meta: { videoMediaMetadata: { width: 1080, height: 1920, durationMillis: '42000' } } },
+    runSheet00001: { name: 'run sheet.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', parent: 'folderSunday01', bytes: jpeg(10) },
+    editedFolder01: { name: 'Edited', mimeType: 'application/vnd.google-apps.folder', parent: 'folderSunday01' },
+    folderPublic01: { name: 'Easter (anyone with the link)', mimeType: 'application/vnd.google-apps.folder', public: true },
+    easterPhoto001: { name: 'easter.jpg', mimeType: 'image/jpeg', parent: 'folderPublic01', bytes: jpeg(300) },
+    folderPrivate1: { name: 'Youth retreat', mimeType: 'application/vnd.google-apps.folder' },
+    loneFile000001: { name: 'poster.jpg', mimeType: 'image/jpeg', shared: true, bytes: jpeg(5) }
+  }
+  const drive = await fakeDrive({ items, publicKey: sa.publicKey, email: sa.email, apiKey: 'test-api-key' })
+  const outbox = []
+  const { env, done } = world({ outbox })
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera' } })
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Sunday, December 7' } })
+
+    // Not set up: the page says so, and offers nothing.
+    assert.equal((await lead.api('GET', '/api/me')).drive, null)
+    assert.equal((await lead.api('POST', `/api/requests/${r.id}/drive/look`, { json: { link: 'folderSunday01' } })).status, 503)
+
+    // Set up with a service account: the page shows the address to share with.
+    env.DRIVE_API = drive.url
+    env.GOOGLE_SERVICE_ACCOUNT = JSON.stringify({ type: 'service_account', client_email: sa.email, private_key: sa.privateKey, token_uri: `${drive.url}/token` })
+    assert.deepEqual((await lead.api('GET', '/api/me')).drive, { email: sa.email })
+
+    const look = await lead.api('POST', `/api/requests/${r.id}/drive/look`, { json: { link: 'https://drive.google.com/drive/folders/folderSunday01?usp=sharing' } })
+    assert.equal(look.folder.name, 'Sunday, December 7')
+    assert.deepEqual(look.files.map((f) => [f.name, f.kind, f.already]),
+      [['IMG_0001.HEIC', 'photo', false], ['IMG_0002.jpg', 'photo', false], ['IMG_0010.jpg', 'photo', false], ['sermon.mp4', 'video', false]])
+    assert.deepEqual(look.folders.map((f) => f.name), ['Edited'])
+    assert.equal(look.skipped, 1)
+
+    // One file: the original byte for byte, Google's pictures for the screen and the grid, upright dimensions.
+    const before = env.DB.queries
+    const one = await lead.api('POST', `/api/requests/${r.id}/drive`, { json: { fileId: 'imgTen00000001', position: 3 } })
+    assert.equal(one.ok, true)
+    assert.ok(env.DB.queries - before <= 50)
+    assert.deepEqual(drive.calls.thumbs.sort(), ['imgTen00000001@1800', 'imgTen00000001@400'])
+    let detail = await lead.api('GET', `/api/requests/${r.id}`)
+    const v = detail.items[0].current
+    assert.deepEqual([v.name, v.width, v.height, v.view, v.thumb, v.size], ['IMG_0010.jpg', 3000, 4000, true, true, 900])
+    const original = await lead.call('GET', `/api/files/${v.id}/original`)
+    assert.deepEqual(Buffer.from(await original.arrayBuffer()), items.imgTen00000001.bytes)
+
+    // Again: nothing new, and the folder says it's already here.
+    assert.equal((await lead.api('POST', `/api/requests/${r.id}/drive`, { json: { fileId: 'imgTen00000001', position: 3 } })).already, true)
+    assert.equal(drive.calls.media, 1)
+    const again = await lead.api('POST', `/api/requests/${r.id}/drive/look`, { json: { link: 'folderSunday01' } })
+    assert.deepEqual(again.files.filter((f) => f.already).map((f) => f.name), ['IMG_0010.jpg'])
+
+    // An iPhone photo and a vertical video, in the folder's order.
+    await lead.api('POST', `/api/requests/${r.id}/drive`, { json: { fileId: 'imgOne00000001', position: 1 } })
+    await lead.api('POST', `/api/requests/${r.id}/drive`, { json: { fileId: 'sermonClip0001', position: 4 } })
+    detail = await lead.api('GET', `/api/requests/${r.id}`)
+    assert.deepEqual(detail.items.map((i) => [i.current.name, i.kind]), [['IMG_0001.HEIC', 'photo'], ['IMG_0010.jpg', 'photo'], ['sermon.mp4', 'video']])
+    assert.equal(detail.items[0].current.view, true, 'a HEIC photo shows from Google’s picture of it')
+    assert.deepEqual([detail.items[2].current.width, detail.items[2].current.height, detail.items[2].current.duration], [1080, 1920, 42])
+    assert.equal(drive.calls.token, 1, 'one sign-in, kept for the hour')
+
+    // Not a document, not a lone file, not a folder nobody shared.
+    assert.equal((await lead.api('POST', `/api/requests/${r.id}/drive`, { json: { fileId: 'runSheet00001' } })).status, 415)
+    const lone = await lead.api('POST', `/api/requests/${r.id}/drive/look`, { json: { link: 'https://drive.google.com/file/d/loneFile000001/view' } })
+    assert.equal(lone.status, 400)
+    const file = await lead.api('POST', `/api/requests/${r.id}/drive/look`, { json: { link: 'loneFile000001' } })
+    assert.equal(file.error, 'not-a-folder')
+    const closed = await lead.api('POST', `/api/requests/${r.id}/drive/look`, { json: { link: 'folderPrivate1' } })
+    assert.equal(closed.status, 404)
+    assert.match(closed.message, new RegExp(`share it with ${sa.email.replace(/\./g, '\\.')}`))
+
+    // A pastor can't bring anything in.
+    const pastor = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave' } })).person
+    const { b: dave } = await signInWith(env, (await lead.api('POST', `/api/people/${pastor.id}/link`, { json: {} })).url)
+    assert.equal((await dave.api('POST', `/api/requests/${r.id}/drive`, { json: { fileId: 'imgTwo00000001' } })).status, 403)
+    assert.equal((await dave.api('GET', '/api/me')).drive, null)
+
+    // With an API key only, a folder set to Anyone with the link comes in, and a private one says how to share it.
+    delete env.GOOGLE_SERVICE_ACCOUNT
+    env.GOOGLE_API_KEY = 'test-api-key'
+    assert.deepEqual((await lead.api('GET', '/api/me')).drive, { email: null })
+    const open = await lead.api('POST', `/api/requests/${r.id}/drive/look`, { json: { link: 'folderPublic01' } })
+    assert.deepEqual(open.files.map((f) => f.name), ['easter.jpg'])
+    assert.equal((await lead.api('POST', `/api/requests/${r.id}/drive`, { json: { fileId: 'easterPhoto001' } })).ok, true)
+    const onlyShared = await lead.api('POST', `/api/requests/${r.id}/drive/look`, { json: { link: 'folderSunday01' } })
+    assert.match(onlyShared.message, /set it to Anyone with the link can view/)
+  } finally {
+    drive.close()
     done()
   }
 })

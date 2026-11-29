@@ -137,6 +137,8 @@ export function r2(dir) {
       return { ...object, range: range ? { offset: start, length: end - start + 1 } : undefined, body: Readable.toWeb(stream) }
     },
     async put(key, value, options = {}) {
+      // A stream (a file coming straight from Google Drive) is read to the end first.
+      if (value && typeof value.getReader === 'function') value = await new Response(value).arrayBuffer()
       write(key, toBuffer(value), options.httpMetadata)
       return head(key)
     },

@@ -68,6 +68,7 @@ export const SCHEMA = [
     has_view INTEGER NOT NULL DEFAULT 0,
     has_thumb INTEGER NOT NULL DEFAULT 0,
     uploaded_by TEXT,
+    source TEXT,
     created_at TEXT NOT NULL
   )`,
   // A file on its way up, in parts, before it becomes a version.

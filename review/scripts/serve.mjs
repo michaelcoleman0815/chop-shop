@@ -35,6 +35,8 @@ const env = {
   DB: d1(join(DATA, 'review.db')),
   FILES: r2(join(DATA, 'files')),
   SETUP_CODE: process.env.SETUP_CODE || 'local',
+  // Google Drive, if you have a key to try it with (README, "Google Drive").
+  ...Object.fromEntries(['GOOGLE_SERVICE_ACCOUNT', 'GOOGLE_API_KEY', 'DRIVE_API'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
   ...(args.includes('--outbox') ? { OUTBOX: outbox } : {})
 }
 

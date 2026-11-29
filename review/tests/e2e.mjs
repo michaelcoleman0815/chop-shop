@@ -7,7 +7,8 @@
 // Needs Playwright's Chromium and ffmpeg (to make the test photos and video).
 
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { fakeDrive, serviceAccount } from './fake-drive.mjs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -51,14 +52,30 @@ const shot = async (page, name, { full = true } = {}) => {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: full })
 }
 
+const media = fixtures()
+
+// A photographer's Drive folder, shared with the review page's service account.
+const sa = serviceAccount()
+const shotFile = (n) => readFileSync(join(media, 'sunday', `IMG_${4100 + n}.jpg`))
+const driveItems = { folderBaptism1: { name: 'Baptism Sunday (from the photographer)', mimeType: 'application/vnd.google-apps.folder', shared: true } }
+for (let n = 1; n <= 6; n++) {
+  driveItems[`baptismPhoto0${n}`] = { name: `DSC_08${n}0.jpg`, mimeType: 'image/jpeg', parent: 'folderBaptism1', bytes: shotFile(n), thumb: shotFile(n), meta: { imageMediaMetadata: { width: 1200, height: 800 } } }
+}
+driveItems.baptismVideo01 = { name: 'DSC_0900.mp4', mimeType: 'video/mp4', parent: 'folderBaptism1', bytes: readFileSync(join(media, 'welcome-video.mp4')), thumb: readFileSync(join(media, 'choir.jpg')), meta: { videoMediaMetadata: { width: 1280, height: 720, durationMillis: '12000' } } }
+const drive = await fakeDrive({ items: driveItems, publicKey: sa.publicKey, email: sa.email })
+
 const server = spawn(process.execPath, [join(ROOT, 'scripts/serve.mjs'), '--port', String(port), '--data', join(work, 'data')], {
+  env: {
+    ...process.env,
+    DRIVE_API: drive.url,
+    GOOGLE_SERVICE_ACCOUNT: JSON.stringify({ type: 'service_account', client_email: sa.email, private_key: sa.privateKey, token_uri: `${drive.url}/token` })
+  },
   stdio: ['ignore', 'pipe', 'inherit']
 })
 await new Promise((resolve) => server.stdout.once('data', resolve))
 
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] })
 try {
-  const media = fixtures()
 
   // ---------- The media team, on a computer ----------
   const desk = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 })
@@ -193,7 +210,7 @@ try {
   await team.getByLabel('What this review is called').fill('Sunday photos, December 14')
   const shots30 = Array.from({ length: 30 }, (_, k) => join(media, 'sunday', `IMG_${4101 + k}.jpg`))
   await team.locator('#pick').setInputFiles(shots30)
-  await team.getByText(/Uploading \d+ of 30/).waitFor()
+  await team.getByText(/Uploading: \d+ of 30/).waitFor()
   await shot(team, '20-team-bulk-uploading')
   await team.getByText('30 files uploaded.').waitFor({ timeout: 90000 })
   await team.locator('a.item').nth(29).waitFor()
@@ -250,6 +267,30 @@ try {
   await team.getByRole('button', { name: /^All/ }).click()
   await shot(team, '25-team-bulk-answers')
 
+  // ---------- Straight from the photographer's Google Drive folder ----------
+  await team.goto(base)
+  await team.getByRole('button', { name: 'New review' }).click()
+  await team.getByLabel('What this review is called').fill('Baptism Sunday')
+  await team.getByRole('button', { name: 'From Google Drive' }).click()
+  await team.getByText(sa.email).waitFor()
+  await team.getByLabel('The folder’s link').fill('https://drive.google.com/drive/folders/folderBaptism1?usp=sharing')
+  await team.getByRole('button', { name: 'Look in the folder' }).click()
+  await team.getByText(/^6 photos and 1 video, /).waitFor()
+  await shot(team, '26-team-drive', { full: false })
+  await team.getByRole('button', { name: 'Bring in all 7' }).click()
+  await team.getByText('7 files brought in from Google Drive.').waitFor({ timeout: 60000 })
+  await team.locator('a.item').nth(6).waitFor()
+  assert.deepEqual(await team.locator('.item-name').evaluateAll((els) => els.map((e) => e.textContent)),
+    ['DSC_0810.jpg', 'DSC_0820.jpg', 'DSC_0830.jpg', 'DSC_0840.jpg', 'DSC_0850.jpg', 'DSC_0860.jpg', 'DSC_0900.mp4'])
+  await team.waitForFunction(() => [...document.querySelectorAll('.item-pic img')].length === 7 && [...document.querySelectorAll('.item-pic img')].every((i) => i.complete && i.naturalWidth > 0))
+  await shot(team, '27-team-drive-in')
+  // Looking again says they're all here already.
+  await team.getByRole('button', { name: 'From Google Drive' }).click()
+  await team.getByLabel('The folder’s link').fill('folderBaptism1')
+  await team.getByRole('button', { name: 'Look in the folder' }).click()
+  await team.getByText('Everything in it is already in this review.').waitFor()
+  await team.getByRole('button', { name: 'Close' }).click()
+
   // Signed out: the page says how to get in, and an old link says it stopped.
   const stranger = await browser.newContext({ ...devices['iPhone 13'] })
   const nobody = await stranger.newPage()
@@ -266,5 +307,6 @@ try {
 } finally {
   await browser.close()
   server.kill()
+  drive.close()
   rmSync(work, { recursive: true, force: true })
 }

@@ -4,7 +4,8 @@ A page on its own address, **tlcmedia.cutalong.io**, where the TLC pastors look 
 out, and approve them.
 
 - **The media team** drags a whole Sunday's folder into a review (hundreds of photos go up three at a time, in the
-  order the camera named them), picks which pastors should look, and sends it.
+  order the camera named them), or pastes the link to the photographer's **Google Drive** folder and the page brings
+  it in from Google itself. They pick which pastors should look, and send it.
 - **Each pastor** gets a text or email with their own link. They tap it and they're in: no password, no app, no
   account. Their phone stays signed in after that.
 - **A Sunday's photos** come as a grid, and the pastor checks the ones they approve: a tap on a photo puts a check on
@@ -88,6 +89,38 @@ lost the text can ask for a new link from the page, and whoever sent a review he
 carriers only deliver Twilio texts from a number registered for A2P 10DLC, which Twilio walks you through and which
 takes a few days; until then, the "Text from my phone" button works.
 
+## Google Drive
+
+With this set up, the review page has a **From Google Drive** button: the media team pastes the link to the
+photographer's folder, sees what's in it ("214 photos and 1 video, 2.1 GB"), and brings it in. Google sends the files
+to the review's storage directly, three at a time, so nothing goes through the media team's computer or their internet
+connection, and Google's own thumbnails become the grid's pictures (so an iPhone's HEIC photos show in every browser).
+A file that's already in the review isn't brought in twice. Files over 5 GB still come in by dragging them in.
+
+**The way to set it up: a Google service account.** It's a Google "robot" with its own email address. You share a
+folder with that address the way you'd share it with a person, and the folder stays private. Share the one folder the
+photographer puts every Sunday in, and it's done once for all of them.
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com), signed in with the church's Google account,
+   and make a project (*Select a project → New project*), named for example `TLC review`.
+2. In it, open *APIs & Services → Library*, find **Google Drive API**, and press *Enable*.
+3. Open *IAM & Admin → Service accounts → Create service account*. Name it `tlc-review`, press *Done* (it needs no
+   roles). Open it, then *Keys → Add key → Create new key → JSON*. A file downloads.
+4. In the Cloudflare project: *Settings → Variables and Secrets → Add*, name `GOOGLE_SERVICE_ACCOUNT`, type *Secret*,
+   and paste the whole contents of that file. Deploy again.
+5. The **From Google Drive** dialog now shows the service account's address (it ends in
+   `.iam.gserviceaccount.com`). In Google Drive, share the photographer's folder with it as a **Viewer**.
+
+Keep the downloaded key file somewhere safe, or delete it once it's in Cloudflare: it reads anything shared with that
+address. To stop it, delete the key in Google Cloud (*Service accounts → Keys*).
+
+**The shorter way: an API key.** Instead of steps 3 to 5, make an API key (*APIs & Services → Credentials → Create
+credentials → API key*, restricted to the Google Drive API) and add it in Cloudflare as `GOOGLE_API_KEY`. Then only
+folders set to **Anyone with the link can view** can be brought in, and anyone who has that link can see the photos,
+so turn the link off in Drive once they're in. With both set, the service account is tried first.
+
+The Drive API costs nothing.
+
 ## Who can see what
 
 - Nobody has a password. A link holds a long random key; the database keeps only a hash of it. Links stop working
@@ -120,7 +153,7 @@ Node 22.5 or later. For Cloudflare's own runtime: `npx wrangler pages dev public
 ## Tests
 
 ```bash
-npm test             # the server: setup, links, uploads in parts, sending, answers, a fixed version, cleaning up
+npm test             # the server: setup, links, uploads in parts, Google Drive (against a stand-in), answers, cleaning up
 npm run test:e2e     # the whole thing in Chromium: the team on a computer, a pastor on an iPhone (needs ffmpeg)
 node tests/e2e.mjs --shots shots/   # the same, saving a screenshot of each step
 ```

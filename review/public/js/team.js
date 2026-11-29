@@ -211,37 +211,53 @@ export async function teamRequest(app, id) {
     }, 2000)
   }
 
-  function add(files) {
-    files = usable(files)
-    if (!files.length) return toast('Those weren’t photos or videos.', { bad: true })
-    if (!busy()) batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }
-    for (const file of files) {
-      queue.push({ file, position: nextPosition++ })
+  // A job is a file dropped from this computer ({ file }) or one in Google Drive ({ drive: { id, name, size } }).
+  const jobName = (job) => job.file?.name || job.drive.name
+  const jobSize = (job) => job.file?.size ?? job.drive.size
+
+  function queueUp(jobs, from) {
+    if (!busy()) batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [], from }
+    for (const job of jobs) {
+      queue.push(job)
       batch.total += 1
-      batch.bytes += file.size
+      batch.bytes += jobSize(job)
     }
     drawUploading()
     renderFooter()
     while (running.size < 3 && queue.length) startNext()
   }
 
+  function add(files) {
+    files = usable(files)
+    if (!files.length) return toast('Those weren’t photos or videos.', { bad: true })
+    queueUp(files.map((file) => ({ file, position: nextPosition++ })), 'computer')
+  }
+
+  function addFromDrive(list) {
+    queueUp(list.map((drive) => ({ drive, position: nextPosition++ })), 'drive')
+  }
+
   function startNext() {
     const job = queue.shift()
     if (!job) return
     const key = Math.random().toString(36).slice(2)
-    const entry = { file: job.file, fraction: 0, controller: new AbortController() }
+    const entry = { size: jobSize(job), fraction: 0, controller: new AbortController() }
     running.set(key, entry)
-    upload(id, job.file, {
-      position: job.position,
-      signal: entry.controller.signal,
-      onProgress: (fraction) => {
-        entry.fraction = fraction
-        drawUploading()
-      }
-    })
+    // From Drive, Google sends the file to the review's storage itself; the page only asks, three at a time.
+    const going = job.file
+      ? upload(id, job.file, {
+        position: job.position,
+        signal: entry.controller.signal,
+        onProgress: (fraction) => {
+          entry.fraction = fraction
+          drawUploading()
+        }
+      })
+      : api.post(`/api/requests/${id}/drive`, { fileId: job.drive.id, position: job.position })
+    going
       .then(() => {
         batch.done += 1
-        batch.doneBytes += job.file.size
+        batch.doneBytes += jobSize(job)
         soon()
       })
       .catch((error) => {
@@ -254,7 +270,7 @@ export async function teamRequest(app, id) {
         if (!busy()) {
           clearTimeout(reloading)
           reloading = null
-          if (!batch.failed.length && batch.done) toast(`${plural(batch.done, 'file')} uploaded.`)
+          if (!batch.failed.length && batch.done) toast(`${plural(batch.done, 'file')} ${batch.from === 'drive' ? 'brought in from Google Drive' : 'uploaded'}.`)
           reload().catch(problem)
         }
       })
@@ -266,15 +282,10 @@ export async function teamRequest(app, id) {
   }
 
   function retry() {
-    const again = batch.failed
-    batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }
-    for (const job of again) {
-      queue.push({ file: job.file, position: job.position })
-      batch.total += 1
-      batch.bytes += job.file.size
-    }
-    while (running.size < 3 && queue.length) startNext()
-    drawUploading()
+    const again = batch.failed.map(({ message, ...job }) => job)
+    const from = batch.from
+    batch.failed = []
+    queueUp(again, from)
   }
 
   function drawUploading() {
@@ -283,15 +294,15 @@ export async function teamRequest(app, id) {
       return
     }
     uploadingBox.hidden = false
-    const moving = [...running.values()].reduce((sum, e) => sum + e.fraction * e.file.size, 0)
+    const moving = [...running.values()].reduce((sum, e) => sum + e.fraction * e.size, 0)
     const fraction = batch.bytes ? Math.min(1, (batch.doneBytes + moving) / batch.bytes) : 0
     uploadingBar.style.setProperty('width', `${Math.round(fraction * 100)}%`)
     if (busy()) {
-      fill(uploadingText, h('b', null, `Uploading ${batch.done} of ${batch.total}`), h('span', { class: 'muted' }, ` · ${size(batch.doneBytes + moving)} of ${size(batch.bytes)}`))
+      fill(uploadingText, h('b', null, `${batch.from === 'drive' ? 'Bringing in from Google Drive' : 'Uploading'}: ${batch.done} of ${batch.total}`), h('span', { class: 'muted' }, ` · ${size(batch.doneBytes + moving)} of ${size(batch.bytes)}`))
       fill(uploadingActions, h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: stopAll }, 'Stop'))
     } else {
-      const names = batch.failed.slice(0, 3).map((f) => f.file.name).join(', ') + (batch.failed.length > 3 ? ` and ${batch.failed.length - 3} more` : '')
-      fill(uploadingText, h('b', null, `${plural(batch.failed.length, 'file')} didn’t upload`), h('span', { class: 'muted' }, `: ${names}. ${batch.failed[0].message}`))
+      const names = batch.failed.slice(0, 3).map(jobName).join(', ') + (batch.failed.length > 3 ? ` and ${batch.failed.length - 3} more` : '')
+      fill(uploadingText, h('b', null, `${plural(batch.failed.length, 'file')} didn’t ${batch.from === 'drive' ? 'come in' : 'upload'}`), h('span', { class: 'muted' }, `: ${names}. ${batch.failed[0].message}`))
       fill(uploadingActions,
         h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: retry }, icon('refresh', 18), 'Try again'),
         h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => {
@@ -324,10 +335,75 @@ export async function teamRequest(app, id) {
     h('p', { class: 'muted small' }, `Photos, videos and PDFs, up to ${app.maxUploadMB >= 1000 ? `${Math.round(app.maxUploadMB / 1000)} GB` : `${app.maxUploadMB} MB`} each. They stay in the order the camera named them.`),
     h('div', { class: 'row', style: { 'justify-content': 'center' } },
       h('label', { class: 'btn btn-quiet', for: 'pick' }, 'Choose files'),
-      canFolder ? h('label', { class: 'btn btn-quiet', for: 'pick-folder' }, 'Choose a folder') : null),
+      canFolder ? h('label', { class: 'btn btn-quiet', for: 'pick-folder' }, 'Choose a folder') : null,
+      app.drive ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: fromDrive }, icon('cloud', 20), 'From Google Drive') : null),
     picker,
     folder
   )
+
+  // Paste the photographer's folder link, see what's in it, bring it in.
+  function fromDrive() {
+    const dlg = h('dialog', { 'aria-labelledby': 'drive-title' })
+    const input = h('input', { class: 'input', id: 'drive-link', type: 'text', inputmode: 'url', spellcheck: 'false', autocomplete: 'off', placeholder: 'https://drive.google.com/drive/folders/…' })
+    const found = h('div', { class: 'stack', role: 'status' })
+    const close = () => {
+      if (dlg.open) dlg.close()
+      dlg.remove()
+    }
+    const lookButton = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Look in the folder')
+    async function look(link) {
+      lookButton.disabled = true
+      fill(found, h('p', { class: 'muted' }, 'Looking in the folder…'))
+      try {
+        const got = await api.post(`/api/requests/${id}/drive/look`, { link })
+        const fresh = got.files.filter((f) => !f.already)
+        const photos = fresh.filter((f) => f.kind === 'photo').length
+        const videos = fresh.filter((f) => f.kind === 'video').length
+        const pdfs = fresh.length - photos - videos
+        const what = [photos && plural(photos, 'photo'), videos && plural(videos, 'video'), pdfs && plural(pdfs, 'PDF')].filter(Boolean).join(' and ')
+        const here = got.files.length - fresh.length
+        fill(found,
+          h('div', { class: 'tell' },
+            h('b', null, got.folder.name),
+            h('p', null, fresh.length ? `${what}, ${size(fresh.reduce((sum, f) => sum + f.size, 0))}.` : got.files.length ? 'Everything in it is already in this review.' : 'There are no photos or videos in it.'),
+            here && fresh.length ? h('p', { class: 'hint' }, `${plural(here, 'file')} already in this review ${here === 1 ? 'is' : 'are'} left out.`) : null,
+            got.skipped ? h('p', { class: 'hint' }, `${plural(got.skipped, 'other file')}, not photos or videos, ${got.skipped === 1 ? 'is' : 'are'} left out.`) : null),
+          got.folders.length ? h('div', { class: 'stack', style: { gap: '8px' } },
+            h('p', { class: 'hint' }, got.folders.length === 1 ? 'There’s a folder inside it. Open that one instead?' : 'There are folders inside it. Open one of those instead?'),
+            h('div', { class: 'chips' }, got.folders.map((f) => h('button', { type: 'button', class: 'chip', onclick: () => look(f.id) }, icon('folder', 18), f.name)))) : null,
+          fresh.length ? h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: () => {
+            close()
+            addFromDrive(fresh)
+          } }, icon('download', 20), `Bring in ${fresh.length === 1 ? 'the 1 file' : `all ${fresh.length}`}`) : null)
+      } catch (error) {
+        fill(found, h('p', { class: 'error-box' }, error.message))
+      } finally {
+        lookButton.disabled = false
+      }
+    }
+    const email = app.drive.email
+    dlg.append(h('form', { class: 'dialog-body', onsubmit: (event) => {
+      event.preventDefault()
+      look(input.value)
+    } },
+      h('h2', { id: 'drive-title' }, 'Bring in from Google Drive'),
+      h('label', { class: 'field' }, h('span', null, 'The folder’s link'), input,
+        h('span', { class: 'hint' }, email
+          ? ['In Google Drive, share the folder with ', h('b', { style: { 'overflow-wrap': 'anywhere' } }, email), ' as a Viewer first, or set it to Anyone with the link. Sharing the folder each Sunday’s photos go into does it once for all of them.']
+          : 'In Google Drive, set the folder to Anyone with the link can view first. Copy its link from Share.')),
+      email ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: async () => toast((await copy(email)) ? 'Address copied. Paste it into Share in Google Drive.' : 'Select the address and copy it.') }, icon('copy', 18), 'Copy that address')) : null,
+      h('div', { class: 'row' }, lookButton),
+      found,
+      h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn btn-quiet', onclick: close }, 'Close'))
+    ))
+    dlg.addEventListener('cancel', (event) => {
+      event.preventDefault()
+      close()
+    })
+    document.body.append(dlg)
+    dlg.showModal()
+    input.focus()
+  }
   for (const type of ['dragenter', 'dragover']) drop.addEventListener(type, (event) => {
     event.preventDefault()
     drop.classList.add('over')
@@ -437,7 +513,7 @@ export async function teamRequest(app, id) {
       fill(who,
         h('h2', null, 'Who should look at this?'),
         people.length ? chips : null,
-        h('p', { class: 'hint' }, people.length > 1 ? 'Tap a name to add or take someone off.' : 'Nobody to ask yet. ', link('/people', null, people.length > 1 ? 'Add someone new' : 'Add your pastors'))
+        h('p', { class: 'hint' }, people.length > 1 ? 'Tap a name to add or take someone off. ' : 'Nobody to ask yet. ', link('/people', null, people.length > 1 ? 'Add someone new' : 'Add your pastors'))
       )
       return
     }
