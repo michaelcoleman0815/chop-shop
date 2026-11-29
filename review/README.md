@@ -50,7 +50,8 @@ You need the Cloudflare account that has the `cutalong.io` domain. About 15 minu
 2. **Make the file storage.** *R2 Object Storage → Create bucket*. Name it `tlc-review-files`. Leave it private
    (don't turn on public access: the page hands files only to people who are signed in).
 3. **Make the Pages project.** *Workers & Pages → Create → Pages → Connect to Git*, and pick this repository.
-   - Production branch: `main`
+   - Production branch: the branch the review page is on: `ccr-5a3f1ae9-tn6hl4` until it's merged, `main` after.
+     Every push to it deploys the page again on its own.
    - Root directory: `review`
    - Build command: leave it empty
    - Build output directory: `public`
