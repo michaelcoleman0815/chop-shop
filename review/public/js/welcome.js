@@ -51,38 +51,38 @@ export function signedOut(app) {
     h('summary', null, 'On the media team? Sign in with the setup code'),
     recover)
 
-  // Signing in by text, when it's set up: a mobile number, then the code Twilio texts to it. Most phones offer
-  // the code from the text above the keyboard, and six digits sign in by themselves.
+  // Signing in with a code, when email is set up: an email address, then the 6-digit code sent to it. The code
+  // is in the email's subject, so it can be read from the notification, and six digits sign in by themselves.
   if (app.can.login) {
     const area = h('div', { class: 'stack' })
-    const askNumber = (typed = '') => {
-      const phone = h('input', { class: 'input input-big', id: 'login-phone', type: 'tel', inputmode: 'tel', autocomplete: 'tel', placeholder: 'For example 615 555 0142' })
-      phone.value = typed
-      const send = h('button', { type: 'submit', class: 'btn btn-primary btn-block btn-tall' }, icon('send', 20), 'Text me a code')
+    const askEmail = (typed = '') => {
+      const email = h('input', { class: 'input input-big', id: 'login-email', type: 'email', inputmode: 'email', autocomplete: 'email', autocapitalize: 'off', spellcheck: 'false', placeholder: 'name@example.com' })
+      email.value = typed
+      const send = h('button', { type: 'submit', class: 'btn btn-primary btn-block btn-tall' }, icon('send', 20), 'Email me a code')
       const form = h('form', { class: 'stack', onsubmit: async (event) => {
         event.preventDefault()
         send.disabled = true
         try {
-          await api.post('/api/login/start', { phone: phone.value })
-          askCode(phone.value)
+          await api.post('/api/login/start', { email: email.value })
+          askCode(email.value.trim())
         } catch (error) {
           problem(error)
           send.disabled = false
         }
       } },
-      h('label', { class: 'field' }, h('span', null, 'Your mobile number'), phone,
-        h('span', { class: 'hint' }, `The number ${app.team} has for you. A code comes to it by text.`)),
+      h('label', { class: 'field' }, h('span', null, 'Your email'), email,
+        h('span', { class: 'hint' }, `The email ${app.team} has for you. A code comes to it.`)),
       send)
       fill(area, form)
-      phone.focus()
+      email.focus()
     }
-    const askCode = (number) => {
+    const askCode = (address) => {
       const code = h('input', { class: 'input input-code', id: 'login-code', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '8', placeholder: '••••••' })
       const go = h('button', { type: 'submit', class: 'btn btn-primary btn-block btn-tall' }, 'Sign in')
       const again = h('button', { type: 'button', class: 'btn btn-plain btn-small', disabled: true, onclick: async () => {
         again.disabled = true
         try {
-          await api.post('/api/login/start', { phone: number })
+          await api.post('/api/login/start', { email: address })
           toast('Another code is on its way.')
           wait()
         } catch (error) {
@@ -97,7 +97,7 @@ export function signedOut(app) {
         busy = true
         go.disabled = true
         try {
-          await api.post('/api/login/check', { phone: number, code: code.value })
+          await api.post('/api/login/check', { email: address, code: code.value })
           location.assign(location.pathname === '/' ? '/' : location.pathname)
         } catch (error) {
           problem(error)
@@ -113,19 +113,19 @@ export function signedOut(app) {
         event.preventDefault()
         submit()
       } },
-      h('p', { class: 'lead', role: 'status' }, `A code is on its way to ${number} by text.`),
-      h('label', { class: 'field' }, h('span', null, 'The code from the text'), code),
+      h('p', { class: 'lead', role: 'status' }, `We emailed a code to ${address}. It can take a minute. If it isn’t there, look in Junk or Spam.`),
+      h('label', { class: 'field' }, h('span', null, 'The code from the email'), code),
       go,
       h('div', { class: 'row', style: { 'justify-content': 'space-between' } },
         again,
-        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => askNumber(number) }, 'Use a different number'))))
+        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => askEmail(address) }, 'Use a different email'))))
       wait()
       code.focus()
     }
-    askNumber()
+    askEmail()
     return h('main', { class: 'welcome', id: 'main' }, h('div', { class: 'card' },
       h('h1', null, 'Sign in'),
-      old ? h('p', { class: 'error-box' }, 'That link has stopped working. Sign in with your mobile number instead.') : null,
+      old ? h('p', { class: 'error-box' }, 'That link has stopped working. Sign in with your email instead.') : null,
       h('p', { class: 'lead' }, `${app.team} review: where the ${app.church} pastors look at photos and videos before they go out.`),
       area,
       h('p', { class: 'muted small' }, `Or tap the link ${app.team} sent you.`),
@@ -171,7 +171,7 @@ export function setup(app, done) {
   h('label', { class: 'field' }, h('span', null, 'Setup code'), code, h('span', { class: 'hint' }, 'The SETUP_CODE in the Cloudflare project’s settings.')),
   h('label', { class: 'field' }, h('span', null, 'Your name'), name),
   h('label', { class: 'field' }, h('span', null, 'Your mobile number ', h('span', { class: 'muted' }, '(optional)')), phone),
-  h('label', { class: 'field' }, h('span', null, 'Your email ', h('span', { class: 'muted' }, '(optional)')), email),
+  h('label', { class: 'field' }, h('span', null, 'Your email'), email, h('span', { class: 'hint' }, 'So you can sign in with a code on any phone or computer.')),
   h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Set it up'))
 
   card.append(

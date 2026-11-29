@@ -9,7 +9,6 @@ import { join } from 'node:path'
 import { d1, r2 } from '../scripts/local.mjs'
 import { handle, parseRange } from '../server/app.js'
 import { fakeDrive, serviceAccount } from './fake-drive.mjs'
-import { fakeTwilio } from './fake-twilio.mjs'
 import { folderId } from '../server/drive.js'
 
 const ORIGIN = 'https://tlcmedia.cutalong.io'
@@ -491,50 +490,78 @@ test('a media team member with no link signs back in with the setup code, and gu
   }
 })
 
-test('signing in with a mobile number and a code by text', async () => {
-  const twilio = await fakeTwilio({ sid: 'AC-test', token: 'secret', service: 'VA-test' })
+test('signing in with an email address and a code', async () => {
+  const outbox = []
   const { env, done } = world()
   try {
     const lead = browser(env)
     await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera' } })
-    const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', phone: '(615) 555-0142' } })).person
+    const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'Dave@Example.org' } })).person
 
     // Not set up: the page says so, and nothing is sent.
     const phone = browser(env)
     assert.equal((await phone.api('GET', '/api/me')).can.login, false)
-    assert.equal((await phone.api('POST', '/api/login/start', { json: { phone: '6155550142' } })).status, 503)
+    assert.equal((await phone.api('POST', '/api/login/start', { json: { email: 'dave@example.org' } })).status, 503)
 
-    Object.assign(env, { TWILIO_ACCOUNT_SID: 'AC-test', TWILIO_AUTH_TOKEN: 'secret', TWILIO_VERIFY_SID: 'VA-test', TWILIO_VERIFY_API: twilio.url })
+    env.OUTBOX = outbox
     assert.equal((await phone.api('GET', '/api/me')).can.login, true)
 
-    // A number that isn't on the list gets no text; a short one is asked for in full.
-    assert.equal((await phone.api('POST', '/api/login/start', { json: { phone: '615 555 0000' } })).error, 'not-on-list')
-    assert.equal((await phone.api('POST', '/api/login/start', { json: { phone: '555 0142' } })).error, 'phone')
-    assert.equal(twilio.sent.length, 0)
+    // An email that isn't on the list gets nothing; half an address is asked for in full.
+    assert.equal((await phone.api('POST', '/api/login/start', { json: { email: 'someone@example.org' } })).error, 'not-on-list')
+    assert.equal((await phone.api('POST', '/api/login/start', { json: { email: 'dave' } })).error, 'email')
+    assert.equal(outbox.length, 0)
 
-    // Dave's number, typed any way, gets a code by text at his number as Twilio wants it.
-    assert.equal((await phone.api('POST', '/api/login/start', { json: { phone: '+1 615-555-0142' } })).ok, true)
-    assert.deepEqual(twilio.sent.map((m) => [m.to, m.channel]), [['+16155550142', 'sms']])
-    const code = twilio.sent[0].code
+    // Dave's email, typed any way, gets a code: in the subject, and big in the email.
+    assert.equal((await phone.api('POST', '/api/login/start', { json: { email: '  DAVE@example.org ' } })).ok, true)
+    assert.deepEqual(outbox.map((m) => [m.by, m.to]), [['email', 'dave@example.org']])
+    const codeIn = (m) => m.subject.match(/^(\d{6}) is your TLC Media sign-in code$/)[1]
+    const code = codeIn(outbox[0])
+    assert.match(outbox[0].body, /^Hi Pastor Dave,/)
+    assert.ok(outbox[0].body.includes(code) && outbox[0].html.includes(code))
 
-    assert.equal((await phone.api('POST', '/api/login/check', { json: { phone: '6155550142', code: '000000' } })).error, 'wrong-code')
-    const inside = await phone.api('POST', '/api/login/check', { json: { phone: '6155550142', code } })
+    assert.equal((await phone.api('POST', '/api/login/check', { json: { email: 'dave@example.org', code: '12345' } })).error, 'no-code')
+    const wrong = code === '000000' ? '111111' : '000000'
+    assert.equal((await phone.api('POST', '/api/login/check', { json: { email: 'dave@example.org', code: wrong } })).error, 'wrong-code')
+    const inside = await phone.api('POST', '/api/login/check', { json: { email: 'Dave@example.org', code: code.replace(/(\d{3})/, '$1 ') } })
     assert.equal(inside.me.name, 'Pastor Dave')
     assert.equal((await phone.api('GET', '/api/me')).me.role, 'pastor')
     // A code works once.
-    assert.equal((await browser(env).api('POST', '/api/login/check', { json: { phone: '6155550142', code } })).error, 'code-old')
+    assert.equal((await browser(env).api('POST', '/api/login/check', { json: { email: 'dave@example.org', code } })).error, 'code-old')
 
-    // Removed from the list: no more codes.
+    // Five wrong tries and even the right code stops working; a new code replaces the old one.
+    const laptop = browser(env, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)')
+    await laptop.api('POST', '/api/login/start', { json: { email: 'dave@example.org' } })
+    const second = codeIn(outbox.at(-1))
+    for (let k = 0; k < 5; k++) {
+      const guess = String((Number(second) + 1 + k) % 1000000).padStart(6, '0')
+      assert.equal((await laptop.api('POST', '/api/login/check', { json: { email: 'dave@example.org', code: guess } })).error, 'wrong-code')
+    }
+    assert.equal((await laptop.api('POST', '/api/login/check', { json: { email: 'dave@example.org', code: second } })).error, 'too-many')
+    await laptop.api('POST', '/api/login/start', { json: { email: 'dave@example.org' } })
+    const third = codeIn(outbox.at(-1))
+    if (third !== second) {
+      assert.equal((await laptop.api('POST', '/api/login/check', { json: { email: 'dave@example.org', code: second } })).error, 'wrong-code')
+    }
+    assert.equal((await laptop.api('POST', '/api/login/check', { json: { email: 'dave@example.org', code: third } })).me.name, 'Pastor Dave')
+
+    // Five codes an hour to one person, then it waits.
+    await laptop.api('POST', '/api/login/start', { json: { email: 'dave@example.org' } })
+    await laptop.api('POST', '/api/login/start', { json: { email: 'dave@example.org' } })
+    assert.equal(outbox.length, 5)
+    assert.equal((await laptop.api('POST', '/api/login/start', { json: { email: 'dave@example.org' } })).error, 'too-many')
+    assert.equal(outbox.length, 5)
+
+    // Removed from the list: signed out, and no more codes.
     await lead.api('DELETE', `/api/people/${dave.id}`)
     assert.equal((await phone.api('GET', '/api/requests')).status, 401)
-    assert.equal((await browser(env).api('POST', '/api/login/start', { json: { phone: '6155550142' } })).error, 'not-on-list')
+    assert.equal((await browser(env).api('POST', '/api/login/start', { json: { email: 'dave@example.org' } })).error, 'not-on-list')
 
-    // Trying number after number stops after twenty misses.
+    // Trying email after email stops after twenty misses.
     const scanner = browser(env)
-    for (let k = 0; k < 18; k++) await scanner.api('POST', '/api/login/start', { json: { phone: `615555${String(1000 + k)}` } })
-    assert.equal((await scanner.api('POST', '/api/login/start', { json: { phone: '6155559999' } })).status, 429)
+    for (let k = 0; k < 18; k++) await scanner.api('POST', '/api/login/start', { json: { email: `guess${k}@example.org` } })
+    assert.equal((await scanner.api('POST', '/api/login/start', { json: { email: 'guess99@example.org' } })).status, 429)
+    assert.equal(outbox.length, 5)
   } finally {
-    twilio.close()
     done()
   }
 })

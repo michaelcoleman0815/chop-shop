@@ -71,23 +71,27 @@ Cloudflare's free plan covers a church's use: Pages and its Functions are free u
 free up to 5 GB, and R2 stores 10 GB free, then about 1.5 cents per GB a month, with no charge for downloads. Deleting a
 review deletes its files, so storage stays small if the team tidies up after each Sunday.
 
-## Signing in by text
+## Signing in with a code by email
 
-With this set up, the page opens on **Sign in**: a pastor types their mobile number, a 6-digit code comes by text,
-and they're in (most phones offer the code from the text above the keyboard, and six digits sign in by themselves).
-Their phone then stays signed in. Codes only go to numbers on the People page. It uses **Twilio Verify**, which texts
-from Twilio's own registered numbers, so there's no A2P 10DLC registration to wait for. It costs about 5 cents per
-sign-in plus the text, and a phone that has signed in stays signed in for over a year.
+With this set up, the page opens on **Sign in**: a pastor types their email, a 6-digit code comes to it, and they're in.
+The code is in the email's subject, so it can be read from the notification, and six digits sign in by themselves.
+Their phone or computer then stays signed in for over a year. Codes only go to emails on the People page, work for
+15 minutes and five tries, and at most five go to one person an hour.
 
-1. Make an account at [twilio.com](https://www.twilio.com). A trial account only texts numbers you've confirmed
-   with Twilio, so upgrade it (add credit; $20 lasts a long time here).
-2. In the Twilio Console: *Verify → Services → Create new*. Friendly name: `TLC Media` (the text reads "Your TLC
-   Media verification code is: …"). Turn on **SMS**, and create it. Copy its **Service SID** (it starts `VA`).
-3. On the Console's home page, copy the **Account SID** (starts `AC`) and the **Auth Token**.
-4. In the Cloudflare project: *Settings → Variables and Secrets*, add three, each of type *Secret*:
-   `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_VERIFY_SID`. Deploy again.
+It sends through [Resend](https://resend.com), which is free for up to 3,000 emails a month (100 a day). The same key
+also turns on emails telling pastors there's something to look at (see below).
 
-Until these are set, the page asks for the link instead. The media team can always sign in with the setup code.
+1. Make a free account at resend.com.
+2. *Domains → Add domain*: `tlcmedia.cutalong.io`. Resend lists a few DNS records. If `cutalong.io` is on Cloudflare,
+   **Auto configure** adds them for you; otherwise add them where `cutalong.io`'s DNS is. Wait for **Verified**.
+3. *API Keys → Create API key*, with **Sending access**. Copy it (it starts `re_`); it's only shown once.
+4. In the Cloudflare project: *Settings → Variables and Secrets → Add*, type *Secret*, name `RESEND_API_KEY`, and
+   paste the key. Deploy again.
+
+Email comes from `TLC Media <review@tlcmedia.cutalong.io>`. To send from somewhere else, add `MAIL_FROM` (for
+example `TLC Media <review@cutalong.io>`) and verify that address's domain in Resend instead.
+
+Until the key is set, the page asks for the link instead. The media team can always sign in with the setup code.
 
 ## Sending texts and emails
 
@@ -100,12 +104,12 @@ already written, so the text comes from someone the pastor knows. There's an **E
 
 | Name | What |
 | --- | --- |
-| `RESEND_API_KEY` | A key from [Resend](https://resend.com), for email. Verify `cutalong.io` there first |
-| `MAIL_FROM` | Who email comes from, for example `TLC Media <review@cutalong.io>` |
+| `RESEND_API_KEY` | A key from [Resend](https://resend.com), for email (free; the section above says how) |
+| `MAIL_FROM` | Optional: who email comes from, if not `TLC Media <review@tlcmedia.cutalong.io>` |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | A [Twilio](https://www.twilio.com) account and number, for texts |
 
-With these set, sending goes out on its own (a text when the pastor has a mobile number, otherwise email), a pastor who
-lost the text can ask for a new link from the page, and whoever sent a review hears when each pastor finishes. US
+With these set, sending goes out on its own (a text when texts are set up and the pastor has a mobile number,
+otherwise email), and whoever sent a review hears when each pastor finishes. US
 carriers only deliver Twilio texts from a number registered for A2P 10DLC, which Twilio walks you through and which
 takes a few days; until then, the "Text from my phone" button works.
 

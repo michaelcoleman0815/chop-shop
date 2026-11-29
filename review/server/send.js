@@ -3,7 +3,9 @@
 // With no service set up, nothing is sent from here: the media team gets the message ready to go, and a
 // button that opens Messages (or Mail) on their own phone with it filled in. A text from someone the pastor
 // knows is the one they trust most. Automatic sending is there for when the team wants it:
-//   - email through Resend: RESEND_API_KEY and MAIL_FROM (for example "TLC Media <review@cutalong.io>")
+//   - email through Resend: RESEND_API_KEY, which is free for up to 3,000 emails a month. They come from
+//     "TLC Media <review@tlcmedia.cutalong.io>" (the team and domain in review.config.mjs) unless MAIL_FROM says
+//     otherwise, so that domain is the one to add in Resend. Sign-in codes go this way too (login.js).
 //   - texts through Twilio: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM (US numbers need A2P 10DLC
 //     registration with Twilio before carriers deliver them; the README says more)
 // In tests and on the local server, env.OUTBOX is an array and each message is pushed onto it instead.
@@ -13,7 +15,7 @@ import { firstName } from './util.js'
 
 export function channels(env) {
   return {
-    email: Boolean(env.OUTBOX || (env.RESEND_API_KEY && env.MAIL_FROM)),
+    email: Boolean(env.OUTBOX || env.RESEND_API_KEY),
     text: Boolean(env.OUTBOX || (env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM))
   }
 }
@@ -100,16 +102,18 @@ async function sendText(env, to, body) {
   }
 }
 
-async function sendEmail(env, to, subject, body) {
+const mailFrom = (env) => env.MAIL_FROM || `${config.team} <review@${config.domain}>`
+
+export async function sendEmail(env, to, subject, body, html = null) {
   if (env.OUTBOX) {
-    env.OUTBOX.push({ by: 'email', to, subject, body })
+    env.OUTBOX.push({ by: 'email', to, subject, body, html })
     return true
   }
   try {
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: env.MAIL_FROM, to: [to], subject, text: body })
+      body: JSON.stringify({ from: mailFrom(env), to: [to], subject, text: body, ...(html ? { html } : {}) })
     })
     if (!response.ok) console.error(`email: Resend answered ${response.status}`)
     return response.ok

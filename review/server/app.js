@@ -233,39 +233,40 @@ route('POST', '/api/setup', async ({ request, env, url, db }) => {
   return json({ ok: true, me: { id: pid, ...fields, role: 'team' }, link }, 200, { 'Set-Cookie': sessionCookie(url, token) })
 }, 'public')
 
-// ---------- Signing in with a mobile number and a code by text ----------
+// ---------- Signing in with an email address and a code ----------
 
-async function personByPhone(db, given) {
-  const digits = String(given || '').replace(/\D/g, '')
-  if (digits.length < 10) fail(400, 'phone', 'Type your whole mobile number, with the area code.')
-  const people = await db.all("SELECT id, name, role, phone, email FROM people WHERE removed_at IS NULL AND phone IS NOT NULL AND phone != ''")
-  return people.find((p) => p.phone.replace(/\D/g, '').slice(-10) === digits.slice(-10)) || null
+async function personByEmail(db, given) {
+  const email = text(given, 200).toLowerCase()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'email', 'Type your whole email address, like name@example.com.')
+  return db.first('SELECT id, name, role, phone, email FROM people WHERE removed_at IS NULL AND email = ?', email)
 }
 
+const noLogin = () => fail(503, 'no-login', `Signing in with a code isn’t set up yet. Use the link ${config.team} sent you.`)
+
 route('POST', '/api/login/start', async ({ request, env, db }) => {
-  if (!loginReady(env)) fail(503, 'no-login', `Signing in by text isn’t set up yet. Use the link ${config.team} sent you.`)
+  if (!loginReady(env)) noLogin()
   const data = await body(request)
   const since = new Date(Date.now() - 15 * 60 * 1000).toISOString()
   if ((await db.first('SELECT COUNT(*) AS n FROM login_misses WHERE at > ?', since)).n >= 20) {
-    fail(429, 'slow-down', 'Too many numbers tried. Wait 15 minutes, then try again.')
+    fail(429, 'slow-down', 'Too many emails tried. Wait 15 minutes, then try again.')
   }
-  const p = await personByPhone(db, data.phone)
+  const p = await personByEmail(db, data.email)
   if (!p) {
     await db.run('INSERT INTO login_misses (at) VALUES (?)', now())
-    fail(404, 'not-on-list', `That number isn’t on ${config.team}’s list. Check it, or ask ${config.team} to add it.`)
+    fail(404, 'not-on-list', `That email isn’t on ${config.team}’s list. Check it, or ask ${config.team} to add it.`)
   }
-  await sendCode(env, p.phone)
+  await sendCode(env, db, p)
   return json({ ok: true })
 }, 'public')
 
 route('POST', '/api/login/check', async ({ request, env, url, db }) => {
-  if (!loginReady(env)) fail(503, 'no-login', `Signing in by text isn’t set up yet. Use the link ${config.team} sent you.`)
+  if (!loginReady(env)) noLogin()
   const data = await body(request)
-  const code = text(data.code, 12).replace(/\D/g, '')
-  if (code.length < 4) fail(400, 'no-code', 'Type the code from the text.')
-  const p = await personByPhone(db, data.phone)
-  if (!p) fail(404, 'not-on-list', `That number isn’t on ${config.team}’s list.`)
-  if (!(await checkCode(env, p.phone, code))) fail(400, 'wrong-code', 'That code isn’t right. Check the text and try again.')
+  const code = text(data.code, 20).replace(/\D/g, '')
+  if (code.length !== 6) fail(400, 'no-code', 'Type the 6-digit code from the email.')
+  const p = await personByEmail(db, data.email)
+  if (!p) fail(404, 'not-on-list', `That email isn’t on ${config.team}’s list.`)
+  await checkCode(db, p, code)
   const token = await startSession(db, p.id, request)
   return json({ ok: true, me: person(p) }, 200, { 'Set-Cookie': sessionCookie(url, token) })
 }, 'public')
@@ -390,7 +391,8 @@ route('DELETE', '/api/people/:id', async ({ db, params, me }) => {
   await db.batch([
     ['UPDATE people SET removed_at = ? WHERE id = ?', now(), p.id],
     ['DELETE FROM sessions WHERE person_id = ?', p.id],
-    ['DELETE FROM links WHERE person_id = ?', p.id]
+    ['DELETE FROM links WHERE person_id = ?', p.id],
+    ['DELETE FROM login_codes WHERE person_id = ?', p.id]
   ])
   return json({ ok: true })
 }, 'team')
