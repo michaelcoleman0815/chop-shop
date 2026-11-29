@@ -96,8 +96,8 @@ export async function tellDialog(app, results, title) {
 
 // ---------- One review ----------
 
-// Where an item stands across everyone asked: someone left it out, someone wants changes, everyone said it
-// looks good, or someone hasn't answered yet.
+// Where an item stands across everyone asked: someone didn't approve it, someone wants changes, everyone
+// approved it, or someone hasn't answered yet.
 export function standing(item, reviewers) {
   const said = item.current.decisions
   if (said.some((d) => d.verdict === 'out')) return 'out'
@@ -106,7 +106,7 @@ export function standing(item, reviewers) {
   return 'waiting'
 }
 
-const SHOWS = [['all', 'All'], ['fine', 'Fine to post'], ['out', 'Left out'], ['changes', 'Needs changes'], ['waiting', 'Not answered yet']]
+const SHOWS = [['all', 'All'], ['fine', 'Approved'], ['out', 'Not approved'], ['changes', 'Needs changes'], ['waiting', 'Not answered yet']]
 
 // Saves the originals: into a folder the person picks where the browser can (Chrome and Edge on a computer),
 // otherwise one download after another.
@@ -362,10 +362,10 @@ export async function teamRequest(app, id) {
       ? h('span', { class: 'muted small' }, `${kindWord(item.kind)} · ${size(v.size || 0)}`)
       : compact
         ? h('div', { class: 'marks' },
-          out ? h('span', { class: 'mark-pill pill-out', title: 'Left out' }, icon('x'), String(out)) : null,
+          out ? h('span', { class: 'mark-pill pill-out', title: 'Not approved' }, icon('x'), String(out)) : null,
           changes ? h('span', { class: 'mark-pill pill-changes', title: 'Needs changes' }, icon('pencil'), String(changes)) : null,
           open ? h('span', { class: 'mark-pill pill-waiting', title: 'Notes' }, icon('message'), String(open)) : null,
-          standing(item, data.reviewers) === 'fine' ? h('span', { class: 'mark-pill pill-approved', title: 'Everyone said it looks good' }, icon('check')) : null)
+          standing(item, data.reviewers) === 'fine' ? h('span', { class: 'mark-pill pill-approved', title: 'Approved by everyone asked' }, icon('check')) : null)
         : h('div', { class: 'marks' },
           answeredMarks({ approved: good, changes, out }),
           waiting > 0 ? h('span', { class: 'mark-pill pill-draft' }, icon('clock'), `${waiting} to go`) : null,
@@ -608,7 +608,7 @@ export async function teamItem(app, id, itemId) {
 
   const answers = data.reviewers.map((p) => {
     const d = v.decisions.find((x) => x.by === p.id)
-    const look = d && { approved: ['approved', 'check', 'Looks good'], changes: ['changes', 'pencil', 'Needs changes'], out: ['out', 'x', 'Leave it out'] }[d.verdict]
+    const look = d && { approved: ['approved', 'check', 'Approved'], changes: ['changes', 'pencil', 'Needs changes'], out: ['out', 'x', 'Not approved'] }[d.verdict]
     return h('div', { class: 'reviewer-row' }, h('b', null, p.name), look
       ? h('span', { class: `pill pill-${look[0]}` }, icon(look[1], 15), look[2])
       : h('span', { class: 'pill pill-draft' }, 'Hasn’t answered'))

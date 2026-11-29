@@ -1,33 +1,35 @@
 // What a pastor sees: what's waiting for them, then the review.
 //
 // A handful of things (a sermon clip, a few graphics) come one at a time, with two big answers. A Sunday's
-// photos come by the hundred, so a big review is a grid instead: every photo is fine unless the pastor marks
-// it, a tap opens it full screen to swipe through, and one button at the end says the rest are fine.
+// photos come by the hundred, so a big review is a grid instead: the pastor taps each photo they approve and a
+// check appears (or checks them all and unticks the few that shouldn't go out), a magnifier opens one full
+// screen, and Send my answers counts whatever is still unchecked as not approved.
 
-import { h, icon, api, link, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl } from './ui.js'
+import { h, icon, api, link, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl, confirmBox } from './ui.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
 import { recorder } from './voice.js'
 
-// More than this many, and the review is a grid.
+// More than this many, and the review is a grid (the server's gridAfter, from /api/me).
 export const BULK = 10
+const gridAfter = (app) => app.gridAfter ?? BULK
 
 const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1)
 
 export function answeredMarks({ approved = 0, changes = 0, out = 0 }) {
   return [
-    approved ? h('span', { class: 'mark-pill pill-approved' }, icon('check'), approved === 1 ? '1 looks good' : `${approved} look good`) : null,
-    out ? h('span', { class: 'mark-pill pill-out' }, icon('x'), `${out} left out`) : null,
+    approved ? h('span', { class: 'mark-pill pill-approved' }, icon('check'), `${approved} approved`) : null,
+    out ? h('span', { class: 'mark-pill pill-out' }, icon('x'), `${out} not approved`) : null,
     changes ? h('span', { class: 'mark-pill pill-changes' }, icon('pencil'), changes === 1 ? '1 needs changes' : `${changes} need changes`) : null
   ]
 }
 
 export async function pastorHome(app) {
   const { requests } = await api.get('/api/requests')
-  const waiting = requests.filter((r) => r.count && r.mine.waiting > 0)
-  const done = requests.filter((r) => r.count && r.mine.waiting === 0)
+  const waiting = requests.filter((r) => r.count && (r.mine.waiting > 0 || !r.mine.finished))
+  const done = requests.filter((r) => r.count && r.mine.waiting === 0 && r.mine.finished)
   const card = (r, open) => {
     const started = r.mine.approved + r.mine.changes + r.mine.out > 0
-    const bulk = r.count > BULK
+    const bulk = r.count > gridAfter(app)
     return link(`/r/${r.id}`, { class: 'rq' },
       mosaic(r.thumbs),
       h('div', { class: 'rq-body' },
@@ -37,7 +39,7 @@ export async function pastorHome(app) {
         ),
         open
           ? h('div', { class: 'rq-go' },
-            h('span', { class: 'muted small' }, bulk ? (started ? 'Carry on where you left off' : 'Mark any that shouldn’t go out') : started ? `${r.mine.waiting} left to look at` : ''),
+            h('span', { class: 'muted small' }, bulk ? (started ? `${r.mine.approved} approved so far` : 'Check the ones you approve') : started ? `${r.mine.waiting} left to look at` : ''),
             h('span', { class: 'rq-cta' }, started ? 'Carry on' : bulk ? 'Look through them' : 'Start', icon('chevron', 20)))
           : h('div', { class: 'marks' }, answeredMarks(r.mine))
       )
@@ -204,6 +206,8 @@ export async function pastorReview(app, id, itemId) {
   const verdictOf = (item) => item.current.decisions.find((d) => d.by === app.me.id)?.verdict || null
   const setVerdict = (item, verdict) => (item.current.decisions = verdict ? [{ by: app.me.id, verdict }] : [])
   let stopCurrent = () => {}
+  let sent = data.finished
+  const bulk = items.length > gridAfter(app)
 
   if (!data.reviewing || !items.length) {
     root.append(link('/', { class: 'back' }, icon('left', 20), 'All reviews'),
@@ -233,7 +237,7 @@ export async function pastorReview(app, id, itemId) {
     let timer = null
     let box = null
     const view = viewer(item, { onPoint: (p) => box.mark(p), onPin: (p) => box.light(p.id) })
-    const good = h('button', { type: 'button', class: 'answer answer-good', onclick: () => answer('approved') }, icon('check', 30, 'tick'), 'Looks good')
+    const good = h('button', { type: 'button', class: 'answer answer-good', onclick: () => answer('approved') }, icon('check', 30, 'tick'), 'Approve')
     const change = h('button', { type: 'button', class: 'answer answer-change', onclick: () => answer('changes') }, icon('pencil', 30), 'Needs changes')
     const progress = h('div', { class: 'progress-line' })
     const reflect = () => {
@@ -300,7 +304,6 @@ export async function pastorReview(app, id, itemId) {
     stopCurrent = () => {}
     history.replaceState(null, '', `/r/${id}`)
     const t = tally()
-    const bulk = items.length > BULK
     fill(root,
       link('/', { class: 'back' }, icon('left', 20), 'All reviews'),
       h('div', { class: 'thanks' },
@@ -308,7 +311,9 @@ export async function pastorReview(app, id, itemId) {
         h('h1', null, t.waiting ? 'Almost done' : `Thank you, ${firstName(app.me.name)}.`),
         h('p', { class: 'lead' }, t.waiting
           ? (t.waiting === 1 ? 'One is still waiting for an answer. It’s the one without a mark below.' : `${t.waiting} are still waiting for an answer: the ones without a mark below.`)
-          : `You’ve looked at ${items.length === 1 ? 'it' : `all ${items.length}`}. ${app.team} can see your answers now.`),
+          : bulk
+            ? `You approved ${t.approved} of ${items.length}. ${app.team} can see your answers now.`
+            : `You’ve looked at ${items.length === 1 ? 'it' : `all ${items.length}`}. ${app.team} can see your answers now.`),
         h('div', { class: 'marks' }, answeredMarks(t)),
         bulk
           ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => showGrid() }, 'Look at them again')
@@ -336,52 +341,97 @@ export async function pastorReview(app, id, itemId) {
     return h('span', { class: `corner ${look[0]}` }, icon(look[1]))
   }
 
-  // ---------- Many photos: the grid ----------
+  // ---------- Many photos: check the ones you approve ----------
 
   const tiles = new Map()
   const bar = h('div', { class: 'finish-bar' })
+  // Before the answers are sent, an unchecked photo isn't answered yet; after, it's not approved.
+  const unchecked = () => (sent ? 'out' : null)
 
   function tile(item, k) {
     const v = verdictOf(item)
-    const el = h('button', {
-      type: 'button', class: 'cull-tile', dataset: { v: v || '' },
-      'aria-label': `${capital(kindWord(item.kind))} ${k + 1}${v === 'out' ? ', left out' : v === 'changes' ? ', needs changes' : ''}`,
-      onclick: () => openLarge(k)
-    },
-    thumb(item.current, item.kind),
-    item.kind === 'video' && item.current.duration ? h('span', { class: 'tag' }, clock(item.current.duration)) : null,
-    item.current.notes.length ? h('span', { class: 'tag tag-notes' }, icon('message', 12), String(item.current.notes.length)) : null,
-    v === 'out' || v === 'changes' ? corner(v) : null)
+    const checked = v === 'approved'
+    const word = kindWord(item.kind)
+    const state = checked ? 'approved' : v === 'changes' ? 'needs changes' : v === 'out' ? 'not approved' : 'not checked'
+    const el = h('div', { class: 'cull-tile', dataset: { v: v || '' } },
+      h('button', {
+        type: 'button', class: 'cull-check', 'aria-pressed': String(checked),
+        'aria-label': `${capital(word)} ${k + 1}, ${state}`,
+        onclick: () => toggle(item, k)
+      },
+      thumb(item.current, item.kind),
+      h('span', { class: 'check-mark', 'aria-hidden': 'true' }, checked ? icon('check', 18) : v === 'changes' ? icon('pencil', 16) : null)),
+      item.kind === 'video' && item.current.duration ? h('span', { class: 'tag' }, clock(item.current.duration)) : null,
+      item.current.notes.length ? h('span', { class: 'tag tag-notes' }, icon('message', 12), String(item.current.notes.length)) : null,
+      h('button', { type: 'button', class: 'cull-look', 'aria-label': `See ${word} ${k + 1} bigger`, onclick: () => openLarge(k) }, icon('zoom', 18)))
     const old = tiles.get(item.id)
     if (old) old.replaceWith(el)
     tiles.set(item.id, el)
     return el
   }
 
-  function drawBar() {
-    const t = tally()
-    const marked = t.out + t.changes
-    fill(bar,
-      h('div', { class: 'marks' },
-        marked ? answeredMarks({ out: t.out, changes: t.changes }) : h('span', { class: 'muted small' }, 'Nothing marked yet')),
-      t.waiting
-        ? h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: finish }, icon('check', 20),
-          t.waiting === items.length ? `Finish: all ${items.length} are fine` : t.waiting === 1 ? 'Finish: the last one is fine' : `Finish: the other ${t.waiting} are fine`)
-        : h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: showDone }, 'Done')
-    )
+  async function toggle(item, k) {
+    const was = verdictOf(item)
+    const next = was === 'approved' ? unchecked() : 'approved'
+    setVerdict(item, next)
+    tile(item, k)
+    drawBar()
+    try {
+      await api.put(`/api/versions/${item.current.id}/decision`, { verdict: next })
+    } catch (error) {
+      setVerdict(item, was)
+      tile(item, k)
+      drawBar()
+      problem(error)
+    }
   }
 
-  async function finish(event) {
-    const button = event.currentTarget
+  async function all(what, button) {
     button.disabled = true
     try {
-      await api.post(`/api/requests/${id}/finish`)
-      for (const item of items) if (!verdictOf(item)) setVerdict(item, 'approved')
-      showDone()
+      await api.post(`/api/requests/${id}/all`, { do: what })
+      for (const item of items) {
+        const v = verdictOf(item)
+        if (what === 'check' && !v) setVerdict(item, 'approved')
+        if (what === 'uncheck' && v === 'approved') setVerdict(item, null)
+        if (what === 'send' && !v) setVerdict(item, 'out')
+      }
+      if (what === 'send') {
+        sent = true
+        return showDone()
+      }
+      items.forEach(tile)
+      drawBar()
     } catch (error) {
       problem(error)
       button.disabled = false
     }
+  }
+
+  async function send(event) {
+    const button = event.currentTarget
+    const t = tally()
+    if (t.waiting && !(await confirmBox(
+      'Send your answers?',
+      `You approved ${t.approved} of ${items.length}. The ${t.waiting === 1 ? 'one' : t.waiting} you didn’t check won’t go out.`,
+      'Send my answers'
+    ))) return
+    all('send', button)
+  }
+
+  function drawBar() {
+    const t = tally()
+    const everything = t.approved === items.length
+    fill(bar,
+      h('div', { class: 'row-between' },
+        h('span', { class: 'bar-count' }, h('b', null, `${t.approved} of ${items.length}`), ' approved',
+          t.changes ? h('span', { class: 'muted' }, ` · ${t.changes} need${t.changes === 1 ? 's' : ''} changes`) : null),
+        h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: (event) => all(everything ? 'uncheck' : 'check', event.currentTarget) },
+          icon(everything ? 'x' : 'check', 18), everything ? 'Uncheck all' : 'Check all')),
+      t.waiting || !sent
+        ? h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: send }, icon('send', 20), sent ? 'Send the rest' : 'Send my answers')
+        : h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: showDone }, icon('check', 20), 'Done')
+    )
   }
 
   function showGrid(focusOn) {
@@ -394,7 +444,7 @@ export async function pastorReview(app, id, itemId) {
       link('/', { class: 'back' }, icon('left', 20), 'All reviews'),
       h('div', { class: 'stack', style: { gap: '10px' } },
         h('h1', { class: 'h-small' }, r.title || 'Photos and videos'),
-        h('p', { class: 'lead' }, `${r.things}. Every one is fine to go out unless you mark it. Tap ${photos ? 'a photo' : 'one'} to look closer.`)),
+        h('p', { class: 'lead' }, `${r.things}. Tap each ${photos ? 'photo' : 'one'} you approve and a check appears. To see one bigger, tap the magnifier in its corner.`)),
       r.note ? h('div', { class: 'callout' }, h('div', { class: 'callout-label' }, `From ${app.team}`), h('p', { class: 'said' }, r.note)) : null,
       h('div', { class: 'cull' }, items.map(tile)),
       bar
@@ -404,7 +454,7 @@ export async function pastorReview(app, id, itemId) {
     else window.scrollTo({ top: 0 })
   }
 
-  // Full screen: the photo as large as the phone allows, swipe or the arrows for the next, and three answers.
+  // Full screen: the photo as large as the phone allows, swipe or the arrows for the next, and the two answers.
   function openLarge(start) {
     let index = start
     let view = null
@@ -416,12 +466,11 @@ export async function pastorReview(app, id, itemId) {
     function answers(item) {
       const v = verdictOf(item)
       const button = (verdict, name, label) => h('button', {
-        type: 'button', class: `answer answer-${verdict === 'approved' ? 'good' : verdict === 'changes' ? 'change' : 'out'}`,
+        type: 'button', class: `answer answer-${verdict === 'approved' ? 'good' : 'change'}`,
         'aria-pressed': String(v === verdict), onclick: () => answer(verdict)
-      }, icon(name, 26), label)
-      return h('div', { class: 'answers three' },
-        button('approved', 'check', 'Looks good'),
-        button('out', 'x', 'Leave it out'),
+      }, icon(name, 28), label)
+      return h('div', { class: 'answers' },
+        button('approved', 'check', v === 'approved' ? 'Approved' : 'Approve'),
         button('changes', 'pencil', 'Needs changes'))
     }
 
@@ -457,9 +506,11 @@ export async function pastorReview(app, id, itemId) {
       if (panel && items[index] === item) panel.firstChild.replaceWith(answers(item))
     }
 
-    async function answer(verdict) {
+    async function answer(asked) {
       const item = items[index]
       const was = verdictOf(item)
+      // Approve again on an approved photo takes the check off, as in the grid.
+      const verdict = asked === 'approved' && was === 'approved' ? unchecked() : asked
       setVerdict(item, verdict)
       refresh(item)
       clearTimeout(timer)
@@ -468,7 +519,7 @@ export async function pastorReview(app, id, itemId) {
         if (verdict === 'changes') {
           box.show(true)
           box.composer.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-        } else if (!box.draft()) {
+        } else if (verdict === 'approved' && !box.draft()) {
           // On to the next, quickly: most photos get one glance.
           timer = setTimeout(() => (index < items.length - 1 ? step(1) : close()), 380)
         }
@@ -529,9 +580,9 @@ export async function pastorReview(app, id, itemId) {
 
   // ---------- Where to start ----------
 
-  if (items.length > BULK) {
+  if (bulk) {
     const at = itemId ? items.findIndex((i) => i.id === itemId) : -1
-    if (!itemId && !tally().waiting) showDone()
+    if (!itemId && sent && !tally().waiting) showDone()
     else showGrid()
     if (at >= 0) openLarge(at)
   } else {

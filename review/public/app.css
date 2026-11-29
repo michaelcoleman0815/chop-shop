@@ -58,7 +58,8 @@
   --out: oklch(84% 0.09 35);
   --out-soft: oklch(94.5% 0.03 35);
   --out-ink: oklch(46% 0.15 33);
-  /* A pin on a photo sits on footage, so it looks the same in both modes. */
+  /* A check and a pin sit on photos, so they look the same in both modes. */
+  --check: oklch(56% 0.15 150);
   --pin: oklch(91% 0.14 100);
   --pin-ink: oklch(25% 0.014 272);
 
@@ -453,15 +454,24 @@ audio { width: 100%; min-width: 0; height: 44px; }
 
 .cull { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 3px; margin: 0 calc(-1 * var(--gutter)); }
 @media (min-width: 48rem) { .cull { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 0; } }
-.cull-tile { position: relative; display: grid; place-items: center; aspect-ratio: 1; padding: 0; border: 0; overflow: hidden; background: var(--color-stage); color: var(--color-on-stage-soft); cursor: pointer; }
+.cull-tile { position: relative; aspect-ratio: 1; overflow: hidden; background: var(--color-stage); }
 @media (min-width: 48rem) { .cull-tile { border-radius: var(--radius-md); } }
-.cull-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: opacity var(--base) var(--ease), filter var(--base) var(--ease); }
-.cull-tile[data-v='out'] img { opacity: 0.38; filter: grayscale(0.7); }
+/* The whole photo is the checkbox: a tap checks it, the picture draws in a little and the check fills green. */
+.cull-check { position: absolute; inset: 0; display: grid; place-items: center; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; color: var(--color-on-stage-soft); cursor: pointer; touch-action: manipulation; }
+.cull-check img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform var(--base) var(--ease-enter), border-radius var(--base) var(--ease); }
+.cull-check[aria-pressed='true'] img { transform: scale(0.86); border-radius: var(--radius-sm); }
+.check-mark {
+  position: absolute; right: 7px; top: 7px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+  border: 2.5px solid #fff; background: oklch(10% 0 0 / 0.28); color: #fff; box-shadow: 0 1px 4px oklch(0% 0 0 / 0.45);
+  transition: background-color var(--base) var(--ease), transform var(--base) var(--ease-enter);
+}
+.cull-check[aria-pressed='true'] .check-mark { background: var(--check); transform: scale(1.06); }
+.cull-tile[data-v='changes'] .check-mark { background: var(--change); color: var(--change-ink); }
 .cull-tile[data-v='changes'] { box-shadow: inset 0 0 0 3px var(--change-ink); }
-.cull-tile .tag { position: absolute; left: 6px; top: 6px; display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: var(--radius-pill); background: oklch(10% 0 0 / 0.62); color: #fff; font-size: 0.75rem; font-weight: 650; }
-.cull-tile .tag-notes { left: auto; right: 6px; }
-.cull-tile .corner { position: absolute; right: 6px; bottom: 6px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; }
-.cull-tile .corner svg { width: 17px; height: 17px; }
+.cull-tile .tag { position: absolute; left: 6px; top: 6px; display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: var(--radius-pill); background: oklch(10% 0 0 / 0.62); color: #fff; font-size: 0.75rem; font-weight: 650; pointer-events: none; }
+.cull-tile .tag-notes { left: auto; top: auto; right: 6px; bottom: 6px; }
+.cull-look { position: absolute; left: 4px; bottom: 4px; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: oklch(10% 0 0 / 0.55); color: #fff; cursor: pointer; }
+.bar-count { font-size: 1.0625rem; font-variant-numeric: tabular-nums; }
 
 .finish-bar {
   position: sticky; bottom: 0; z-index: 20; display: grid; gap: 10px;

@@ -189,7 +189,8 @@ route('GET', '/api/me', async ({ env, url, db, me }) => {
       can: channels(env),
       setup: nobody,
       maxUploadMB: config.maxUploadMB,
-      maxVoiceSeconds: config.maxVoiceSeconds
+      maxVoiceSeconds: config.maxVoiceSeconds,
+      gridAfter: config.gridAfter
     },
     200,
     // Each visit keeps the phone signed in for another 400 days.
@@ -357,7 +358,7 @@ async function readSummaries(db, scope, args) {
         SELECT i.request_id, v.id AS version_id, ROW_NUMBER() OVER (PARTITION BY i.request_id ORDER BY i.position) AS k
         FROM requests r JOIN items i ON i.request_id = r.id JOIN versions v ON v.item_id = i.id AND ${CURRENT} AND v.has_thumb = 1
         WHERE ${scope}) WHERE k <= 4`, ...args],
-    [`SELECT rv.request_id, rv.told_at, p.id, p.name, p.role,
+    [`SELECT rv.request_id, rv.told_at, rv.finished_at, p.id, p.name, p.role,
         COALESCE(SUM(d.verdict = 'approved'), 0) AS approved, COALESCE(SUM(d.verdict = 'changes'), 0) AS changes,
         COALESCE(SUM(d.verdict = 'out'), 0) AS out
       FROM requests r JOIN reviewers rv ON rv.request_id = r.id JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL
@@ -382,7 +383,7 @@ async function readSummaries(db, scope, args) {
     const c = countOf.get(r.id)?.[0] || { n: 0, photos: 0, videos: 0 }
     const list = (reviewersOf.get(r.id) || [])
       .map((p) => ({
-        id: p.id, name: p.name, role: p.role, toldAt: p.told_at,
+        id: p.id, name: p.name, role: p.role, toldAt: p.told_at, finished: Boolean(p.finished_at),
         approved: p.approved, changes: p.changes, out: p.out, waiting: c.n - p.approved - p.changes - p.out
       }))
       .sort((a, b) => a.name.localeCompare(b.name))
@@ -433,8 +434,8 @@ route('GET', '/api/requests', async ({ url, db, me }) => {
   return json({
     ok: true,
     requests: list.map(({ reviewers, openNotes, ...r }) => {
-      const mine = reviewers.find((p) => p.id === me.id) || { approved: 0, changes: 0, out: 0, waiting: r.count }
-      return { ...r, mine: { approved: mine.approved, changes: mine.changes, out: mine.out, waiting: mine.waiting } }
+      const mine = reviewers.find((p) => p.id === me.id) || { approved: 0, changes: 0, out: 0, waiting: r.count, finished: false }
+      return { ...r, mine: { approved: mine.approved, changes: mine.changes, out: mine.out, waiting: mine.waiting, finished: mine.finished } }
     })
   })
 })
@@ -465,6 +466,7 @@ async function isReviewer(db, rid, pid) {
 route('GET', '/api/requests/:id', async ({ db, params, me }) => {
   const r = await findRequest(db, params.id, me)
   const team = me.role === 'team'
+  const asked = await db.first('SELECT finished_at FROM reviewers WHERE request_id = ? AND person_id = ?', r.id, me.id)
   const [items, versions, reviewers, decisions, notes] = await db.batch([
     ['SELECT id, kind, position, created_at FROM items WHERE request_id = ? ORDER BY position', r.id],
     [`SELECT v.* FROM versions v JOIN items i ON i.id = v.item_id WHERE i.request_id = ? ORDER BY v.number`, r.id],
@@ -522,7 +524,9 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
     reviewers: team
       ? reviewers.map((p) => ({ ...person(p), toldAt: p.told_at, finishedAt: p.finished_at, ...progress(p.id) }))
       : [],
-    reviewing: await isReviewer(db, r.id, me.id),
+    reviewing: Boolean(asked),
+    // Whether this person has finished: answered the last of a few, or pressed Send my answers on a grid.
+    finished: Boolean(asked?.finished_at),
     items: shaped
   })
 })
@@ -812,7 +816,9 @@ async function answerable(db, vid, me) {
 }
 
 // When someone has answered every item, the person who sent the review hears about it, if sending is set up.
-async function maybeFinished(env, ctx, db, url, requestId, me) {
+// A grid (more than config.gridAfter items) is finished only by Send my answers: checking all of them is not
+// the same as being done looking.
+async function maybeFinished(env, ctx, db, url, requestId, me, { send = false } = {}) {
   const [[r], [tally], [reviewer]] = await db.batch([
     ['SELECT * FROM requests WHERE id = ?', requestId],
     [`SELECT COUNT(*) AS n, COALESCE(SUM(d.verdict = 'approved'), 0) AS good, COALESCE(SUM(d.verdict = 'changes'), 0) AS changes,
@@ -823,6 +829,7 @@ async function maybeFinished(env, ctx, db, url, requestId, me) {
   ]).then((results) => results.map((x) => x.results || []))
   const done = tally.n > 0 && tally.good + tally.changes + tally.out === tally.n
   if (!reviewer) return done
+  if (tally.n > config.gridAfter && !send) return Boolean(reviewer.finished_at)
   if (!done) {
     if (reviewer.finished_at) await db.run('UPDATE reviewers SET finished_at = NULL WHERE request_id = ? AND person_id = ?', requestId, me.id)
     return false
@@ -843,12 +850,12 @@ async function maybeFinished(env, ctx, db, url, requestId, me) {
   return true
 }
 
-// "211 look good, 2 left out, 1 needs changes", or "all 3 look good".
+// "180 approved, 33 not approved, 1 needs changes", or "all 3 approved".
 export function tallyWords({ n, good, changes, out }) {
-  if (good === n) return n === 1 ? 'it looks good' : `all ${n} look good`
+  if (good === n) return n === 1 ? 'approved' : `all ${n} approved`
   return [
-    good ? `${good} look${good === 1 ? 's' : ''} good` : '',
-    out ? `${out} left out` : '',
+    good ? `${good} approved` : '',
+    out ? `${out} not approved` : '',
     changes ? `${changes} need${changes === 1 ? 's' : ''} changes` : ''
   ].filter(Boolean).join(', ')
 }
@@ -873,19 +880,30 @@ route('PUT', '/api/versions/:id/decision', async ({ request, env, ctx, url, db, 
   return json({ ok: true, verdict, finished })
 }, 'signed')
 
-// "Everything I didn't mark is fine": one statement that says Looks good to every photo this person hasn't
-// answered, however many there are.
-route('POST', '/api/requests/:id/finish', async ({ env, ctx, url, db, params, me }) => {
+// A pastor checks the photos they approve. Three things act on a whole review at once, each one statement
+// however many photos there are:
+//   check    approve every photo this person hasn't answered ("Check all")
+//   uncheck  take back every approval ("Uncheck all"); a "Needs changes" stays
+//   send     send the answers: every photo still unchecked is not approved
+const ALL = {
+  check: `INSERT INTO decisions (version_id, person_id, verdict, at)
+    SELECT v.id, ?1, 'approved', ?2 FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+    WHERE i.request_id = ?3 AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.person_id = ?1)`,
+  uncheck: `DELETE FROM decisions WHERE person_id = ?1 AND verdict = 'approved' AND ?2 IS NOT NULL AND version_id IN (
+    SELECT v.id FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT} WHERE i.request_id = ?3)`,
+  send: `INSERT INTO decisions (version_id, person_id, verdict, at)
+    SELECT v.id, ?1, 'out', ?2 FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+    WHERE i.request_id = ?3 AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.person_id = ?1)`
+}
+
+route('POST', '/api/requests/:id/all', async ({ request, env, ctx, url, db, params, me }) => {
   const r = await findRequest(db, params.id, me)
   if (!(await isReviewer(db, r.id, me.id))) fail(403, 'not-asked', 'You weren’t asked to review this one.')
-  const result = await db.run(
-    `INSERT INTO decisions (version_id, person_id, verdict, at)
-     SELECT v.id, ?, 'approved', ? FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
-     WHERE i.request_id = ? AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.person_id = ?)`,
-    me.id, now(), r.id, me.id
-  )
-  const finished = await maybeFinished(env, ctx, db, url, r.id, me)
-  return json({ ok: true, approved: result.meta?.changes ?? 0, finished })
+  const data = await body(request)
+  if (!Object.hasOwn(ALL, data.do)) fail(400, 'unknown', 'Reload the page and try again.')
+  const result = await db.run(ALL[data.do], me.id, now(), r.id)
+  const finished = await maybeFinished(env, ctx, db, url, r.id, me, { send: data.do === 'send' })
+  return json({ ok: true, changed: result.meta?.changes ?? 0, finished })
 })
 
 route('POST', '/api/versions/:id/notes', async ({ request, env, ctx, url, db, params, me }) => {

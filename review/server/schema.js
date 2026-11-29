@@ -87,7 +87,7 @@ export const SCHEMA = [
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
-  // "Looks good", "Needs changes" or "Leave this out", one per person per version.
+  // Approved, needs changes, or not approved (a photo left unchecked when the pastor sent their answers).
   `CREATE TABLE IF NOT EXISTS decisions (
     version_id TEXT NOT NULL,
     person_id TEXT NOT NULL,

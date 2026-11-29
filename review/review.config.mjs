@@ -21,6 +21,10 @@ export default {
   // The largest file the media team can drop in, in megabytes. A long sermon video can be a few gigabytes.
   maxUploadMB: 8000,
 
+  // A review with more than this many photos and videos is a grid the pastor checks the ones they approve in,
+  // and is finished when they press Send my answers. Fewer come one at a time and finish with the last answer.
+  gridAfter: 10,
+
   // The longest voice note a pastor can leave, in seconds.
   maxVoiceSeconds: 180
 }

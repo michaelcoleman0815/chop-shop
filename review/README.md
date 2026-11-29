@@ -1,20 +1,21 @@
 # TLC Media review
 
 A page on its own address, **tlcmedia.cutalong.io**, where the TLC pastors look at photos and videos before they go
-out, and say if they look good.
+out, and approve them.
 
 - **The media team** drags a whole Sunday's folder into a review (hundreds of photos go up three at a time, in the
   order the camera named them), picks which pastors should look, and sends it.
 - **Each pastor** gets a text or email with their own link. They tap it and they're in: no password, no app, no
   account. Their phone stays signed in after that.
-- **A Sunday's photos** come as a grid. Every photo is fine to go out unless the pastor marks it: they scroll, tap a
-  photo to see it full screen, swipe through, and tap **Leave it out** or **Needs changes** on the few that need it.
-  **Finish** says the rest are fine, in one tap.
-- **A handful of things** (a sermon clip, a few graphics; ten or fewer) come one at a time instead, with two big
-  answers: **Looks good** or **Needs changes**.
+- **A Sunday's photos** come as a grid, and the pastor checks the ones they approve: a tap on a photo puts a check on
+  it, **Check all** checks every one (to untick the few that shouldn't go out), and the magnifier in a photo's corner
+  opens it full screen, where they can swipe through and tap **Approve** or **Needs changes**. **Send my answers**
+  finishes: whatever is still unchecked is not approved, and the page says how many before it sends.
+- **A handful of things** (a sermon clip, a few graphics; ten or fewer, `gridAfter` in `review.config.mjs`) come one at
+  a time instead, with two big answers: **Approve** or **Needs changes**.
 - **For changes** a pastor can type, record a voice note, and tap the photo (or a paused video) to show the spot.
 - **The media team** sees every answer and note, with pins on the picture where the pastors pointed, and can show just
-  the photos that are fine to post, left out, need changes or haven't been answered. **Download these** saves the
+  the photos that are approved by everyone asked, not approved, need changes, or haven't been answered. **Download these** saves the
   originals of what's showing into a folder (in Chrome or Edge; other browsers download them one by one). A fixed
   version goes back to the pastors for one more look.
 
@@ -37,8 +38,8 @@ screen-sized copy (about 300 KB) and a thumbnail (about 25 KB) made in the uploa
 never downloads a 40 MB original: scrolling 300 thumbnails is about 7 MB.
 
 Cloudflare's free plan allows each request 50 database queries and 10 ms of the server's own time. Every request here
-stays inside that however big the review is: counting answers is done by the database, "the rest are fine" is one
-statement, and deleting a review of 300 photos takes a handful. `npm test` checks this on a 300-photo review.
+stays inside that however big the review is: counting answers is done by the database, Check all, Uncheck all and
+Send my answers are one statement each, and deleting a review of 300 photos takes a handful. `npm test` checks this on a 300-photo review.
 
 ## Putting it live
 
