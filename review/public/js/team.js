@@ -782,7 +782,7 @@ function personForm(p = {}) {
     h('span', null, h('b', null, title), h('span', { class: 'muted small' }, words)))
   const el = h('div', { class: 'stack' },
     h('label', { class: 'field' }, h('span', null, 'Name'), name, h('span', { class: 'hint' }, 'As you’d greet them in a text, for example Pastor Dave Collins.')),
-    h('label', { class: 'field' }, h('span', null, 'Mobile number'), phone),
+    h('label', { class: 'field' }, h('span', null, 'Mobile number'), phone, h('span', { class: 'hint' }, 'They sign in with this number: a code comes to it by text.')),
     h('label', { class: 'field' }, h('span', null, 'Email ', h('span', { class: 'muted' }, '(if they’d rather)')), email),
     h('fieldset', { class: 'stack', style: { border: '0', padding: '0', margin: '0', gap: '10px' } },
       h('legend', { class: 'label', style: { 'margin-bottom': '10px' } }, 'They are'),

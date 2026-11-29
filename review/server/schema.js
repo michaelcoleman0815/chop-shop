@@ -112,6 +112,8 @@ export const SCHEMA = [
   )`,
   // Wrong setup codes, so guessing it is slow: five in fifteen minutes and it waits.
   `CREATE TABLE IF NOT EXISTS setup_tries (at TEXT NOT NULL)`,
+  // Numbers typed at sign-in that aren't on the list, so the list can't be found out by trying numbers.
+  `CREATE TABLE IF NOT EXISTS login_misses (at TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS links_person ON links (person_id)`,
   `CREATE INDEX IF NOT EXISTS sessions_person ON sessions (person_id)`,
   `CREATE INDEX IF NOT EXISTS reviewers_person ON reviewers (person_id)`,

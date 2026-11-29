@@ -7,6 +7,7 @@
 import config from '../review.config.mjs'
 import { channels, wording, byHand, deliver } from './send.js'
 import { driveReady, driveInfo, folderId, listFolder, fileInfo, fileBody, picture } from './drive.js'
+import { loginReady, sendCode, checkCode } from './login.js'
 import {
   json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, countWords, firstName
 } from './util.js'
@@ -187,7 +188,7 @@ route('GET', '/api/me', async ({ env, url, db, me }) => {
       me: person(me),
       church: config.church,
       team: config.team,
-      can: channels(env),
+      can: { ...channels(env), login: loginReady(env) },
       setup: nobody,
       maxUploadMB: config.maxUploadMB,
       maxVoiceSeconds: config.maxVoiceSeconds,
@@ -230,6 +231,43 @@ route('POST', '/api/setup', async ({ request, env, url, db }) => {
   const token = await startSession(db, pid, request)
   const link = await makeLink(db, url, { id: pid }, { by: pid })
   return json({ ok: true, me: { id: pid, ...fields, role: 'team' }, link }, 200, { 'Set-Cookie': sessionCookie(url, token) })
+}, 'public')
+
+// ---------- Signing in with a mobile number and a code by text ----------
+
+async function personByPhone(db, given) {
+  const digits = String(given || '').replace(/\D/g, '')
+  if (digits.length < 10) fail(400, 'phone', 'Type your whole mobile number, with the area code.')
+  const people = await db.all("SELECT id, name, role, phone, email FROM people WHERE removed_at IS NULL AND phone IS NOT NULL AND phone != ''")
+  return people.find((p) => p.phone.replace(/\D/g, '').slice(-10) === digits.slice(-10)) || null
+}
+
+route('POST', '/api/login/start', async ({ request, env, db }) => {
+  if (!loginReady(env)) fail(503, 'no-login', `Signing in by text isn’t set up yet. Use the link ${config.team} sent you.`)
+  const data = await body(request)
+  const since = new Date(Date.now() - 15 * 60 * 1000).toISOString()
+  if ((await db.first('SELECT COUNT(*) AS n FROM login_misses WHERE at > ?', since)).n >= 20) {
+    fail(429, 'slow-down', 'Too many numbers tried. Wait 15 minutes, then try again.')
+  }
+  const p = await personByPhone(db, data.phone)
+  if (!p) {
+    await db.run('INSERT INTO login_misses (at) VALUES (?)', now())
+    fail(404, 'not-on-list', `That number isn’t on ${config.team}’s list. Check it, or ask ${config.team} to add it.`)
+  }
+  await sendCode(env, p.phone)
+  return json({ ok: true })
+}, 'public')
+
+route('POST', '/api/login/check', async ({ request, env, url, db }) => {
+  if (!loginReady(env)) fail(503, 'no-login', `Signing in by text isn’t set up yet. Use the link ${config.team} sent you.`)
+  const data = await body(request)
+  const code = text(data.code, 12).replace(/\D/g, '')
+  if (code.length < 4) fail(400, 'no-code', 'Type the code from the text.')
+  const p = await personByPhone(db, data.phone)
+  if (!p) fail(404, 'not-on-list', `That number isn’t on ${config.team}’s list.`)
+  if (!(await checkCode(env, p.phone, code))) fail(400, 'wrong-code', 'That code isn’t right. Check the text and try again.')
+  const token = await startSession(db, p.id, request)
+  return json({ ok: true, me: person(p) }, 200, { 'Set-Cookie': sessionCookie(url, token) })
 }, 'public')
 
 // A media team member without a link (a new phone, a cleared browser, the only one on the team) signs back in

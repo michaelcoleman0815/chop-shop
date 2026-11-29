@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { d1, r2 } from '../scripts/local.mjs'
 import { handle, parseRange } from '../server/app.js'
 import { fakeDrive, serviceAccount } from './fake-drive.mjs'
+import { fakeTwilio } from './fake-twilio.mjs'
 import { folderId } from '../server/drive.js'
 
 const ORIGIN = 'https://tlcmedia.cutalong.io'
@@ -76,7 +77,7 @@ test('the review loop, from setup to a fixed version', async () => {
     const me = await lead.api('GET', '/api/me')
     assert.equal(me.me.name, 'Sam Rivera')
     assert.equal(me.setup, false)
-    assert.deepEqual(me.can, { email: false, text: false })
+    assert.deepEqual(me.can, { email: false, text: false, login: false })
 
     // A pastor, and their link. Nothing is sent without a service; the team gets the message to send by hand.
     const added = await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave Collins', phone: '(615) 555-0142' } })
@@ -486,6 +487,54 @@ test('a media team member with no link signs back in with the setup code, and gu
     for (let k = 0; k < 5; k++) assert.equal((await guesser.api('POST', '/api/recover', { json: { code: `guess-${k}` } })).error, 'wrong-code')
     assert.equal((await guesser.api('POST', '/api/recover', { json: { code: 'grace-2026', contact: 'sam@example.org' } })).status, 429)
   } finally {
+    done()
+  }
+})
+
+test('signing in with a mobile number and a code by text', async () => {
+  const twilio = await fakeTwilio({ sid: 'AC-test', token: 'secret', service: 'VA-test' })
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera' } })
+    const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', phone: '(615) 555-0142' } })).person
+
+    // Not set up: the page says so, and nothing is sent.
+    const phone = browser(env)
+    assert.equal((await phone.api('GET', '/api/me')).can.login, false)
+    assert.equal((await phone.api('POST', '/api/login/start', { json: { phone: '6155550142' } })).status, 503)
+
+    Object.assign(env, { TWILIO_ACCOUNT_SID: 'AC-test', TWILIO_AUTH_TOKEN: 'secret', TWILIO_VERIFY_SID: 'VA-test', TWILIO_VERIFY_API: twilio.url })
+    assert.equal((await phone.api('GET', '/api/me')).can.login, true)
+
+    // A number that isn't on the list gets no text; a short one is asked for in full.
+    assert.equal((await phone.api('POST', '/api/login/start', { json: { phone: '615 555 0000' } })).error, 'not-on-list')
+    assert.equal((await phone.api('POST', '/api/login/start', { json: { phone: '555 0142' } })).error, 'phone')
+    assert.equal(twilio.sent.length, 0)
+
+    // Dave's number, typed any way, gets a code by text at his number as Twilio wants it.
+    assert.equal((await phone.api('POST', '/api/login/start', { json: { phone: '+1 615-555-0142' } })).ok, true)
+    assert.deepEqual(twilio.sent.map((m) => [m.to, m.channel]), [['+16155550142', 'sms']])
+    const code = twilio.sent[0].code
+
+    assert.equal((await phone.api('POST', '/api/login/check', { json: { phone: '6155550142', code: '000000' } })).error, 'wrong-code')
+    const inside = await phone.api('POST', '/api/login/check', { json: { phone: '6155550142', code } })
+    assert.equal(inside.me.name, 'Pastor Dave')
+    assert.equal((await phone.api('GET', '/api/me')).me.role, 'pastor')
+    // A code works once.
+    assert.equal((await browser(env).api('POST', '/api/login/check', { json: { phone: '6155550142', code } })).error, 'code-old')
+
+    // Removed from the list: no more codes.
+    await lead.api('DELETE', `/api/people/${dave.id}`)
+    assert.equal((await phone.api('GET', '/api/requests')).status, 401)
+    assert.equal((await browser(env).api('POST', '/api/login/start', { json: { phone: '6155550142' } })).error, 'not-on-list')
+
+    // Trying number after number stops after twenty misses.
+    const scanner = browser(env)
+    for (let k = 0; k < 18; k++) await scanner.api('POST', '/api/login/start', { json: { phone: `615555${String(1000 + k)}` } })
+    assert.equal((await scanner.api('POST', '/api/login/start', { json: { phone: '6155559999' } })).status, 429)
+  } finally {
+    twilio.close()
     done()
   }
 })

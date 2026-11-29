@@ -71,6 +71,24 @@ Cloudflare's free plan covers a church's use: Pages and its Functions are free u
 free up to 5 GB, and R2 stores 10 GB free, then about 1.5 cents per GB a month, with no charge for downloads. Deleting a
 review deletes its files, so storage stays small if the team tidies up after each Sunday.
 
+## Signing in by text
+
+With this set up, the page opens on **Sign in**: a pastor types their mobile number, a 6-digit code comes by text,
+and they're in (most phones offer the code from the text above the keyboard, and six digits sign in by themselves).
+Their phone then stays signed in. Codes only go to numbers on the People page. It uses **Twilio Verify**, which texts
+from Twilio's own registered numbers, so there's no A2P 10DLC registration to wait for. It costs about 5 cents per
+sign-in plus the text, and a phone that has signed in stays signed in for over a year.
+
+1. Make an account at [twilio.com](https://www.twilio.com). A trial account only texts numbers you've confirmed
+   with Twilio, so upgrade it (add credit; $20 lasts a long time here).
+2. In the Twilio Console: *Verify → Services → Create new*. Friendly name: `TLC Media` (the text reads "Your TLC
+   Media verification code is: …"). Turn on **SMS**, and create it. Copy its **Service SID** (it starts `VA`).
+3. On the Console's home page, copy the **Account SID** (starts `AC`) and the **Auth Token**.
+4. In the Cloudflare project: *Settings → Variables and Secrets*, add three, each of type *Secret*:
+   `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_VERIFY_SID`. Deploy again.
+
+Until these are set, the page asks for the link instead. The media team can always sign in with the setup code.
+
 ## Sending texts and emails
 
 **With nothing set up**, the page sends nothing itself. When the media team sends a review or a link, the page shows a

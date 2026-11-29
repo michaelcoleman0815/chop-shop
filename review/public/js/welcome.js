@@ -47,15 +47,99 @@ export function signedOut(app) {
   h('label', { class: 'field' }, h('span', null, 'Your mobile number or email ', h('span', { class: 'muted' }, '(if more than one person is on the media team)')), who),
   h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Sign in'))
 
+  const media = h('details', { class: 'recover' },
+    h('summary', null, 'On the media team? Sign in with the setup code'),
+    recover)
+
+  // Signing in by text, when it's set up: a mobile number, then the code Twilio texts to it. Most phones offer
+  // the code from the text above the keyboard, and six digits sign in by themselves.
+  if (app.can.login) {
+    const area = h('div', { class: 'stack' })
+    const askNumber = (typed = '') => {
+      const phone = h('input', { class: 'input input-big', id: 'login-phone', type: 'tel', inputmode: 'tel', autocomplete: 'tel', placeholder: 'For example 615 555 0142' })
+      phone.value = typed
+      const send = h('button', { type: 'submit', class: 'btn btn-primary btn-block btn-tall' }, icon('send', 20), 'Text me a code')
+      const form = h('form', { class: 'stack', onsubmit: async (event) => {
+        event.preventDefault()
+        send.disabled = true
+        try {
+          await api.post('/api/login/start', { phone: phone.value })
+          askCode(phone.value)
+        } catch (error) {
+          problem(error)
+          send.disabled = false
+        }
+      } },
+      h('label', { class: 'field' }, h('span', null, 'Your mobile number'), phone,
+        h('span', { class: 'hint' }, `The number ${app.team} has for you. A code comes to it by text.`)),
+      send)
+      fill(area, form)
+      phone.focus()
+    }
+    const askCode = (number) => {
+      const code = h('input', { class: 'input input-code', id: 'login-code', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '8', placeholder: '••••••' })
+      const go = h('button', { type: 'submit', class: 'btn btn-primary btn-block btn-tall' }, 'Sign in')
+      const again = h('button', { type: 'button', class: 'btn btn-plain btn-small', disabled: true, onclick: async () => {
+        again.disabled = true
+        try {
+          await api.post('/api/login/start', { phone: number })
+          toast('Another code is on its way.')
+          wait()
+        } catch (error) {
+          problem(error)
+          again.disabled = false
+        }
+      } }, 'Send another code')
+      const wait = () => setTimeout(() => (again.disabled = false), 30000)
+      let busy = false
+      const submit = async () => {
+        if (busy) return
+        busy = true
+        go.disabled = true
+        try {
+          await api.post('/api/login/check', { phone: number, code: code.value })
+          location.assign(location.pathname === '/' ? '/' : location.pathname)
+        } catch (error) {
+          problem(error)
+          go.disabled = false
+          busy = false
+          code.select()
+        }
+      }
+      code.addEventListener('input', () => {
+        if (code.value.replace(/\D/g, '').length === 6) submit()
+      })
+      fill(area, h('form', { class: 'stack', onsubmit: (event) => {
+        event.preventDefault()
+        submit()
+      } },
+      h('p', { class: 'lead', role: 'status' }, `A code is on its way to ${number} by text.`),
+      h('label', { class: 'field' }, h('span', null, 'The code from the text'), code),
+      go,
+      h('div', { class: 'row', style: { 'justify-content': 'space-between' } },
+        again,
+        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => askNumber(number) }, 'Use a different number'))))
+      wait()
+      code.focus()
+    }
+    askNumber()
+    return h('main', { class: 'welcome', id: 'main' }, h('div', { class: 'card' },
+      h('h1', null, 'Sign in'),
+      old ? h('p', { class: 'error-box' }, 'That link has stopped working. Sign in with your mobile number instead.') : null,
+      h('p', { class: 'lead' }, `${app.team} review: where the ${app.church} pastors look at photos and videos before they go out.`),
+      area,
+      h('p', { class: 'muted small' }, `Or tap the link ${app.team} sent you.`),
+      media
+    ))
+  }
+
   return h('main', { class: 'welcome', id: 'main' }, h('div', { class: 'card' },
     h('h1', null, `${app.team} review`),
     old ? h('p', { class: 'error-box' }, 'That link has stopped working. Links last a couple of months, and a new one opens it again.') : null,
     h('p', { class: 'lead' }, `This page is where the ${app.church} pastors look at photos and videos before they go out.`),
     h('p', null, `To open it, tap the link ${app.team} sent you by text or email. There’s no password.`),
     form || h('p', { class: 'muted' }, `Lost the link? Ask ${app.team} to send you a new one.`),
-    h('details', { class: 'recover' },
-      h('summary', null, `On the media team? Sign in with the setup code`),
-      recover)
+    media
   ))
 }
 

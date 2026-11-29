@@ -35,8 +35,11 @@ const env = {
   DB: d1(join(DATA, 'review.db')),
   FILES: r2(join(DATA, 'files')),
   SETUP_CODE: process.env.SETUP_CODE || 'local',
-  // Google Drive, if you have a key to try it with (README, "Google Drive").
-  ...Object.fromEntries(['GOOGLE_SERVICE_ACCOUNT', 'GOOGLE_API_KEY', 'DRIVE_API'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
+  // Google Drive, Twilio and Resend, if you have keys to try them with (README).
+  ...Object.fromEntries([
+    'GOOGLE_SERVICE_ACCOUNT', 'GOOGLE_API_KEY', 'DRIVE_API',
+    'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_VERIFY_SID', 'TWILIO_VERIFY_API', 'TWILIO_FROM', 'RESEND_API_KEY', 'MAIL_FROM'
+  ].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
   ...(args.includes('--outbox') ? { OUTBOX: outbox } : {})
 }
 
