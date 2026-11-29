@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { d1, r2 } from '../scripts/local.mjs'
 import { handle, parseRange } from '../server/app.js'
 import { fakeDrive, serviceAccount } from './fake-drive.mjs'
+import { fakePush, fakePhone } from './fake-push.mjs'
 import { folderId } from '../server/drive.js'
 
 const ORIGIN = 'https://tlcmedia.cutalong.io'
@@ -555,3 +556,112 @@ test('signing in with an email address and a code', async () => {
     done()
   }
 })
+
+// A time zone where it's this hour right now, so reminder hours can be tested at any time of day.
+function zoneAt(hours) {
+  for (const hour of hours) {
+    const behind = new Date().getUTCHours() - hour
+    if (behind >= -14 && behind <= 12) return behind >= 0 ? `Etc/GMT+${behind}` : `Etc/GMT${behind}`
+  }
+  throw new Error('no zone')
+}
+
+test('phone notifications: turned on, sent with reviews, when someone finishes, and as daily reminders', async () => {
+  const outbox = []
+  const service = await fakePush()
+  const { env, done } = world({ outbox })
+  env.PUSH_ALLOW_LOCAL = '1'
+  const rerun = () => env.DB.prepare("DELETE FROM settings WHERE key = 'reminded_at'").run()
+  try {
+    const lead = browser(env, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)')
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })).person
+    const ruth = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Ruth', email: 'ruth@example.org' } })).person
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Easter photos' } })
+    const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name: 'a.jpg', type: 'image/jpeg', size: 2, kind: 'photo' } })
+    const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1, 2]), headers: { 'Content-Type': 'application/octet-stream' } })
+    await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })
+
+    // Signed in, the page has the key a phone needs. Dave turns notifications on and hears hello.
+    const davePhone = fakePhone(service, 'dave')
+    const daveB = (await signInWith(env, (await lead.api('POST', `/api/people/${dave.id}/link`, { json: {} })).url)).b
+    const key = (await daveB.api('GET', '/api/me')).push.key
+    assert.equal(Buffer.from(key, 'base64url').length, 65)
+    assert.equal((await daveB.api('POST', '/api/push', { json: { endpoint: 'https://example.com/steal', keys: davePhone.subscription.keys } })).error, 'push')
+    assert.equal((await daveB.api('POST', '/api/push', { json: { ...davePhone.subscription, hello: true } })).ok, true)
+    assert.deepEqual(davePhone.inbox().map((m) => [m.title, m.key]), [['Notifications are on', key]])
+    // Seeing it again on the next visit says nothing new.
+    await daveB.api('POST', '/api/push', { json: { ...davePhone.subscription, hello: true } })
+    assert.equal(davePhone.inbox().length, 1)
+    assert.equal((await lead.api('GET', '/api/people')).people.find((p) => p.id === dave.id).alerts, 1)
+
+    // Sam turns them on too, on his computer.
+    const samComputer = fakePhone(service, 'sam')
+    await lead.api('POST', '/api/push', { json: samComputer.subscription })
+
+    // Sending the review: Dave gets an email and a notification; Ruth, with none turned on, an email.
+    const sent = await lead.api('POST', `/api/requests/${r.id}/send`, { json: { auto: true } })
+    assert.deepEqual(sent.results.map((x) => [x.person.name, x.sent, x.pushed]).sort(), [['Pastor Dave', 'email', true], ['Pastor Ruth', 'email', false]])
+    assert.deepEqual(davePhone.inbox().at(-1), { key, title: 'Easter photos', body: 'TLC Media has 1 photo ready for you to look at.', url: `/r/${r.id}`, tag: `review-${r.id}` })
+
+    // Nothing is due yet: the reminder clock knocks and nobody hears.
+    await rerun()
+    outbox.length = 0
+    await lead.api('POST', '/api/time-zone', { json: { timeZone: zoneAt([12]) } })
+    assert.equal((await lead.api('GET', '/api/me')).timeZone, zoneAt([12]))
+    assert.equal((await browser(env).api('POST', '/api/daily')).ok, true)
+    assert.equal(davePhone.inbox().length, 2)
+    assert.equal(outbox.length, 0)
+
+    // A day later: Dave's reminder comes as a notification, Ruth's as an email.
+    const yesterday = new Date(Date.now() - 25 * 3600 * 1000).toISOString()
+    await env.DB.prepare('UPDATE reviewers SET told_at = ?').bind(yesterday).run()
+    await rerun()
+    await browser(env).api('POST', '/api/daily')
+    assert.deepEqual(davePhone.inbox().at(-1), { key, title: 'Still waiting: Easter photos', body: 'TLC Media is waiting for your answers. Tap to open it.', url: `/r/${r.id}`, tag: 'reminder' })
+    assert.deepEqual(outbox.map((m) => [m.to, m.subject]), [['ruth@example.org', 'Still waiting: Easter photos']])
+    assert.match(outbox[0].body, /^Hi Pastor Ruth, a reminder from TLC Media: “Easter photos” is still waiting for you\. Tap to open it:\nhttps:\/\/tlcmedia\.cutalong\.io\/in\//)
+
+    // Not twice in one day, however often the clock knocks or the page is opened.
+    await rerun()
+    await browser(env).api('POST', '/api/daily')
+    await lead.api('GET', '/api/me')
+    assert.equal(davePhone.inbox().length, 3)
+    assert.equal(outbox.length, 1)
+
+    // Not at night where the media team is.
+    await env.DB.prepare('UPDATE reviewers SET told_at = ?').bind(yesterday).run()
+    await lead.api('POST', '/api/time-zone', { json: { timeZone: zoneAt([3, 2, 22, 23, 5]) } })
+    await rerun()
+    await browser(env).api('POST', '/api/daily')
+    assert.equal(davePhone.inbox().length, 3)
+
+    // Dave approves: he isn't reminded again, and Sam hears on his computer.
+    await lead.api('POST', '/api/time-zone', { json: { timeZone: zoneAt([12]) } })
+    const item = (await daveB.api('GET', `/api/requests/${r.id}`)).items[0]
+    assert.equal((await daveB.api('PUT', `/api/versions/${item.current.id}/decision`, { json: { verdict: 'approved' } })).finished, true)
+    assert.deepEqual(samComputer.inbox().map((m) => [m.title, m.body, m.url]), [['Pastor Dave finished “Easter photos”', 'Approved.', `/r/${r.id}`]])
+    await rerun()
+    await browser(env).api('POST', '/api/daily')
+    assert.equal(davePhone.inbox().length, 3)
+    assert.equal(outbox.filter((m) => m.to === 'ruth@example.org').length, 2)
+
+    // A phone that turned notifications off since is forgotten the first time it's tried.
+    service.status.set('/send/dave', 410)
+    await lead.api('POST', `/api/requests/${r.id}/send`, { json: { auto: true, only: [dave.id] } })
+    assert.equal((await lead.api('GET', '/api/people')).people.find((p) => p.id === dave.id).alerts, 0)
+
+    // Signing out on a phone turns its notifications off; removing someone forgets all of theirs.
+    await lead.api('POST', '/api/push/off', { json: { endpoint: samComputer.endpoint } })
+    assert.equal((await lead.api('GET', '/api/people')).people.find((p) => p.role === 'team').alerts, 0)
+    const ruthPhone = fakePhone(service, 'ruth')
+    const ruthB = (await signInWith(env, (await lead.api('POST', `/api/people/${ruth.id}/link`, { json: {} })).url)).b
+    await ruthB.api('POST', '/api/push', { json: ruthPhone.subscription })
+    await lead.api('DELETE', `/api/people/${ruth.id}`)
+    assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subs').first()).n, 0)
+  } finally {
+    service.close()
+    done()
+  }
+})
+

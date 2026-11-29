@@ -8,6 +8,7 @@ import config from '../review.config.mjs'
 import { channels, wording, byHand, deliver } from './send.js'
 import { driveReady, driveInfo, folderId, listFolder, fileInfo, fileBody, picture } from './drive.js'
 import { loginReady, sendCode, checkCode } from './login.js'
+import { pushTo, pushEndpoint, pushKeys, vapidKeys, savePush } from './push.js'
 import {
   json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, countWords, firstName
 } from './util.js'
@@ -43,7 +44,7 @@ export async function handle(request, env = {}, ctx = {}) {
       if (request.method !== 'GET' && request.method !== 'HEAD') sameSite(request, url)
       const db = await database(env)
       const me = await signedIn(request, db)
-      if (r.who !== 'public' && !me) fail(401, 'signed-out', 'Open the link the media team sent you to sign in.')
+      if (r.who !== 'public' && !me) fail(401, 'signed-out', 'You’re signed out. Sign in with your email.')
       if (r.who === 'team' && me.role !== 'team') fail(403, 'team-only', 'Only the media team can do that.')
       const params = Object.fromEntries(Object.entries(m.groups || {}).map(([k, v]) => [k, decodeURIComponent(v)]))
       return await r.run({ request, env, ctx, url, params, db, me })
@@ -180,8 +181,10 @@ route('GET', '/in/:key', async ({ request, url, params, db }) => {
   return redirect(to, { 'Set-Cookie': sessionCookie(url, token) })
 }, 'public')
 
-route('GET', '/api/me', async ({ env, url, db, me }) => {
+route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
   const nobody = me ? false : !(await db.first('SELECT id FROM people WHERE removed_at IS NULL LIMIT 1'))
+  // Anyone opening the page is a chance to send the day's reminders, if they're due.
+  await background(ctx, remindersDue(env, db, url.origin))
   return json(
     {
       ok: true,
@@ -194,7 +197,11 @@ route('GET', '/api/me', async ({ env, url, db, me }) => {
       maxVoiceSeconds: config.maxVoiceSeconds,
       gridAfter: config.gridAfter,
       // Whether Google Drive folders can be brought in, and the address to share them with.
-      drive: me?.role === 'team' ? driveInfo(env) : null
+      drive: me?.role === 'team' ? driveInfo(env) : null,
+      // The key a phone needs to turn on notifications.
+      push: me ? { key: (await vapidKeys(db)).publicKey } : null,
+      // The media team's time zone as the page has it, so their browser can correct it.
+      timeZone: me?.role === 'team' ? await timeZone(db) : null
     },
     200,
     // Each visit keeps the phone signed in for another 400 days.
@@ -293,6 +300,136 @@ route('POST', '/api/signout', async ({ url, db, me }) => {
   return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(url, '', 0) })
 })
 
+// ---------- Notifications on a phone ----------
+
+// Work that shouldn't hold up the answer: Cloudflare finishes it after replying. Locally and in tests it's
+// done before replying, so what it does can be seen straight away.
+async function background(ctx, promise) {
+  const safe = Promise.resolve(promise).catch((error) => console.error(`review: background work failed (${error?.stack || error})`))
+  if (ctx.waitUntil) ctx.waitUntil(safe)
+  else await safe
+}
+
+// This phone turned notifications on: remember it for whoever is signed in, and say hello on it.
+route('POST', '/api/push', async ({ request, env, ctx, db, me }) => {
+  const data = await body(request)
+  const endpoint = pushEndpoint(env, data.endpoint)
+  const keys = pushKeys(data.keys)
+  if (!endpoint || !keys) fail(400, 'push', 'This browser’s notifications can’t be used here. Try Chrome or Safari.')
+  const known = await db.first('SELECT person_id FROM push_subs WHERE endpoint = ?', endpoint)
+  await savePush(db, me, endpoint, keys, device(request))
+  if (data.hello && known?.person_id !== me.id) {
+    await background(ctx, pushTo(env, db, new Map([[me.id, {
+      title: 'Notifications are on',
+      body: me.role === 'team' ? 'You’ll hear here when a pastor finishes a review.' : `You’ll hear here when ${config.team} has something for you to look at.`,
+      url: '/', tag: 'hello'
+    }]])))
+  }
+  return json({ ok: true })
+})
+
+route('POST', '/api/push/off', async ({ request, db, me }) => {
+  const data = await body(request)
+  await db.run('DELETE FROM push_subs WHERE endpoint = ? AND person_id = ?', text(data.endpoint, 1000), me.id)
+  return json({ ok: true })
+})
+
+// ---------- Reminders every day ----------
+
+const zoneOk = (zone) => {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone })
+    return true
+  } catch {
+    return false
+  }
+}
+async function timeZone(db) {
+  const zone = (await db.first("SELECT value FROM settings WHERE key = 'time_zone'"))?.value
+  return zone && zoneOk(zone) ? zone : config.timeZone
+}
+
+// The media team's browser says where they are, so reminders go out in the morning there.
+route('POST', '/api/time-zone', async ({ request, db }) => {
+  const zone = text((await body(request)).timeZone, 80)
+  if (!zoneOk(zone)) fail(400, 'time-zone', 'That isn’t a time zone.')
+  await db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('time_zone', ?)", zone)
+  return json({ ok: true })
+}, 'team')
+
+// Everyone asked who hasn't finished hears again once a day: a notification on their phone, or an email when
+// they haven't turned notifications on. Only between config.remindFrom and config.remindUntil o'clock in the
+// media team's time zone, for config.remindDays days after the review went out, and never twice within 20 hours.
+// It runs whenever someone opens the page and whenever the reminder clock knocks (README), but does the work at
+// most once every ten minutes, whoever asks.
+async function remindersDue(env, db, origin) {
+  const claimed = await db.run(
+    `INSERT INTO settings (key, value) VALUES ('reminded_at', ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE settings.value < ?`,
+    now(), new Date(Date.now() - 10 * 60 * 1000).toISOString()
+  )
+  if (!claimed?.meta?.changes) return 0
+  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: await timeZone(db), hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
+  if (hour < config.remindFrom || hour >= config.remindUntil) return 0
+  const due = await db.all(
+    `SELECT rv.request_id, r.title, p.id, p.name, p.role, p.phone, p.email
+     FROM reviewers rv
+     JOIN requests r ON r.id = rv.request_id AND r.archived_at IS NULL AND r.sent_at > ?
+     JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL
+     WHERE rv.finished_at IS NULL AND rv.told_at IS NOT NULL AND rv.told_at < ?
+     ORDER BY r.sent_at`,
+    new Date(Date.now() - config.remindDays * DAY).toISOString(), new Date(Date.now() - 20 * 3600 * 1000).toISOString()
+  )
+  // One reminder per person, however many reviews wait for them; a dozen people a time keeps within what one
+  // request may send, and anyone left over is reminded ten minutes later.
+  const people = new Map()
+  for (const row of due) {
+    if (!people.has(row.id)) {
+      if (people.size >= 12) continue
+      people.set(row.id, { person: row, reviews: [] })
+    }
+    people.get(row.id).reviews.push({ id: row.request_id, title: row.title })
+  }
+  if (!people.size) return 0
+  const notes = new Map()
+  for (const { person: p, reviews } of people.values()) {
+    const one = reviews.length === 1
+    notes.set(p.id, {
+      title: one ? `Still waiting: ${reviews[0].title || 'photos and videos'}` : `${reviews.length} reviews are waiting for you`,
+      body: one ? `${config.team} is waiting for your answers. Tap to open it.` : reviews.map((r) => r.title || 'Photos and videos').join(' · '),
+      url: one ? `/r/${reviews[0].id}` : '/',
+      tag: 'reminder'
+    })
+  }
+  const pushed = await pushTo(env, db, notes)
+  const at = now()
+  const writes = []
+  for (const { person: p, reviews } of people.values()) {
+    for (const r of reviews) writes.push(['UPDATE reviewers SET told_at = ? WHERE request_id = ? AND person_id = ?', at, r.id, p.id])
+    if (pushed.has(p.id) || !(p.email || p.phone)) continue
+    const key = secret()
+    const to = reviews.length === 1 ? `/r/${reviews[0].id}` : '/'
+    writes.push([
+      'INSERT INTO links (hash, person_id, made_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+      await sha256(key), p.id, 'reminder', at, new Date(Date.now() + config.linkDays * DAY).toISOString()
+    ])
+    const link = `${origin}/in/${key}${to === '/' ? '' : `?to=${encodeURIComponent(to)}`}`
+    const message = reviews.length === 1
+      ? wording('reminder', { person: p, url: link, title: reviews[0].title })
+      : wording('reminders', { person: p, url: link, titles: reviews.map((r) => r.title) })
+    await deliver(env, p, message)
+  }
+  await db.batch(writes)
+  return people.size
+}
+
+// For the reminder clock: a Cloudflare Worker that knocks here every hour (README). Safe for anyone to call,
+// since it only sends what's due.
+route('POST', '/api/daily', async ({ env, url, db }) => {
+  await remindersDue(env, db, url.origin)
+  return json({ ok: true })
+}, 'public')
+
 // ---------- People ----------
 
 function personFields(data, { partial = false } = {}) {
@@ -319,7 +456,8 @@ route('GET', '/api/people', async ({ db }) => {
   const people = await db.all(
     `SELECT p.id, p.name, p.role, p.phone, p.email, p.created_at, p.seen_at,
        (SELECT COUNT(*) FROM sessions s WHERE s.person_id = p.id) AS devices,
-       (SELECT GROUP_CONCAT(DISTINCT s.device) FROM sessions s WHERE s.person_id = p.id) AS device_names
+       (SELECT GROUP_CONCAT(DISTINCT s.device) FROM sessions s WHERE s.person_id = p.id) AS device_names,
+       (SELECT COUNT(*) FROM push_subs ps WHERE ps.person_id = p.id) AS alerts
      FROM people p WHERE p.removed_at IS NULL ORDER BY p.role DESC, p.name COLLATE NOCASE`
   )
   return json({ ok: true, people })
@@ -364,7 +502,8 @@ route('DELETE', '/api/people/:id', async ({ db, params, me }) => {
     ['UPDATE people SET removed_at = ? WHERE id = ?', now(), p.id],
     ['DELETE FROM sessions WHERE person_id = ?', p.id],
     ['DELETE FROM links WHERE person_id = ?', p.id],
-    ['DELETE FROM login_codes WHERE person_id = ?', p.id]
+    ['DELETE FROM login_codes WHERE person_id = ?', p.id],
+    ['DELETE FROM push_subs WHERE person_id = ?', p.id]
   ])
   return json({ ok: true })
 }, 'team')
@@ -382,7 +521,11 @@ route('POST', '/api/people/:id/link', async ({ request, env, url, db, params, me
 // Signs someone out on every phone and computer, and stops every link they were sent.
 route('POST', '/api/people/:id/signout', async ({ url, db, params, me }) => {
   const p = await findPerson(db, params.id)
-  await db.batch([['DELETE FROM sessions WHERE person_id = ?', p.id], ['DELETE FROM links WHERE person_id = ?', p.id]])
+  await db.batch([
+    ['DELETE FROM sessions WHERE person_id = ?', p.id],
+    ['DELETE FROM links WHERE person_id = ?', p.id],
+    ['DELETE FROM push_subs WHERE person_id = ?', p.id]
+  ])
   return json({ ok: true }, 200, p.id === me.id ? { 'Set-Cookie': sessionCookie(url, '', 0) } : {})
 }, 'team')
 
@@ -606,7 +749,8 @@ route('DELETE', '/api/requests/:id', async ({ env, db, params, me }) => {
   return json({ ok: true })
 }, 'team')
 
-// Sends the review to the pastors, or reminds the ones named. Each gets their own link to it.
+// Sends the review to the pastors, or reminds the ones named. Each gets their own link to it, and a notification
+// on any phone they turned them on for.
 route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, me }) => {
   const r = await findRequest(db, params.id, me)
   const data = await body(request)
@@ -621,13 +765,19 @@ route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, 
   const first = !r.sent_at
   const at = now()
   if (first) await db.run('UPDATE requests SET sent_at = ? WHERE id = ?', at, r.id)
+  const things = counted(items)
+  const asked = reviewers.filter((x) => !only || only.has(x.id))
+  const notes = new Map(asked.map((p) => [p.id, p.told_at
+    ? { title: `Still waiting: ${r.title || 'photos and videos'}`, body: `${config.team} is waiting for your answers on ${things}.`, url: `/r/${r.id}`, tag: `review-${r.id}` }
+    : { title: r.title || 'Something to look at', body: `${config.team} has ${things} ready for you to look at.`, url: `/r/${r.id}`, tag: `review-${r.id}` }]))
+  const pushed = data.auto ? await pushTo(env, db, notes) : new Set()
   const results = []
-  for (const p of reviewers.filter((x) => !only || only.has(x.id))) {
+  for (const p of asked) {
     const link = await makeLink(db, url, p, { to: `/r/${r.id}`, by: me.id })
-    const message = wording(p.told_at ? 'reminder' : 'review', { person: p, url: link, title: r.title, things: counted(items) })
+    const message = wording(p.told_at ? 'reminder' : 'review', { person: p, url: link, title: r.title, things })
     const sent = data.auto ? await deliver(env, p, message) : null
     await db.run('UPDATE reviewers SET told_at = ? WHERE request_id = ? AND person_id = ?', at, r.id, p.id)
-    results.push({ person: person(p), url: link, sent, ...byHand(p, message) })
+    results.push({ person: person(p), url: link, sent, pushed: pushed.has(p.id), ...byHand(p, message) })
   }
   return json({ ok: true, sentAt: r.sent_at || at, results })
 }, 'team')
@@ -944,15 +1094,15 @@ async function maybeFinished(env, ctx, db, url, requestId, me, { send = false } 
   if (reviewer.finished_at) return true
   await db.run('UPDATE reviewers SET finished_at = ? WHERE request_id = ? AND person_id = ?', now(), requestId, me.id)
   const sender = await db.first('SELECT id, name, phone, email FROM people WHERE id = ? AND removed_at IS NULL', r.created_by)
-  const can = channels(env)
-  if (sender && sender.id !== me.id && (can.email || can.text)) {
-    const message = {
-      subject: `${firstName(me.name)} finished “${r.title || 'a review'}”`,
-      body: `${me.name} finished looking at “${r.title || 'a review'}”: ${tallyWords(tally)}.\n${url.origin}/r/${r.id}`
-    }
-    const sending = deliver(env, sender, message)
-    if (ctx.waitUntil) ctx.waitUntil(sending)
-    else await sending
+  if (sender && sender.id !== me.id) {
+    const title = `${firstName(me.name)} finished “${r.title || 'a review'}”`
+    const words = tallyWords(tally)
+    const message = { subject: title, body: `${me.name} finished looking at “${r.title || 'a review'}”: ${words}.\n${url.origin}/r/${r.id}` }
+    const can = channels(env)
+    await background(ctx, Promise.all([
+      can.email || can.text ? deliver(env, sender, message) : null,
+      pushTo(env, db, new Map([[sender.id, { title, body: `${words[0].toUpperCase()}${words.slice(1)}.`, url: `/r/${r.id}`, tag: `finished-${r.id}` }]]))
+    ]))
   }
   return true
 }

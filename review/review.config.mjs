@@ -26,5 +26,14 @@ export default {
   gridAfter: 10,
 
   // The longest voice note a pastor can leave, in seconds.
-  maxVoiceSeconds: 180
+  maxVoiceSeconds: 180,
+
+  // Everyone asked who hasn't finished is reminded once a day, by phone notification (or email when they
+  // haven't turned notifications on), from remindFrom o'clock and before remindUntil o'clock, for remindDays
+  // days after the review was sent. The hours are in the media team's time zone, which their browser tells the
+  // page; timeZone is only used until it has.
+  remindFrom: 9,
+  remindUntil: 20,
+  remindDays: 7,
+  timeZone: 'America/New_York'
 }

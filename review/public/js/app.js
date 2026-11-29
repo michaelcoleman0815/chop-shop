@@ -11,6 +11,7 @@ import { h, icon, api, mark, link, setNavigator, problem, confirmBox, ApiError, 
 import { pastorHome, pastorReview } from './pastor.js'
 import { teamHome, teamRequest, teamItem, peoplePage } from './team.js'
 import { signedOut, setup } from './welcome.js'
+import { startWorker, keepPush, turnOff } from './notify.js'
 
 const top = h('header', { class: 'top' })
 const body = h('div', { id: 'view' })
@@ -37,6 +38,7 @@ async function signOut() {
   const ok = await confirmBox('Sign out?', `To open the page on this ${/Mobi|iPhone|Android/.test(navigator.userAgent) ? 'phone' : 'computer'} again, you’ll sign in with your email.`, 'Sign out')
   if (!ok) return
   try {
+    await turnOff()
     await api.post('/api/signout')
   } catch {
     // Signed out either way once the page reloads.
@@ -123,6 +125,13 @@ async function boot(to) {
   fill(foot, `${app.team} review · on `, h('a', { href: 'https://cutalong.io', rel: 'noopener' }, 'cutalong'))
   fill(document.body, h('a', { class: 'visually-hidden', href: '#main' }, 'Skip to the page'), top, body, foot)
   draw()
+  if (app.me) {
+    startWorker()
+    keepPush(app)
+    // Reminders go out in the morning where the media team is.
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (app.me.role === 'team' && zone && zone !== app.timeZone) api.post('/api/time-zone', { timeZone: zone }).catch(() => {})
+  }
 }
 
 window.addEventListener('unhandledrejection', (event) => {

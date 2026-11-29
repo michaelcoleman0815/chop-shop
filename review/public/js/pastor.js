@@ -6,6 +6,7 @@
 // screen, and Send my answers counts whatever is still unchecked as not approved.
 
 import { h, icon, api, link, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl, confirmBox } from './ui.js'
+import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
 import { recorder } from './voice.js'
 
@@ -52,10 +53,11 @@ export async function pastorHome(app) {
         ? 'Nothing is waiting for you right now.'
         : waiting.length === 1 ? 'One review is waiting for you.' : `${waiting.length} reviews are waiting for you.`)
     ),
+    notifyCard(app),
     waiting.length
       ? h('div', { class: 'list' }, waiting.map((r) => card(r, true)))
       : h('div', { class: 'card' }, h('p', null,
-        `When ${app.team} sends you photos or videos to look at, you’ll get a text or email with a link, and they’ll show here too.`)),
+        `When ${app.team} sends you photos or videos to look at, they’ll show here, and you’ll get an email (and a notification, if you turn them on).`)),
     done.length ? h('section', { class: 'stack' }, h('h2', null, 'Finished'), h('div', { class: 'list' }, done.map((r) => card(r, false)))) : null
   )
 }

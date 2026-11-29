@@ -32,13 +32,21 @@ export function e164(phone) {
 }
 
 // The words of each message. Short, plain, from the media team, and the link last so it's easy to tap.
-export function wording(kind, { person, url, title, things }) {
+export function wording(kind, { person, url, title, things, titles = [] }) {
   const hi = `Hi ${firstName(person.name)},`
   if (kind === 'review') {
     const what = title ? `${things} for “${title}”` : things
     return {
       subject: title ? `Please look at: ${title}` : `${config.team}: something to look at`,
       body: `${hi} ${config.team} has ${what} ready for you to look at. Tap the link to open it, no password needed:\n${url}`
+    }
+  }
+  if (kind === 'reminders') {
+    const names = titles.map((t) => `“${t || 'Photos and videos'}”`)
+    const list = names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(' and ')
+    return {
+      subject: `${config.team}: ${titles.length} reviews are waiting for you`,
+      body: `${hi} a reminder from ${config.team}: ${list} are still waiting for you. Tap to open them:\n${url}`
     }
   }
   if (kind === 'reminder') {

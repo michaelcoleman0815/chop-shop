@@ -2,6 +2,7 @@
 // it, a page per photo or video with every answer and note, and the list of people.
 
 import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill } from './ui.js'
+import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
 import { upload, dropped, usable } from './upload.js'
 import { answeredMarks } from './pastor.js'
@@ -48,6 +49,7 @@ export async function teamHome(app, { archived = false } = {}) {
       h('h1', null, 'Reviews'),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: newReview }, icon('plus', 20), 'New review')
     ),
+    archived ? null : notifyCard(app),
     pastors.length ? null : h('div', { class: 'callout row-between' },
       h('p', null, 'Add your pastors first, so there’s someone to send reviews to.'),
       link('/people', { class: 'btn btn-primary btn-small' }, icon('plus', 20), 'Add pastors')),
@@ -67,10 +69,11 @@ export async function teamHome(app, { archived = false } = {}) {
 export async function tellDialog(app, results, title) {
   const rows = results.map((x) => {
     const p = x.person
-    if (x.sent) {
+    if (x.sent || x.pushed) {
+      const how = [x.sent === 'text' ? 'Texted' : x.sent === 'email' ? 'Emailed' : '', x.pushed ? 'notified' : ''].filter(Boolean).join(' and ')
       return h('div', { class: 'tell' }, h('div', { class: 'row-between' },
         h('b', null, p.name),
-        h('span', { class: 'tell-done' }, icon('check', 18), x.sent === 'text' ? 'Texted' : 'Emailed')))
+        h('span', { class: 'tell-done' }, icon('check', 18), how[0].toUpperCase() + how.slice(1))))
     }
     const box = h('textarea', { class: 'copy-box', readonly: true, 'aria-label': `The message for ${p.name}` })
     box.value = x.message
@@ -88,8 +91,8 @@ export async function tellDialog(app, results, title) {
       h('details', null, h('summary', { class: 'small muted' }, 'See the message'), box)
     )
   })
-  const lead = results.every((x) => x.sent)
-    ? 'Everyone has their link.'
+  const lead = results.every((x) => x.sent || x.pushed)
+    ? 'Everyone has been told.'
     : 'Each person has their own link, so their answers come back with their name. On your phone, Text from my phone opens Messages with it written.'
   await dialog(title, h('div', { class: 'stack' }, h('p', { class: 'muted' }, lead), ...rows), { actions: [{ label: 'Done', primary: true }] })
 }
@@ -846,7 +849,7 @@ export async function peoplePage(app) {
   const seen = (p) => {
     if (!p.seen_at) return 'Hasn’t signed in yet'
     const where = p.device_names ? ` on ${p.device_names.split(',').join(' and ')}` : ''
-    return `Last on the page ${ago(p.seen_at)}${where}`
+    return `Last on the page ${ago(p.seen_at)}${where}${p.alerts ? ' · notifications on' : ''}`
   }
 
   const row = (p) => h('div', { class: 'person' },

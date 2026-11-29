@@ -10,3 +10,7 @@
 
 /fonts/*
   Cache-Control: public, max-age=31536000, immutable
+
+# The service worker is always fetched fresh, so a change to it reaches phones straight away.
+/sw.js
+  Cache-Control: no-cache

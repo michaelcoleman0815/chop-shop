@@ -94,6 +94,34 @@ example `TLC Media <review@cutalong.io>`) and verify that address's domain in Re
 The signed-out page is only this sign-in. Until the key is set, it says signing in isn't switched on yet. The media
 team can always sign in with the setup code.
 
+## Notifications on their phones
+
+Free, and nothing to set up: each person taps **Turn on notifications** on the page's home screen once, on each phone
+or computer they use. Then they get a notification, like a text, when there's something to look at, a daily reminder
+while it's waiting, and (for the media team) when a pastor finishes a review. Tapping one opens the review. The
+browser's own push service carries them (Google's on Android and Chrome, Apple's on iPhone), signed with a key the
+page makes for itself the first time.
+
+- **Android:** works straight away in Chrome.
+- **iPhone:** Apple only allows it for pages on the home screen. In Safari: *Share → Add to Home Screen*, open TLC
+  Review from the home screen, sign in, and tap **Turn on notifications** there. The page says this on an iPhone.
+
+The People page shows who has notifications on. Emails still go out as well, for new reviews and finished ones.
+
+## Daily reminders
+
+Everyone asked who hasn't finished hears again once a day: a notification if they turned them on, otherwise an
+email. Reminders go out from 9 in the morning to 8 at night in the media team's time zone (their browser tells the
+page), for a week after the review was sent, and stop when they finish or the review is put away. The hours and the
+week are in `review.config.mjs`.
+
+The page sends them whenever anyone opens it. To have them go out every morning even when nobody does, add the
+**reminder clock**, a tiny free Cloudflare Worker:
+
+1. Cloudflare: *Workers & Pages → Create → Create Worker*. Name it `tlc-reminders` and press **Deploy**.
+2. **Edit code**, replace everything with the contents of `reminder-clock/worker.js`, and **Deploy**.
+3. Back on the Worker: *Settings → Trigger Events → Add → Cron Triggers*, choose **Every hour**, and **Add**.
+
 ## Sending texts and emails
 
 **With nothing set up**, the page sends nothing itself. When the media team sends a review or a link, the page shows a

@@ -114,6 +114,19 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS setup_tries (at TEXT NOT NULL)`,
   // Emails typed at sign-in that aren't on the list, so the list can't be found out by trying them.
   `CREATE TABLE IF NOT EXISTS login_misses (at TEXT NOT NULL)`,
+  // Small things the page keeps: its key for signing phone notifications, the media team's time zone, and
+  // when reminders last went out.
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  // Each phone or computer that turned on notifications, and whose it is.
+  `CREATE TABLE IF NOT EXISTS push_subs (
+    endpoint TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    device TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS push_subs_person ON push_subs (person_id)`,
   // The newest sign-in code emailed to each person, as a hash, and how many were sent in the past hour.
   `CREATE TABLE IF NOT EXISTS login_codes (
     person_id TEXT PRIMARY KEY REFERENCES people (id),
