@@ -107,7 +107,56 @@ export class ApiError extends Error {
   }
 }
 
+// ---------- What the phone remembers ----------
+
+// Each page's data from last time, so a page opened before shows straight away and then catches up. Kept in this
+// browser only, and forgotten when someone signs out or is signed out.
+const MEMORY = 'remember:'
+export const memory = {
+  read(path) {
+    try {
+      const raw = localStorage.getItem(MEMORY + path)
+      return raw ? JSON.parse(raw) : null
+    } catch {
+      return null
+    }
+  },
+  write(path, text) {
+    try {
+      localStorage.setItem(MEMORY + path, text)
+    } catch {}
+  },
+  forget() {
+    try {
+      for (const key of Object.keys(localStorage)) if (key.startsWith(MEMORY)) localStorage.removeItem(key)
+    } catch {}
+  }
+}
+
+// While `recalling`, api.get answers from memory, and fails for anything not remembered. Pages read their data
+// in one go, so this lasts no longer than the page takes to draw from it.
+let recalling = false
+let changed = 0
+export async function fromMemory(run) {
+  recalling = true
+  try {
+    return await run()
+  } catch {
+    return null
+  } finally {
+    recalling = false
+  }
+}
+// How many answers from the server have differed from what was remembered, so a page drawn from memory is only
+// drawn again when something changed.
+export const changes = () => changed
+
 async function request(method, path, { json, body, headers } = {}) {
+  if (method === 'GET' && recalling) {
+    const kept = memory.read(path)
+    if (!kept) throw new ApiError(0, 'not-remembered', 'Not remembered.')
+    return kept
+  }
   const init = { method, credentials: 'same-origin', headers: { Accept: 'application/json', ...headers } }
   if (json !== undefined) {
     init.headers['Content-Type'] = 'application/json'
@@ -128,11 +177,23 @@ async function request(method, path, { json, body, headers } = {}) {
     // Not JSON: an error page from somewhere between here and the server.
   }
   if (response.status === 401 && path !== '/api/me') {
+    memory.forget()
     location.reload()
     throw new ApiError(401, 'signed-out', 'Signed out.')
   }
   if (!response.ok || !data?.ok) {
     throw new ApiError(response.status, data?.error || 'broken', data?.message || 'Something went wrong. Try again in a minute.')
+  }
+  if (method === 'GET') {
+    const text = JSON.stringify(data)
+    let before = null
+    try {
+      before = localStorage.getItem(MEMORY + path)
+    } catch {}
+    if (before !== text) {
+      changed++
+      memory.write(path, text)
+    }
   }
   return data
 }

@@ -185,6 +185,17 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
   const nobody = me ? false : !(await db.first('SELECT id FROM people WHERE removed_at IS NULL LIMIT 1'))
   // Anyone opening the page is a chance to send the day's reminders, if they're due.
   await background(ctx, remindersDue(env, db, url.origin))
+  // How many of their phones have notifications on, and the media team's time zone, in one trip to the database.
+  let alerts = 0
+  let zone = null
+  if (me) {
+    const [[counted], [stored]] = (await db.batch([
+      ['SELECT COUNT(*) AS n FROM push_subs WHERE person_id = ?', me.id],
+      ["SELECT value FROM settings WHERE key = 'time_zone'"]
+    ])).map((r) => r.results || [])
+    alerts = counted.n
+    zone = stored?.value && zoneOk(stored.value) ? stored.value : config.timeZone
+  }
   return json(
     {
       ok: true,
@@ -201,10 +212,10 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
       // The key a phone needs to turn on notifications, how many of this person's phones have, and whether they
       // must before going on.
       push: me ? { key: (await vapidKeys(db)).publicKey } : null,
-      alerts: me ? (await db.first('SELECT COUNT(*) AS n FROM push_subs WHERE person_id = ?', me.id)).n : 0,
+      alerts,
       mustNotify: Boolean(config.requireNotifications && me?.role === 'pastor'),
       // The media team's time zone as the page has it, so their browser can correct it.
-      timeZone: me?.role === 'team' ? await timeZone(db) : null
+      timeZone: me?.role === 'team' ? zone : null
     },
     200,
     // Each visit keeps the phone signed in for another 400 days.

@@ -7,7 +7,7 @@
 //   /review/:id           a media team member answering a review they were asked to
 //   /people               the media team's list of people
 
-import { h, icon, api, mark, link, setNavigator, problem, confirmBox, ApiError, fill } from './ui.js'
+import { h, icon, api, mark, link, setNavigator, problem, confirmBox, ApiError, fill, memory, fromMemory, changes } from './ui.js'
 import { pastorHome, pastorReview } from './pastor.js'
 import { teamHome, teamRequest, teamItem, peoplePage } from './team.js'
 import { signedOut, setup } from './welcome.js'
@@ -37,6 +37,7 @@ function bar() {
 async function signOut() {
   const ok = await confirmBox('Sign out?', `To open the page on this ${/Mobi|iPhone|Android/.test(navigator.userAgent) ? 'phone' : 'computer'} again, you’ll sign in with your email.`, 'Sign out')
   if (!ok) return
+  memory.forget()
   try {
     await turnOff()
     await api.post('/api/signout')
@@ -68,17 +69,41 @@ async function view() {
   return h('main', { class: 'page stack', id: 'main' }, h('h1', null, 'There’s nothing here'), h('p', { class: 'lead' }, link('/', null, 'Go to the start')))
 }
 
+// No "loading" screens. A list the phone has opened before (the reviews, the people) shows straight away from
+// what it remembers, and is drawn again only if the server says something changed. Anything else keeps the page
+// that's showing until the next one is ready, with a thin line along the top if that takes a moment.
+const QUICK = new Set(['/', '/people'])
+
+function show(result) {
+  current?.stop?.()
+  current = result instanceof Node ? null : result
+  fill(body, result instanceof Node ? result : result.el)
+  document.title = `${app.team} review`
+}
+
 async function draw() {
   const mine = ++drawing
-  current?.stop?.()
-  current = null
   bar()
-  fill(body, h('main', { class: 'page', id: 'main' }, h('p', { class: 'loading', role: 'status' }, 'Opening…')))
+  let shown = false
+  if (app.me && QUICK.has(location.pathname) && !needsGate(app)) {
+    const quick = await fromMemory(view)
+    if (quick && mine === drawing) {
+      show(quick)
+      shown = true
+    } else {
+      quick?.stop?.()
+    }
+  }
+  if (!shown && !body.firstChild) fill(body, h('main', { class: 'page', id: 'main' }))
+  if (!shown) document.body.classList.add('busy')
+  const before = changes()
   let result
+  let failed = null
   try {
     result = await view()
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) return
+    failed = error
     result = h('main', { class: 'page stack', id: 'main' },
       h('h1', { class: 'h-small' }, error.status === 404 ? 'Not here any more' : 'That didn’t open'),
       h('p', { class: 'lead' }, error.message),
@@ -89,9 +114,16 @@ async function draw() {
     result?.stop?.()
     return
   }
-  current = result instanceof Node ? null : result
-  fill(body, result instanceof Node ? result : result.el)
-  document.title = `${app.team} review`
+  document.body.classList.remove('busy')
+  if (shown && (failed || changes() === before)) {
+    // What was remembered is still right (or the server couldn't be reached, so it's the best there is).
+    result?.stop?.()
+    if (failed) problem(failed)
+    return
+  }
+  const y = shown ? window.scrollY : 0
+  show(result)
+  if (shown) window.scrollTo({ top: y })
 }
 
 setNavigator((to, { replace = false } = {}) => {
@@ -113,20 +145,41 @@ document.addEventListener('click', (event) => {
 })
 window.addEventListener('popstate', draw)
 
+function mount() {
+  fill(foot, `${app.team} review · on `, h('a', { href: 'https://cutalong.io', rel: 'noopener' }, 'cutalong'))
+  if (top.parentNode !== document.body) fill(document.body, h('a', { class: 'visually-hidden', href: '#main' }, 'Skip to the page'), top, body, foot)
+}
+
+// Signed in before on this phone: the page draws at once from what it remembers, while the server is asked
+// who's here. If the answer differs, it draws again.
 async function boot(to) {
+  if (to) history.replaceState(null, '', to)
+  const remembered = to ? null : memory.read('/api/me')
+  if (remembered?.me) {
+    app = remembered
+    mount()
+    draw()
+  }
+  let fresh
   try {
-    app = await api.get('/api/me')
+    fresh = await api.get('/api/me')
   } catch (error) {
+    if (remembered?.me) return
     fill(document.body, h('main', { class: 'welcome' }, h('div', { class: 'card' },
       h('h1', { class: 'h-small' }, 'The review page didn’t open'),
       h('p', { class: 'lead' }, error.message),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: () => location.reload() }, 'Try again'))))
     return
   }
-  if (to) history.replaceState(null, '', to)
-  fill(foot, `${app.team} review · on `, h('a', { href: 'https://cutalong.io', rel: 'noopener' }, 'cutalong'))
-  fill(document.body, h('a', { class: 'visually-hidden', href: '#main' }, 'Skip to the page'), top, body, foot)
-  draw()
+  if (remembered?.me && fresh.me?.id !== remembered.me.id) memory.forget()
+  const same = remembered?.me && JSON.stringify(remembered) === JSON.stringify(fresh)
+  if (same) {
+    Object.assign(app, fresh)
+  } else {
+    app = fresh
+    mount()
+    draw()
+  }
   if (app.me) {
     startWorker()
     keepPush(app)
