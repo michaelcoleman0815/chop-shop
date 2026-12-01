@@ -246,24 +246,90 @@ export async function rawPreview(r) {
   }
   notes.push(`found ${found.map((f) => `${f.start}+${f.length}`).join(', ') || 'no JPEGs'}`)
   found = found.filter((f) => f.length > 1024 && f.start + f.length <= r.size).sort((a, b) => b.length - a.length)
-  for (const f of found.slice(0, 4)) {
-    try {
-      const bytes = await r.read(f.start, f.length)
-      if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
-        notes.push(`${f.start} starts ${Array.from(bytes.subarray(0, 4), (x) => x.toString(16).padStart(2, '0')).join('')}`)
-        continue
+  // Opened as it is, then without its EXIF, then through an <img>: browsers differ in what they'll take.
+  const attempts = (bytes, clean) => [
+    ['as is', () => createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }))],
+    ['clean', () => createImageBitmap(clean.blob)],
+    ['img', async () => {
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))
+      try {
+        const img = new Image()
+        img.src = url
+        await img.decode()
+        return await createImageBitmap(img)
+      } finally {
+        URL.revokeObjectURL(url)
       }
-      const clean = withoutExif(bytes)
-      const bitmap = await createImageBitmap(clean.blob)
-      return { bitmap, turn: turn || clean.turn || 1 }
+    }]
+  ]
+  const jpegs = []
+  for (const f of found.slice(0, 4)) {
+    let bytes
+    try {
+      bytes = await r.read(f.start, f.length)
     } catch (error) {
-      // Not one this browser can draw (a DNG's lossless JPEG, say): try the next.
       notes.push(`${f.start}: ${error?.message || error}`)
+      continue
     }
+    if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+      notes.push(`${f.start} starts ${hex(bytes.subarray(0, 4))}`)
+      continue
+    }
+    const clean = withoutExif(bytes)
+    const shape = jpegShape(bytes)
+    jpegs.push({ bytes, clean, shape })
+    for (const [how, open] of attempts(bytes, clean)) {
+      try {
+        const bitmap = await open()
+        return { bitmap, turn: turn || clean.turn || 1 }
+      } catch (error) {
+        notes.push(`${f.start} ${how}: ${error?.message || error}`)
+      }
+    }
+    notes.push(`${f.start} is ${shape ? `${shape.width}x${shape.height} SOF${shape.sof.toString(16)}` : 'no SOF'}, ends ${hex(bytes.subarray(-4))}`)
   }
-  const start = Array.from(await r.read(0, 12), (x) => x.toString(16).padStart(2, '0')).join('')
-  rawPreview.why = `${start} · ${notes.join(' · ')}`
+  // This browser can't open the camera's JPEG at all: use it as it is (other browsers can), knowing its size from
+  // its header and which way up it goes from the RAW file.
+  const usable = jpegs.filter((j) => j.shape)
+  if (usable.length) {
+    const big = usable[0]
+    const small = usable[usable.length - 1]
+    return { jpeg: big.clean, small: small.clean, shape: big.shape, turn: turn || big.clean.turn || 1, why: notes.join(' · ') }
+  }
+  rawPreview.why = `${hex(await r.read(0, 12))} · ${notes.join(' · ')}`
   return null
+}
+
+const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+
+// A JPEG's size and kind from its frame header, without opening the picture.
+function jpegShape(b) {
+  let i = 2
+  while (i + 9 < b.length && b[i] === 0xff) {
+    const m = b[i + 1]
+    if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) {
+      i += 2
+      continue
+    }
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+      return { sof: m, height: (b[i + 5] << 8) | b[i + 6], width: (b[i + 7] << 8) | b[i + 8] }
+    }
+    if (m === 0xda) return null
+    i += 2 + ((b[i + 2] << 8) | b[i + 3])
+  }
+  return null
+}
+
+// The camera's JPEG with an EXIF orientation added, so a browser shows it the right way up without it being redrawn.
+function turned(clean, turn) {
+  if (turn === 1) return clean.blob
+  const exif = new Uint8Array([
+    0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+    0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, turn, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00
+  ])
+  return new Blob([clean.blob.slice(0, 2), exif, clean.blob.slice(2)], { type: 'image/jpeg' })
 }
 
 // Reads parts of a file already in storage, a range at a time; the start of it is fetched once, since that's
@@ -296,6 +362,15 @@ export async function rawPictures(reader) {
   if (!preview) throw new Error(`No picture found inside (${rawPreview.why}).`)
   const { bitmap, turn } = preview
   const sideways = turn === 6 || turn === 8
+  if (!bitmap) {
+    return {
+      width: sideways ? preview.shape.height : preview.shape.width,
+      height: sideways ? preview.shape.width : preview.shape.height,
+      view: turned(preview.jpeg, turn),
+      thumb: turned(preview.small, turn),
+      untouched: true
+    }
+  }
   return {
     width: sideways ? bitmap.height : bitmap.width,
     height: sideways ? bitmap.width : bitmap.height,
@@ -312,9 +387,11 @@ export async function prepare(file) {
       let bitmap
       let turn = 1
       if (RAW.test(file.name)) {
-        const preview = await rawPreview(fromBlob(file))
-        if (!preview) return { kind }
-        ;({ bitmap, turn } = preview)
+        try {
+          return { kind, ...(await rawPictures(fromBlob(file))) }
+        } catch {
+          return { kind }
+        }
       } else {
         bitmap = await createImageBitmap(file)
       }
