@@ -254,6 +254,44 @@ export async function rawPreview(r) {
   return null
 }
 
+// Reads parts of a file already in storage, a range at a time; the start of it is fetched once, since that's
+// where a RAW file's directory is.
+export function fromUrl(url, size) {
+  const HEAD = 256 * 1024
+  let head = null
+  const get = async (start, end) => {
+    const r = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } })
+    if (!r.ok) throw new Error(`The file didn’t open (${r.status}).`)
+    const b = new Uint8Array(await r.arrayBuffer())
+    return r.status === 206 ? b : b.subarray(start, end)
+  }
+  return {
+    size,
+    read: async (start, length) => {
+      const end = Math.min(size, start + length)
+      if (end <= HEAD) {
+        head ||= await get(0, Math.min(size, HEAD))
+        return head.subarray(start, end)
+      }
+      return get(start, end)
+    }
+  }
+}
+
+// The two pictures for a RAW file (from the camera's JPEG inside it), and its size as shown; or null.
+export async function rawPictures(reader) {
+  const preview = await rawPreview(reader)
+  if (!preview) return null
+  const { bitmap, turn } = preview
+  const sideways = turn === 6 || turn === 8
+  return {
+    width: sideways ? bitmap.height : bitmap.width,
+    height: sideways ? bitmap.width : bitmap.height,
+    view: await scaled(bitmap, bitmap.width, bitmap.height, 1800, 0.82, turn),
+    thumb: await scaled(bitmap, bitmap.width, bitmap.height, 400, 0.76, turn)
+  }
+}
+
 // What can be learned about a file before it goes up, and its two small pictures where the browser can make them.
 export async function prepare(file) {
   const kind = kindOf(file)

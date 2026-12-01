@@ -4,7 +4,7 @@
 import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill } from './ui.js'
 import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
-import { upload, dropped, usable, keepAwake, patiently } from './upload.js'
+import { upload, dropped, usable, keepAwake, patiently, RAW, fromUrl, rawPictures } from './upload.js'
 import { answeredMarks } from './pastor.js'
 
 const STATUS = { draft: 'Not sent yet', waiting: 'Waiting for answers', changes: 'Needs changes', approved: 'Ready to post' }
@@ -647,6 +647,39 @@ export async function teamRequest(app, id) {
   }
   up.page = page
   drawUploading()
+  fixRawPictures()
+
+  // RAW photos that went up before the page could read them have no pictures: make them now, from the files in
+  // storage (only the camera's JPEG inside each is fetched), one at a time while this review is open.
+  async function fixRawPictures() {
+    const todo = data.items.map((i) => i.current).filter((v) => v && RAW.test(v.name) && (!v.view || !v.thumb))
+    if (!todo.length || up.fixing) return
+    up.fixing = true
+    let made = 0
+    try {
+      for (const v of todo) {
+        if (!up.page) break
+        const pictures = await rawPictures(fromUrl(fileUrl(v.id, 'original'), v.size)).catch(() => null)
+        if (!pictures) continue
+        for (const which of ['view', 'thumb']) {
+          const r = await fetch(`/api/versions/${v.id}/${which}?w=${pictures.width}&h=${pictures.height}`, {
+            method: 'PUT', body: pictures[which], headers: { 'Content-Type': 'image/jpeg', Accept: 'application/json' }
+          })
+          if (!r.ok) throw new Error('The picture didn’t save.')
+        }
+        made++
+      }
+    } catch {
+      // Tried again the next time the review is opened.
+    } finally {
+      up.fixing = false
+    }
+    // Whichever page shows this review now (it may have been drawn again meanwhile) catches up.
+    if (made && up.page) {
+      toast(`Made the pictures for ${plural(made, 'RAW photo')}.`)
+      up.page.finished()
+    }
+  }
   if (!data.request.title) requestAnimationFrame(() => title.focus())
   return {
     el: root,

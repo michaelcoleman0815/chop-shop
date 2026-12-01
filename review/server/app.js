@@ -899,6 +899,25 @@ for (const which of ['view', 'thumb']) {
   }, 'team')
 }
 
+// A picture for a photo already in a review that went up without one (a RAW file, before the page could read
+// them): the team's browser makes it from the file in storage and sends it here. Only where there's none yet.
+for (const which of ['view', 'thumb']) {
+  route('PUT', `/api/versions/:id/${which}`, async ({ request, env, url, db, params, me }) => {
+    const v = await findVersion(db, params.id, me)
+    if (v[`has_${which}`]) return json({ ok: true, already: true })
+    const buffer = await bytes(request, MAX_PREVIEW)
+    if (request.headers.get('Content-Type') !== 'image/jpeg') fail(415, 'not-image', 'A preview has to be a picture.')
+    await files(env).put(`v/${v.id}/${which}`, buffer, { httpMetadata: { contentType: 'image/jpeg' } })
+    const w = number(url.searchParams.get('w'))
+    const h = number(url.searchParams.get('h'))
+    await db.run(
+      `UPDATE versions SET has_${which} = 1, width = COALESCE(width, ?), height = COALESCE(height, ?) WHERE id = ?`,
+      w && w > 0 ? Math.round(w) : null, h && h > 0 ? Math.round(h) : null, v.id
+    )
+    return json({ ok: true })
+  }, 'team')
+}
+
 route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) => {
   const data = await body(request)
   const u = await db.first('SELECT * FROM uploads WHERE id = ?', params.id)
