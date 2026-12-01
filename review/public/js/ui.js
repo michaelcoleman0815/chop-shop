@@ -271,7 +271,12 @@ export function menu(label, items) {
   button.addEventListener('click', () => {
     if (!list.hidden) return close()
     fill(list, ...items().map(build))
+    list.classList.remove('menu-start')
     list.hidden = false
+    // It opens under the button towards the middle of the page: leftwards from a button on the right, rightwards
+    // from one on the left, so it never runs off the screen.
+    const box = button.getBoundingClientRect()
+    if (box.left + box.width / 2 < document.documentElement.clientWidth / 2) list.classList.add('menu-start')
     button.setAttribute('aria-expanded', 'true')
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('keydown', keys, true)

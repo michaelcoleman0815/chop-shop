@@ -18,10 +18,15 @@ function goesIn(r, keepDays) {
   return { days, words: days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`, soon: days <= 3 }
 }
 
-function personMark(p, total) {
-  if (p.changes) return h('span', { class: 'mark-pill pill-changes', title: `${p.name}: ${plural(p.changes, 'needs changes', 'need changes')}` }, icon('pencil'), `${firstName(p.name)} · ${p.changes}`)
-  if (total && p.waiting === 0) return h('span', { class: 'mark-pill pill-approved', title: `${p.name}: finished` }, icon('check'), firstName(p.name))
-  return h('span', { class: 'mark-pill pill-draft', title: `${p.name}: ${p.waiting} to go` }, icon('clock'), firstName(p.name))
+// How far one pastor has got: "Dave ▬▬▭ 12 of 60", or "Done", with how many need changes. The review page and
+// the list both show it.
+export function progressChip(p, total) {
+  const done = total - p.waiting
+  return h('span', { class: 'progress-chip', title: p.toldAt ? `Told ${ago(p.toldAt)}` : 'Not told yet' },
+    h('b', null, firstName(p.name)),
+    h('span', { class: 'mini-bar', 'aria-hidden': 'true' }, h('i', { style: { width: `${total ? Math.round((done / total) * 100) : 0}%` } })),
+    h('span', { class: 'muted' }, p.waiting ? `${done} of ${total}` : 'Done'),
+    p.changes ? h('span', { class: 'mark-pill pill-changes', 'aria-label': plural(p.changes, 'needs changes', 'need changes') }, icon('pencil'), String(p.changes)) : null)
 }
 
 async function newReview() {
@@ -50,10 +55,18 @@ export async function teamHome(app, { archived = false } = {}) {
         ),
         pill(r.status)
       ),
-      r.sentAt && r.reviewers.length ? h('div', { class: 'marks' }, r.reviewers.map((p) => personMark(p, r.count)),
+      r.sentAt && r.reviewers.length ? h('div', { class: 'progress' }, r.reviewers.map((p) => progressChip(p, r.count)),
         r.openNotes ? h('span', { class: 'mark-pill pill-waiting' }, icon('message'), plural(r.openNotes, 'note')) : null) : null
     )
   )
+  // Open reviews in three groups: the ones waiting on the team (changes asked for, or answered and ready to
+  // post), the ones with the pastors, and the ones not sent yet.
+  const GROUPS = [
+    ['Needs you', (r) => r.status === 'changes' || r.status === 'approved'],
+    ['With pastors', (r) => r.status === 'waiting'],
+    ['Not sent yet', (r) => r.status === 'draft']
+  ]
+  const groups = archived ? [] : GROUPS.map(([name, test]) => [name, requests.filter(test)]).filter(([, list]) => list.length)
   return h('main', { class: 'page wide stack-lg', id: 'main' },
     h('div', { class: 'row-between' },
       h('h1', null, 'Reviews'),
@@ -66,7 +79,11 @@ export async function teamHome(app, { archived = false } = {}) {
       link('/', { 'aria-current': archived ? null : 'page' }, 'Open'),
       link('/?archived=1', { 'aria-current': archived ? 'page' : null }, 'Put away')),
     requests.length
-      ? h('div', { class: 'list' }, requests.map(row))
+      ? archived
+        ? h('div', { class: 'list' }, requests.map(row))
+        : groups.map(([name, list]) => h('section', { class: 'stack', 'aria-label': name },
+          h('h2', { class: 'group-head' }, name, h('span', { class: 'muted' }, String(list.length))),
+          h('div', { class: 'list' }, list.map(row))))
       : h('div', { class: 'card' }, h('p', { class: 'lead' }, archived
         ? 'Nothing put away yet. When a review is finished, put it away from its page and it moves here.'
         : 'No reviews yet. Press New review, drop in the photos and videos, and send it to the pastors.')),
@@ -375,14 +392,7 @@ export async function teamRequest(app, id) {
     // Sent: each pastor, how far they've got.
     const total = data.items.length
     return fill(line,
-      h('span', { class: 'progress' }, data.reviewers.map((p) => {
-        const done = total - p.waiting
-        return h('span', { class: 'progress-chip', title: p.toldAt ? `Told ${ago(p.toldAt)}` : 'Not told yet' },
-          h('b', null, firstName(p.name)),
-          h('span', { class: 'mini-bar' }, h('i', { style: { width: `${total ? Math.round((done / total) * 100) : 0}%` } })),
-          h('span', { class: 'muted' }, p.waiting ? `${done} of ${total}` : 'Done'),
-          p.changes ? h('span', { class: 'mark-pill pill-changes' }, icon('pencil'), String(p.changes)) : null)
-      })),
+      h('span', { class: 'progress' }, data.reviewers.map((p) => progressChip(p, total))),
       soon)
   }
 
@@ -557,10 +567,11 @@ export async function teamRequest(app, id) {
     h('div', { class: 'rbar-row' }, back, heading, statusSlot, actionSlot, more),
     line)
 
+  // The same as the list's (server/app.js status()): changes asked for, then anyone still looking, then ready.
   function statusOf() {
     if (!data.request.sentAt) return 'draft'
-    if (data.reviewers.some((p) => p.waiting > 0)) return 'waiting'
     if (data.reviewers.some((p) => p.changes)) return 'changes'
+    if (data.reviewers.some((p) => p.waiting > 0)) return 'waiting'
     return 'approved'
   }
 
@@ -1195,33 +1206,44 @@ export async function peoplePage(app) {
       h('span', { class: 'muted small' }, seen(p))
     ),
     h('div', { class: 'person-actions' },
-      p.id === app.me.id ? null : h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: async () => {
-        await sendLink(app, p)
-        await reload()
-      } }, icon('send', 18), 'Invite'),
+      // Someone who hasn't signed in yet needs the invite; everyone else just has Edit, and the rest in ⋯.
+      p.id !== app.me.id && !p.seen_at ? h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: () => invite(p) }, icon('send', 18), 'Invite') : null,
       h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => edit(p) }, icon('edit', 18), 'Edit'),
-      p.devices ? h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: async () => {
-        if (!(await confirmBox(`Sign ${firstName(p.name)} out everywhere?`, `Every phone and computer ${firstName(p.name)} used is signed out. They can sign back in with their email.`, 'Sign them out'))) return
-        try {
-          await api.post(`/api/people/${p.id}/signout`)
-          if (p.id === app.me.id) return location.assign('/')
-          toast(`${firstName(p.name)} is signed out everywhere.`)
-          await reload()
-        } catch (error) {
-          problem(error)
-        }
-      } }, icon('out', 18), 'Sign out everywhere') : null,
-      p.id !== app.me.id ? h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: async () => {
-        if (!(await confirmBox(`Remove ${p.name}?`, `They can’t open the review page any more. Their past answers and notes stay.`, 'Remove them', { danger: true }))) return
-        try {
-          await api.del(`/api/people/${p.id}`)
-          await reload()
-        } catch (error) {
-          problem(error)
-        }
-      } }, icon('trash', 18), 'Remove') : null
+      menu(`More for ${p.name}`, () => [
+        p.id !== app.me.id && p.seen_at ? { label: 'Send a new sign-in link', icon: 'send', run: () => invite(p) } : null,
+        p.devices ? { label: 'Sign out everywhere', icon: 'out', run: () => signOut(p) } : null,
+        p.id !== app.me.id ? '-' : null,
+        p.id !== app.me.id ? { label: `Remove ${firstName(p.name)}`, icon: 'trash', danger: true, run: () => remove(p) } : null
+      ].filter(Boolean).filter((x, i, all) => x !== '-' || (i > 0 && i < all.length - 1)))
     )
   )
+
+  async function invite(p) {
+    await sendLink(app, p)
+    await reload()
+  }
+
+  async function signOut(p) {
+    if (!(await confirmBox(`Sign ${firstName(p.name)} out everywhere?`, `Every phone and computer ${firstName(p.name)} used is signed out. They can sign back in with their email.`, 'Sign them out'))) return
+    try {
+      await api.post(`/api/people/${p.id}/signout`)
+      if (p.id === app.me.id) return location.assign('/')
+      toast(`${firstName(p.name)} is signed out everywhere.`)
+      await reload()
+    } catch (error) {
+      problem(error)
+    }
+  }
+
+  async function remove(p) {
+    if (!(await confirmBox(`Remove ${p.name}?`, `They can’t open the review page any more. Their past answers and notes stay.`, 'Remove them', { danger: true }))) return
+    try {
+      await api.del(`/api/people/${p.id}`)
+      await reload()
+    } catch (error) {
+      problem(error)
+    }
+  }
 
   function render() {
     const pastors = people.filter((p) => p.role === 'pastor')
