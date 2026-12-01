@@ -762,3 +762,42 @@ test('fixes: one email per person, guesses counted per connection, a code’s fi
   }
 })
 
+test('reviews delete themselves, files and all, 14 days after they were sent', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })
+    const made = []
+    for (const title of ['Old', 'Recent']) {
+      const r = await lead.api('POST', '/api/requests', { json: { title } })
+      const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name: `${title}.jpg`, type: 'image/jpeg', size: 4, kind: 'photo' } })
+      await lead.call('PUT', `/api/uploads/${up.id}/thumb`, { body: new Uint8Array([255, 216, 255, 1]), headers: { 'Content-Type': 'image/jpeg' } })
+      const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1, 2, 3, 4]), headers: { 'Content-Type': 'application/octet-stream' } })
+      const finished = await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })
+      await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })
+      made.push({ id: r.id, version: finished.versionId })
+    }
+    const list = await lead.api('GET', '/api/requests')
+    assert.deepEqual(list.storage, { used: 8, free: 10 * 1024 ** 3, keepDays: 14 })
+    assert.equal((await lead.api('GET', '/api/me')).keepDays, 14)
+
+    // Fifteen days on for one, thirteen for the other.
+    const daysAgo = (n) => new Date(Date.now() - n * 24 * 3600 * 1000).toISOString()
+    await env.DB.prepare('UPDATE requests SET sent_at = ? WHERE id = ?').bind(daysAgo(15), made[0].id).run()
+    await env.DB.prepare('UPDATE requests SET sent_at = ? WHERE id = ?').bind(daysAgo(13), made[1].id).run()
+    await env.DB.prepare("DELETE FROM settings WHERE key = 'reminded_at'").run()
+    await browser(env).api('POST', '/api/daily')
+
+    const left = (await lead.api('GET', '/api/requests')).requests.map((r) => r.title)
+    assert.deepEqual(left, ['Recent'])
+    assert.equal((await lead.api('GET', `/api/requests/${made[0].id}`)).status, 404)
+    assert.equal(await env.FILES.head(`v/${made[0].version}/original`), null)
+    assert.equal(await env.FILES.head(`v/${made[0].version}/thumb`), null)
+    assert.ok(await env.FILES.head(`v/${made[1].version}/original`))
+    assert.equal((await lead.api('GET', '/api/requests')).storage.used, 4)
+  } finally {
+    done()
+  }
+})
+

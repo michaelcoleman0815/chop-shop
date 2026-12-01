@@ -32,6 +32,14 @@ export default {
   // haven't turned notifications on), from remindFrom o'clock and before remindUntil o'clock, for remindDays
   // days after the review was sent. The hours are in the media team's time zone, which their browser tells the
   // page; timeZone is only used until it has.
+  // A review deletes itself, with every photo, video, answer and voice note, this many days after it was sent (or
+  // started, if it never was), to keep within the free storage Cloudflare gives (10 GB). The team sees how many
+  // days each has left. 0 keeps everything.
+  keepDays: 14,
+
+  // Cloudflare R2's free storage, in GB: the Reviews page says how much of it is used.
+  freeStorageGB: 10,
+
   // Pastors turn on notifications before they can use the page (on one phone or computer is enough), so
   // reviews and reminders reach them. Where a browser can't do notifications at all, they're let through.
   requireNotifications: true,

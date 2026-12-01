@@ -212,14 +212,19 @@ async function tiffJpegs(r) {
   return { found, turn }
 }
 
-// The largest JPEG of the camera's inside a RAW file, ready to draw, and which way up it goes; or null.
+// The largest JPEG of the camera's inside a RAW file, ready to draw, and which way up it goes; or null, with
+// rawPreview.why saying what was found instead (for the team to pass on when a camera's files don't work).
 export async function rawPreview(r) {
   let found = []
   let turn = 0
+  const notes = []
   try {
     const tiff = await tiffJpegs(r)
     if (tiff) ({ found, turn } = tiff)
-  } catch {}
+    else notes.push('not TIFF')
+  } catch (error) {
+    notes.push(`TIFF: ${error?.message || error}`)
+  }
   // Fuji's RAF says where its JPEG is near the start.
   const head = await r.read(0, 92)
   if (head.length >= 92 && String.fromCharCode(...head.subarray(0, 8)) === 'FUJIFILM') {
@@ -239,18 +244,25 @@ export async function rawPreview(r) {
       }
     }
   }
+  notes.push(`found ${found.map((f) => `${f.start}+${f.length}`).join(', ') || 'no JPEGs'}`)
   found = found.filter((f) => f.length > 1024 && f.start + f.length <= r.size).sort((a, b) => b.length - a.length)
   for (const f of found.slice(0, 4)) {
     try {
       const bytes = await r.read(f.start, f.length)
-      if (bytes[0] !== 0xff || bytes[1] !== 0xd8) continue
+      if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+        notes.push(`${f.start} starts ${Array.from(bytes.subarray(0, 4), (x) => x.toString(16).padStart(2, '0')).join('')}`)
+        continue
+      }
       const clean = withoutExif(bytes)
       const bitmap = await createImageBitmap(clean.blob)
       return { bitmap, turn: turn || clean.turn || 1 }
-    } catch {
+    } catch (error) {
       // Not one this browser can draw (a DNG's lossless JPEG, say): try the next.
+      notes.push(`${f.start}: ${error?.message || error}`)
     }
   }
+  const start = Array.from(await r.read(0, 12), (x) => x.toString(16).padStart(2, '0')).join('')
+  rawPreview.why = `${start} · ${notes.join(' · ')}`
   return null
 }
 
@@ -281,7 +293,7 @@ export function fromUrl(url, size) {
 // The two pictures for a RAW file (from the camera's JPEG inside it), and its size as shown; or null.
 export async function rawPictures(reader) {
   const preview = await rawPreview(reader)
-  if (!preview) return null
+  if (!preview) throw new Error(`No picture found inside (${rawPreview.why}).`)
   const { bitmap, turn } = preview
   const sideways = turn === 6 || turn === 8
   return {

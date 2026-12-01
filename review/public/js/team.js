@@ -10,6 +10,14 @@ import { answeredMarks } from './pastor.js'
 const STATUS = { draft: 'Not sent yet', waiting: 'Waiting for answers', changes: 'Needs changes', approved: 'Ready to post' }
 const pill = (status) => h('span', { class: `pill pill-${status}` }, STATUS[status])
 
+// When a review deletes itself (config.keepDays after it was sent, or started), in words: "in 11 days".
+function goesIn(r, keepDays) {
+  if (!keepDays) return null
+  const from = Date.parse(r.sentAt || r.createdAt)
+  const days = Math.max(0, Math.ceil((from + keepDays * 24 * 3600 * 1000 - Date.now()) / (24 * 3600 * 1000)))
+  return { days, words: days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`, soon: days <= 3 }
+}
+
 function personMark(p, total) {
   if (p.changes) return h('span', { class: 'mark-pill pill-changes', title: `${p.name}: ${plural(p.changes, 'needs changes', 'need changes')}` }, icon('pencil'), `${firstName(p.name)} · ${p.changes}`)
   if (total && p.waiting === 0) return h('span', { class: 'mark-pill pill-approved', title: `${p.name}: finished` }, icon('check'), firstName(p.name))
@@ -28,7 +36,8 @@ async function newReview() {
 // ---------- Every review ----------
 
 export async function teamHome(app, { archived = false } = {}) {
-  const [{ requests }, { people }] = await Promise.all([api.get(`/api/requests${archived ? '?archived=1' : ''}`), api.get('/api/people')])
+  const [{ requests, storage }, { people }] = await Promise.all([api.get(`/api/requests${archived ? '?archived=1' : ''}`), api.get('/api/people')])
+  const goes = (r) => goesIn(r, storage?.keepDays)
   const pastors = people.filter((p) => p.role === 'pastor')
   const row = (r) => link(`/r/${r.id}`, { class: 'rq' },
     mosaic(r.thumbs),
@@ -36,7 +45,8 @@ export async function teamHome(app, { archived = false } = {}) {
       h('div', { class: 'row-between', style: { 'align-items': 'flex-start' } },
         h('div', null,
           h('div', { class: 'rq-title' }, r.title || 'Untitled review'),
-          h('div', { class: 'rq-meta' }, `${r.count ? r.things : 'Nothing added yet'} · ${r.sentAt ? `sent ${ago(r.sentAt)}` : `started ${ago(r.createdAt)}`}`)
+          h('div', { class: 'rq-meta' }, `${r.count ? r.things : 'Nothing added yet'} · ${r.sentAt ? `sent ${ago(r.sentAt)}` : `started ${ago(r.createdAt)}`}`,
+            goes(r) ? h('span', { class: goes(r).soon ? 'goes-soon' : null }, ` · deletes ${goes(r).words}`) : null)
         ),
         pill(r.status)
       ),
@@ -60,8 +70,20 @@ export async function teamHome(app, { archived = false } = {}) {
       : h('div', { class: 'card' }, h('p', { class: 'lead' }, archived
         ? 'Nothing put away yet. When a review is finished, put it away from its page and it moves here.'
         : 'No reviews yet. Press New review, drop in the photos and videos, and send it to the pastors.')),
+    storage ? storageLine(storage) : null,
     archived ? null : notifyCard(app)
   )
+}
+
+// How much of Cloudflare's free storage the photos and videos take, and that old reviews go by themselves.
+function storageLine({ used, free, keepDays }) {
+  const share = free ? used / free : 0
+  return h('div', { class: `storage${share > 0.8 ? ' storage-full' : ''}` },
+    h('div', { class: 'row-between' },
+      h('span', { class: 'small' }, h('b', null, `Storage: ${size(used)} of ${size(free)} free`),
+        keepDays ? h('span', { class: 'muted' }, ` · reviews delete themselves ${keepDays} days after they’re sent`) : null)),
+    h('div', { class: 'bar' }, h('i', { style: { width: `${Math.min(100, Math.round(share * 100))}%` } })),
+    share > 0.8 ? h('p', { class: 'small' }, 'Nearly full. Past the free amount Cloudflare charges a little each month, so delete reviews you’ve finished with.') : null)
 }
 
 // ---------- Telling people ----------
@@ -209,6 +231,7 @@ export async function teamRequest(app, id) {
   const uploadingBar = h('i')
   const uploadingText = h('span', { class: 'small' })
   const uploadingActions = h('div', { class: 'row' })
+  const rawBox = h('div', { class: 'uploading', hidden: true, role: 'status' })
   const uploadingBox = h('div', { class: 'uploading', hidden: true, role: 'status' },
     h('div', { class: 'row-between' }, uploadingText, uploadingActions),
     h('div', { class: 'bar' }, uploadingBar))
@@ -302,6 +325,26 @@ export async function teamRequest(app, id) {
     const from = up.batch.from
     up.batch.failed = []
     queueUp(again, from)
+  }
+
+  // How the RAW photos' pictures are coming along, or which wouldn't and why.
+  function drawRaw() {
+    const fix = up.fixing
+    const last = up.lastFix
+    if (fix) {
+      rawBox.hidden = false
+      fill(rawBox, h('b', null, `Making pictures for the RAW photos: ${fix.done} of ${fix.total}`),
+        h('span', { class: 'muted' }, ' · keep this page open'),
+        h('div', { class: 'bar' }, h('i', { style: { width: `${Math.round((fix.done / fix.total) * 100)}%` } })))
+    } else if (last?.failed.length) {
+      rawBox.hidden = false
+      fill(rawBox,
+        h('b', null, `${plural(last.failed.length, 'RAW photo')} didn’t get a picture`),
+        h('p', { class: 'small' }, `${last.failed[0].name}: ${last.failed[0].why}`),
+        h('p', { class: 'muted small' }, 'Send a screenshot of this to whoever set the page up.'))
+    } else {
+      rawBox.hidden = true
+    }
   }
 
   function drawUploading() {
@@ -621,6 +664,16 @@ export async function teamRequest(app, id) {
     return 'waiting'
   }
 
+  // When this review deletes itself, so nobody is caught out: plainly, and in colour in its last three days.
+  function goesNote() {
+    const goes = goesIn(data.request, app.keepDays)
+    if (!goes) return null
+    const day = new Date(Date.parse(data.request.sentAt || data.request.createdAt) + app.keepDays * 24 * 3600 * 1000)
+      .toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+    return h('p', { class: `small ${goes.soon ? 'goes-soon' : 'muted'}` },
+      `This review and its photos and videos delete themselves ${goes.words} (${day}), to keep storage free. Download what you need before then.`)
+  }
+
   function render() {
     fill(head,
       link(data.request.archivedAt ? '/?archived=1' : '/', { class: 'back' }, icon('left', 20), 'Reviews'),
@@ -628,7 +681,8 @@ export async function teamRequest(app, id) {
       h('div', { class: 'row' },
         pill(data.request.sentAt ? statusOf() : 'draft'),
         h('span', { class: 'muted small' }, data.request.sentAt ? `Sent ${ago(data.request.sentAt)}` : `Started ${ago(data.request.createdAt)}`),
-        data.reviewing ? link(`/review/${id}`, { class: 'small' }, 'Review it yourself') : null)
+        data.reviewing ? link(`/review/${id}`, { class: 'small' }, 'Review it yourself') : null),
+      goesNote()
     )
     renderWho()
     renderItems()
@@ -641,11 +695,12 @@ export async function teamRequest(app, id) {
       h('label', { class: 'label', for: 'team-note' }, 'A note for the pastors ', h('span', { class: 'muted' }, '(if they need one)')),
       note),
     who,
-    h('section', { class: 'stack' }, h('h2', null, 'Photos and videos', count), filters, saveRow, uploadingBox, items, drop),
+    h('section', { class: 'stack' }, h('h2', null, 'Photos and videos', count), filters, saveRow, rawBox, uploadingBox, items, drop),
     footer
   )
   render()
   const page = {
+    drawRaw,
     drawUploading,
     soon,
     renderFooter,
@@ -657,39 +712,45 @@ export async function teamRequest(app, id) {
   }
   up.page = page
   drawUploading()
+  drawRaw()
   fixRawPictures()
 
   // RAW photos that went up before the page could read them have no pictures: make them now, from the files in
-  // storage (only the camera's JPEG inside each is fetched), one at a time while this review is open.
+  // storage (only the camera's JPEG inside each is fetched), three at a time while this review is open, saying
+  // how far it's got, and why if one won't.
   async function fixRawPictures() {
     const todo = data.items.map((i) => i.current).filter((v) => v && RAW.test(v.name) && (!v.view || !v.thumb))
     if (!todo.length || up.fixing) return
-    up.fixing = true
-    let made = 0
-    try {
-      for (const v of todo) {
-        if (!up.page) break
-        const pictures = await rawPictures(fromUrl(fileUrl(v.id, 'original'), v.size)).catch(() => null)
-        if (!pictures) continue
+    up.fixing = { done: 0, total: todo.length, failed: [] }
+    const fix = up.fixing
+    up.page?.drawRaw()
+    const one = async (v) => {
+      try {
+        const pictures = await rawPictures(fromUrl(fileUrl(v.id, 'original'), v.size))
         for (const which of ['view', 'thumb']) {
           const r = await fetch(`/api/versions/${v.id}/${which}?w=${pictures.width}&h=${pictures.height}`, {
             method: 'PUT', body: pictures[which], headers: { 'Content-Type': 'image/jpeg', Accept: 'application/json' }
           })
-          if (!r.ok) throw new Error('The picture didn’t save.')
+          if (!r.ok) throw new Error(`The picture didn’t save (${r.status}).`)
         }
-        made++
+      } catch (error) {
+        fix.failed.push({ name: v.name, why: error?.message || String(error) })
       }
-    } catch {
-      // Tried again the next time the review is opened.
-    } finally {
-      up.fixing = false
+      fix.done += 1
+      up.page?.drawRaw()
     }
-    // Whichever page shows this review now (it may have been drawn again meanwhile) catches up.
-    if (made && up.page) {
-      toast(`Made the pictures for ${plural(made, 'RAW photo')}.`)
-      up.page.finished()
-    }
+    const queue = [...todo]
+    await Promise.all([1, 2, 3].map(async () => {
+      while (queue.length && up.page) await one(queue.shift())
+    }))
+    up.fixing = null
+    const made = fix.done - fix.failed.length
+    up.lastFix = fix
+    if (made) toast(`Made the pictures for ${plural(made, 'RAW photo')}.`)
+    up.page?.drawRaw()
+    if (made) up.page?.finished()
   }
+
   if (!data.request.title) requestAnimationFrame(() => title.focus())
   return {
     el: root,

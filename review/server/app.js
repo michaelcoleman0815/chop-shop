@@ -215,6 +215,7 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
       maxUploadMB: config.maxUploadMB,
       maxVoiceSeconds: config.maxVoiceSeconds,
       gridAfter: config.gridAfter,
+      keepDays: config.keepDays,
       // Whether Google Drive folders can be brought in, and the address to share them with.
       drive: me?.role === 'team' ? driveInfo(env) : null,
       // The key a phone needs to turn on notifications, how many of this person's phones have, and whether they
@@ -416,6 +417,12 @@ async function remindersDue(env, db, origin) {
     now(), new Date(Date.now() - 10 * 60 * 1000).toISOString()
   )
   if (!claimed?.meta?.changes) return 0
+  // Old reviews go first, whatever the hour, so nobody is reminded about one that's about to go.
+  try {
+    await tidyOld(env, db)
+  } catch (error) {
+    console.error(`review: deleting old reviews failed (${error?.stack || error})`)
+  }
   const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: await timeZone(db), hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
   if (hour < config.remindFrom || hour >= config.remindUntil) return 0
   const due = await db.all(
@@ -665,7 +672,9 @@ route('GET', '/api/requests', async ({ url, db, me }) => {
     ])
     const archived = url.searchParams.get('archived') === '1'
     const list = await readSummaries(db, archived ? 'r.archived_at IS NOT NULL' : 'r.archived_at IS NULL', [])
-    return json({ ok: true, requests: list })
+    // What the originals take up in storage (the small pictures and voice notes add little).
+    const used = (await db.first('SELECT COALESCE(SUM(size), 0) AS bytes FROM versions')).bytes
+    return json({ ok: true, requests: list, storage: { used, free: config.freeStorageGB * 1024 ** 3, keepDays: config.keepDays } })
   }
   const list = await readSummaries(
     db,
@@ -792,8 +801,8 @@ route('PATCH', '/api/requests/:id', async ({ request, db, params, me }) => {
   return json({ ok: true })
 }, 'team')
 
-route('DELETE', '/api/requests/:id', async ({ env, db, params, me }) => {
-  const r = await findRequest(db, params.id, me)
+// A review and everything in it: files in storage, answers, notes, uploads still going.
+async function removeRequest(env, db, r) {
   await removeVersions(env, db, 'v.item_id IN (SELECT id FROM items WHERE request_id = ?)', r.id)
   const uploads = await db.all('SELECT * FROM uploads WHERE request_id = ?', r.id)
   for (const u of uploads) await abortUpload(env, db, u)
@@ -802,8 +811,24 @@ route('DELETE', '/api/requests/:id', async ({ env, db, params, me }) => {
     ['DELETE FROM reviewers WHERE request_id = ?', r.id],
     ['DELETE FROM requests WHERE id = ?', r.id]
   ])
+}
+
+route('DELETE', '/api/requests/:id', async ({ env, db, params, me }) => {
+  await removeRequest(env, db, await findRequest(db, params.id, me))
   return json({ ok: true })
 }, 'team')
+
+// Reviews past config.keepDays (counted from when they were sent, or started if never sent) delete themselves, a
+// few at a time, so each run stays within what one request may do on Cloudflare's free plan.
+async function tidyOld(env, db) {
+  if (!config.keepDays) return 0
+  const old = await db.all(
+    'SELECT id FROM requests WHERE COALESCE(sent_at, created_at) < ? ORDER BY COALESCE(sent_at, created_at) LIMIT 3',
+    new Date(Date.now() - config.keepDays * DAY).toISOString()
+  )
+  for (const r of old) await removeRequest(env, db, r)
+  return old.length
+}
 
 // Sends the review to the pastors, or reminds the ones named. Each gets their own link to it, and a notification
 // on any phone they turned them on for.
