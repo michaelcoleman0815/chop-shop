@@ -241,6 +241,8 @@ export function notifyGate(app, done) {
     const name = `${app.church || 'TLC'} Review`
     const last = h('li', null, h('span', { class: 'step-words' }, 'Open ', h('b', null, name), ' from your Home Screen, sign in with your email, and tap ', h('b', null, 'Turn on notifications'), '.'))
     api.post('/api/home-screen-link').then(({ path }) => {
+      // The page may have moved on (the gate drawn from memory, then not needed after all).
+      if (!card.isConnected) return
       history.replaceState(history.state, '', path)
       document.querySelector('link[rel="manifest"]')?.setAttribute('href', `/api/manifest?start=${encodeURIComponent(path)}`)
       fill(last, h('span', { class: 'step-words' }, 'Open ', h('b', null, name), ' from your Home Screen. You’ll be signed in already: just tap ', h('b', null, 'Turn on notifications'), '.'))

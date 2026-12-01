@@ -192,11 +192,13 @@ function zoomable(frame, img) {
     if (origin) img.setPointerCapture?.(event.pointerId)
   })
   img.addEventListener('pointermove', (event) => {
-    if (!down || !down.from) return
+    if (!down) return
+    // Moved more than a few pixels: a swipe or a drag, not a tap, zoomed in or not.
+    if (Math.abs(event.clientX - down.x) + Math.abs(event.clientY - down.y) > 6) down.moved = true
+    if (!down.from) return
     const box = frame.getBoundingClientRect()
     const dx = (event.clientX - down.x) / box.width
     const dy = (event.clientY - down.y) / box.height
-    if (Math.abs(event.clientX - down.x) + Math.abs(event.clientY - down.y) > 6) down.moved = true
     // The picture follows the finger: the point under it stays under it.
     origin = { x: clamp(down.from.x - dx / (SCALE - 1)), y: clamp(down.from.y - dy / (SCALE - 1)) }
     set()

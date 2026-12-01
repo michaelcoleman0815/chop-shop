@@ -71,7 +71,7 @@ export async function pastorHome(app) {
 // What should change on one item, opened by Needs changes: typed words or a voice note (Save note waits for one
 // of them), and the spot, if it helps, through Show the spot. Cancel puts everything back as it was. Below it,
 // the notes already saved. The single view and the full-screen one both use it.
-function changeBox(app, item, view, { onChange = () => {} } = {}) {
+function changeBox(app, item, view, { onChange = () => {}, track = (p) => p } = {}) {
   const word = kindWord(item.kind)
   let spot = null
   const NEED = 'Type what should change, or record a voice note.'
@@ -170,7 +170,14 @@ function changeBox(app, item, view, { onChange = () => {} } = {}) {
     notes.querySelector(`[data-id="${noteId}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }
 
-  async function sendNote() {
+  // One save at a time: a second tap on Save note or Next while it's saving waits for the first.
+  let saving = null
+  function sendNote() {
+    saving ||= track(save()).finally(() => (saving = null))
+    return saving
+  }
+
+  async function save() {
     if (voice.recording()) await voice.stop()
     const said = words.value.trim()
     const take = voice.value()
@@ -237,7 +244,8 @@ function changeBox(app, item, view, { onChange = () => {} } = {}) {
     try {
       const result = await api.del(`/api/notes/${n.id}`)
       item.current.notes = item.current.notes.filter((x) => x.id !== n.id)
-      if (result.verdict !== undefined) item.current.decisions = result.verdict ? [{ by: app.me.id, verdict: result.verdict }] : []
+      // Your own note can take your answer with it; someone else's says nothing about yours.
+      if (n.mine && result.verdict !== undefined) item.current.decisions = result.verdict ? [{ by: app.me.id, verdict: result.verdict }] : []
       drawNotes()
       onChange()
     } catch (error) {
@@ -297,13 +305,22 @@ export async function pastorReview(app, id, itemId) {
   const backLink = () => link('/', { class: 'back' }, icon('left', 20), 'All reviews')
   const fromTeam = () => r.note ? h('div', { class: 'callout' }, h('div', { class: 'callout-label' }, `From ${app.team}`), h('p', { class: 'said' }, r.note)) : null
 
+  // Answers and notes still on their way to the server. Sending the answers waits for them, so none of them
+  // arrives after the answers are sent.
+  const saving = new Set()
+  const track = (promise) => {
+    saving.add(promise)
+    promise.then(() => saving.delete(promise), () => saving.delete(promise))
+    return promise
+  }
+
   // An answer, saved straight away; put back if it didn't save.
   async function decide(item, verdict, redraw) {
     const was = verdictOf(item)
     setVerdict(item, verdict)
     redraw()
     try {
-      await api.put(`/api/versions/${item.current.id}/decision`, { verdict })
+      await track(api.put(`/api/versions/${item.current.id}/decision`, { verdict }))
       return true
     } catch (error) {
       setVerdict(item, was)
@@ -347,12 +364,15 @@ export async function pastorReview(app, id, itemId) {
       fill(answers, answerButtons(item, box, { approve, changes }))
       fill(progress, h('span', { class: 'count' }, `${capital(word)} ${i + 1} of ${items.length}`), dots(i))
     }
-    box = changeBox(app, item, view, { onChange: reflect })
+    box = changeBox(app, item, view, { onChange: reflect, track })
+    // Set when this item is no longer on screen: a save that comes back late doesn't move anything on.
+    let gone = false
+    let moving = false
 
     async function approve() {
       clearTimeout(timer)
       box.close()
-      if (await decide(item, 'approved', reflect)) timer = setTimeout(forward, 700)
+      if ((await decide(item, 'approved', reflect)) && !gone) timer = setTimeout(forward, 700)
     }
     function changes() {
       clearTimeout(timer)
@@ -361,11 +381,18 @@ export async function pastorReview(app, id, itemId) {
     }
     async function forward() {
       clearTimeout(timer)
+      if (gone || moving) return
       if (box.pending()) return box.nudge()
-      if (box.draft() && !(await box.sendNote())) return
-      const next = order[at + 1]
-      if (next !== undefined) showItem(next, order)
-      else finish()
+      moving = true
+      try {
+        if (box.draft() && !(await box.sendNote())) return
+        if (gone) return
+        const next = order[at + 1]
+        if (next !== undefined) showItem(next, order)
+        else finish()
+      } finally {
+        moving = false
+      }
     }
 
     const following = order[at + 1]
@@ -387,6 +414,7 @@ export async function pastorReview(app, id, itemId) {
     reflect()
     window.scrollTo({ top: 0 })
     stopCurrent = () => {
+      gone = true
       clearTimeout(timer)
       view.stop()
       box.stop()
@@ -446,6 +474,7 @@ export async function pastorReview(app, id, itemId) {
   async function sendAnswers(button) {
     if (button) button.disabled = true
     try {
+      await Promise.allSettled([...saving])
       await api.post(`/api/requests/${id}/all`, { do: 'send' })
       for (const item of items) if (!verdictOf(item)) setVerdict(item, 'out')
       sent = true
@@ -530,6 +559,7 @@ export async function pastorReview(app, id, itemId) {
   async function all(what, button) {
     button.disabled = true
     try {
+      await Promise.allSettled([...saving])
       await api.post(`/api/requests/${id}/all`, { do: what })
       for (const item of items) {
         const v = verdictOf(item)
@@ -588,6 +618,7 @@ export async function pastorReview(app, id, itemId) {
     let box = null
     let timer = null
     let release = () => {}
+    let closed = false
     const dlg = h('dialog', { class: 'lightbox', 'aria-label': title })
     const preload = new Image()
     const current = () => items[list[pos]]
@@ -599,7 +630,7 @@ export async function pastorReview(app, id, itemId) {
       clearTimeout(timer)
       const item = current()
       view = viewer(item, { maxHeight: 0.56, onPoint: (p) => box.mark(p), onPin: (p) => box.light(p.id) })
-      box = changeBox(app, item, view, { onChange: () => refresh(item) })
+      box = changeBox(app, item, view, { onChange: () => refresh(item), track })
       fill(dlg,
         h('div', { class: 'lb-top' },
           h('button', { type: 'button', class: 'btn btn-plain lb-close', onclick: () => close() }, icon('grid', 20), 'All photos'),
@@ -628,7 +659,7 @@ export async function pastorReview(app, id, itemId) {
       box.close()
       // Approve again on an approved photo takes the check off, as the circle in the grid does.
       const verdict = verdictOf(item) === 'approved' ? unanswered() : 'approved'
-      if ((await decide(item, verdict, () => refresh(item))) && verdict === 'approved') {
+      if ((await decide(item, verdict, () => refresh(item))) && verdict === 'approved' && !closed && current() === item) {
         // On to the next, quickly: most photos get one glance.
         timer = setTimeout(() => (pos < list.length - 1 ? step(1) : end()), 380)
       }
@@ -640,13 +671,21 @@ export async function pastorReview(app, id, itemId) {
       refresh(current())
     }
 
+    // One step at a time: a second swipe while a note saves is ignored, not counted twice.
+    let moving = false
     async function step(by) {
+      if (moving || closed) return
       if (box.pending()) return box.nudge()
-      if (box.draft() && !(await box.sendNote())) return
-      const to = pos + by
-      if (to < 0 || to >= list.length) return
-      pos = to
-      draw()
+      moving = true
+      try {
+        if (box.draft() && !(await box.sendNote())) return
+        const to = pos + by
+        if (closed || to < 0 || to >= list.length) return
+        pos = to
+        draw()
+      } finally {
+        moving = false
+      }
     }
 
     // The last one: back to the grid, or, when looking at the ones not checked, on to sending.
@@ -656,10 +695,12 @@ export async function pastorReview(app, id, itemId) {
 
     // `how`: its own button or Escape ('button'), the phone's Back ('back'), or leaving the page ('leave').
     async function close(how = 'button') {
+      if (closed) return true
       if (box?.draft() && !(await box.sendNote())) {
         if (how === 'back') release = backCloses(() => close('back'))
         return false
       }
+      closed = true
       release(how)
       clearTimeout(timer)
       view?.stop()

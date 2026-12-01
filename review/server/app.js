@@ -192,6 +192,9 @@ route('GET', '/in/:key', async ({ request, url, params, db }) => {
     if (me && me.id === link.person_id) return redirect(to)
     const used = await db.run('UPDATE links SET used_at = ? WHERE hash = ? AND used_at IS NULL', now(), hash)
     if (!used.meta?.changes) return old()
+    // The Home Screen copy is signed in now; any other such link made for them (the page reloaded, or the link
+    // was shared by mistake from the Share sheet) stops working.
+    await db.run('DELETE FROM links WHERE person_id = ? AND made_by = ? AND used_at IS NULL', link.person_id, HOME_SCREEN)
   } else {
     await db.run('UPDATE links SET used_at = ? WHERE hash = ?', now(), hash)
   }
@@ -204,7 +207,7 @@ route('GET', '/in/:key', async ({ request, url, params, db }) => {
 // the page is added with a sign-in link as its address, good once and for three hours: opened from the Home
 // Screen the first time, it signs the pastor in there without another emailed code. Later it just opens.
 const HOME_SCREEN = 'home-screen'
-const HOME_SCREEN_HOURS = 3
+const HOME_SCREEN_HOURS = 1
 
 route('POST', '/api/home-screen-link', async ({ db, me }) => {
   const key = secret()
@@ -704,7 +707,8 @@ function status(r, count, reviewers) {
   if (!r.sent_at) return 'draft'
   if (!count || !reviewers.length) return 'waiting'
   if (reviewers.some((p) => p.changes)) return 'changes'
-  if (reviewers.every((p) => p.waiting === 0)) return 'approved'
+  // Ready once everyone asked has sent their answers, not just answered them all.
+  if (reviewers.every((p) => p.waiting === 0 && p.finished)) return 'approved'
   return 'waiting'
 }
 
@@ -1473,7 +1477,13 @@ route('DELETE', '/api/notes/:id', async ({ env, db, params, me }) => {
   ])).map((r) => r.results || [])
   let verdict = said?.verdict || null
   if (n.person_id === me.id && verdict === 'changes' && !left.n) {
-    await db.run("DELETE FROM decisions WHERE version_id = ? AND person_id = ? AND verdict = 'changes'", n.version_id, n.person_id)
+    // It has no answer now, so they aren't finished with the review: reminders start again, and sending
+    // their answers tells the team again.
+    await db.batch([
+      ["DELETE FROM decisions WHERE version_id = ? AND person_id = ? AND verdict = 'changes'", n.version_id, n.person_id],
+      [`UPDATE reviewers SET finished_at = NULL WHERE person_id = ? AND request_id = (
+          SELECT i.request_id FROM versions v JOIN items i ON i.id = v.item_id WHERE v.id = ?)`, n.person_id, n.version_id]
+    ])
     verdict = null
   }
   return json({ ok: true, verdict })

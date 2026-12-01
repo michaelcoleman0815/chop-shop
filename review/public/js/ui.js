@@ -244,6 +244,8 @@ export function menu(label, items) {
     if (!wrap.contains(event.target)) close()
   }
   const keys = (event) => {
+    // The page changed while it was open: let go, and leave the key to the new page.
+    if (!wrap.isConnected) return close()
     const all = entries()
     const at = all.indexOf(document.activeElement)
     if (event.key === 'Escape') {

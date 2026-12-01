@@ -299,10 +299,40 @@ try {
   await dave.waitForFunction(() => document.querySelector('.lightbox .frame img')?.complete)
   await dave.waitForTimeout(800) // the photo decodes after it loads
   await shot(dave, '22-pastor-full-screen', { full: false })
+
+  // A finger swiping across the photo moves to the next one; it doesn't zoom in.
+  const swipe = async (from, to) => {
+    const cdp = await dave.context().newCDPSession(dave)
+    const box = await dave.locator('.lightbox .frame img').boundingBox()
+    const y = box.y + box.height / 2
+    const x0 = box.x + box.width * from
+    const x1 = box.x + box.width * to
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y }] })
+    for (let k = 1; k <= 8; k++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 + ((x1 - x0) * k) / 8, y }] })
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await cdp.detach()
+  }
+  await swipe(0.8, 0.15)
+  await dave.getByText('5 of 30').waitFor()
+  assert.equal(await dave.locator('.lightbox .frame.zoomed').count(), 0)
+  await swipe(0.15, 0.8)
+  await dave.getByText('4 of 30').waitFor()
+  assert.equal(await dave.locator('.lightbox .frame.zoomed').count(), 0)
+
+  // A note left typed is saved on the way to the next photo, once, however fast the next taps come.
   await dave.locator('.lightbox').getByRole('button', { name: 'Needs changes' }).click()
   await dave.locator('.lightbox textarea').fill('Too dark, can you brighten it?')
-  await dave.locator('.lightbox').getByRole('button', { name: 'Save note', exact: true }).click()
+  await dave.locator('.lb-count').click()
+  await dave.keyboard.press('ArrowRight')
+  await dave.keyboard.press('ArrowRight')
+  await dave.keyboard.press('ArrowRight')
+  await dave.getByText('5 of 30').waitFor()
+  await dave.waitForTimeout(600)
+  assert.equal(await dave.locator('.lb-count').innerText(), '5 of 30', 'one step, not three')
+  await dave.locator('.lightbox').getByRole('button', { name: 'Previous' }).click()
+  await dave.getByText('4 of 30').waitFor()
   await dave.locator('.lightbox .note').waitFor()
+  assert.equal(await dave.locator('.lightbox .note').count(), 1, 'the note was saved once')
   // The phone's Back closes the full-screen photo and stays on the review.
   await dave.goBack()
   await dave.locator('.lightbox').waitFor({ state: 'detached' })

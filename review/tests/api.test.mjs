@@ -972,3 +972,69 @@ test('an iPhone’s Home Screen copy signs in once with its own link, and a note
     done()
   }
 })
+
+test('a review is finished only when the answers are sent, and taking back a lone note opens it again', async () => {
+  const { env, done } = world({ outbox: [] })
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const added = await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })
+    const invite = await lead.api('POST', `/api/people/${added.person.id}/link`, { json: {} })
+    const { b: dave } = await signInWith(env, invite.url)
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Sunday' } })
+    const versions = []
+    for (const name of ['a.jpg', 'b.jpg']) {
+      const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name, type: 'image/jpeg', size: 4, kind: 'photo' } })
+      const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1, 2, 3, 4]), headers: { 'Content-Type': 'application/octet-stream' } })
+      versions.push((await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })).versionId)
+    }
+    await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })
+    const statusNow = async () => (await lead.api('GET', '/api/requests')).requests[0].status
+    const mineNow = async () => (await dave.api('GET', '/api/requests')).requests[0].mine
+
+    // Everything answered, nothing sent: still with the pastor, and not Done.
+    await dave.api('PUT', `/api/versions/${versions[0]}/decision`, { json: { verdict: 'approved' } })
+    const form = new FormData()
+    form.set('text', 'Too dark')
+    form.set('changes', '1')
+    const note = await dave.api('POST', `/api/versions/${versions[1]}/notes`, { body: form })
+    assert.equal(note.finished, false)
+    assert.equal(await statusNow(), 'changes')
+    await dave.api('PUT', `/api/versions/${versions[1]}/decision`, { json: { verdict: 'approved' } })
+    assert.equal(await statusNow(), 'waiting', 'all answered but not sent')
+    assert.equal((await dave.api('POST', `/api/requests/${r.id}/all`, { json: { do: 'send' } })).finished, true)
+    assert.equal(await statusNow(), 'approved')
+
+    // Needs changes with a note, sent; then the note is taken back: no answer, not finished, reminded again.
+    await dave.api('PUT', `/api/versions/${versions[1]}/decision`, { json: { verdict: 'changes' } })
+    assert.equal((await mineNow()).finished, true)
+    assert.equal((await dave.api('DELETE', `/api/notes/${note.note.id}`)).verdict, null)
+    assert.deepEqual(await mineNow(), { approved: 1, changes: 0, out: 0, waiting: 1, finished: false })
+    assert.equal(await statusNow(), 'waiting')
+    assert.equal((await dave.api('POST', `/api/requests/${r.id}/all`, { json: { do: 'send' } })).finished, true)
+    assert.deepEqual(await mineNow(), { approved: 1, changes: 0, out: 1, waiting: 0, finished: true })
+  } finally {
+    done()
+  }
+})
+
+test('a Home Screen sign-in link stops working once another of them has signed the Home Screen copy in', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const added = await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })
+    const invite = await lead.api('POST', `/api/people/${added.person.id}/link`, { json: {} })
+    const { b: safari } = await signInWith(env, invite.url)
+    const first = (await safari.api('POST', '/api/home-screen-link')).path
+    const second = (await safari.api('POST', '/api/home-screen-link')).path
+    const home = browser(env)
+    assert.equal((await home.call('GET', second)).headers.get('Location'), '/')
+    assert.equal((await home.api('GET', '/api/me')).me.name, 'Pastor Dave')
+    const someoneElse = browser(env)
+    assert.equal((await someoneElse.call('GET', first)).headers.get('Location'), '/?link=old', 'the other one went')
+    assert.equal(someoneElse.signedIn(), false)
+  } finally {
+    done()
+  }
+})

@@ -51,6 +51,11 @@ async function view() {
   const path = location.pathname.replace(/\/+$/, '') || '/'
   const query = new URLSearchParams(location.search)
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent)
+  // A sign-in link's address still showing (the Home Screen steps put one there) is just the start.
+  if (parts[0] === 'in') {
+    history.replaceState(null, '', '/')
+    return view()
+  }
   if (!app.me) {
     if (app.setup) return setup(app, (to) => boot(to))
     return signedOut(app)

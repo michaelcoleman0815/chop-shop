@@ -20,12 +20,14 @@ function goesIn(r, keepDays) {
 
 // How far one pastor has got: "Dave ▬▬▭ 12 of 60", or "Done", with how many need changes. The review page and
 // the list both show it.
+// "Done" only once they've sent their answers; everything answered but not sent yet still reads "60 of 60".
+export const hasSent = (p) => Boolean(p.finished ?? p.finishedAt)
 export function progressChip(p, total) {
   const done = total - p.waiting
   return h('span', { class: 'progress-chip', title: p.toldAt ? `Told ${ago(p.toldAt)}` : 'Not told yet' },
     h('b', null, firstName(p.name)),
     h('span', { class: 'mini-bar', 'aria-hidden': 'true' }, h('i', { style: { width: `${total ? Math.round((done / total) * 100) : 0}%` } })),
-    h('span', { class: 'muted' }, p.waiting ? `${done} of ${total}` : 'Done'),
+    h('span', { class: 'muted' }, p.waiting || !hasSent(p) ? `${done} of ${total}` : 'Done'),
     p.changes ? h('span', { class: 'mark-pill pill-changes', 'aria-label': plural(p.changes, 'needs changes', 'need changes') }, icon('pencil'), String(p.changes)) : null)
 }
 
@@ -519,7 +521,9 @@ export async function teamRequest(app, id) {
     },
     dragleave: (event) => {
       if (!hasFiles(event)) return
-      dragDepth = Math.max(0, dragDepth - 1)
+      // Leaving the window altogether (no element to go to) always takes the overlay down, even if the page
+      // redrew under the pointer and an element never said it was left.
+      dragDepth = event.relatedTarget ? Math.max(0, dragDepth - 1) : 0
       if (!dragDepth) overlay.hidden = true
     },
     drop: (event) => {
@@ -570,8 +574,9 @@ export async function teamRequest(app, id) {
   // The same as the list's (server/app.js status()): changes asked for, then anyone still looking, then ready.
   function statusOf() {
     if (!data.request.sentAt) return 'draft'
+    if (!data.items.length || !data.reviewers.length) return 'waiting'
     if (data.reviewers.some((p) => p.changes)) return 'changes'
-    if (data.reviewers.some((p) => p.waiting > 0)) return 'waiting'
+    if (data.reviewers.some((p) => p.waiting > 0 || !hasSent(p))) return 'waiting'
     return 'approved'
   }
 
@@ -586,7 +591,7 @@ export async function teamRequest(app, id) {
         icon: 'send', disabled: !data.reviewers.length || holding, run: sendReview
       }
     }
-    const waiting = data.reviewers.filter((p) => p.waiting)
+    const waiting = data.reviewers.filter((p) => p.waiting || !hasSent(p))
     if (waiting.length) {
       return { label: waiting.length === 1 ? `Remind ${firstName(waiting[0].name)}` : `Remind the ${waiting.length}`, icon: 'send', quiet: true, run: () => sendTo(waiting.map((p) => p.id), 'Reminders') }
     }
@@ -1046,7 +1051,7 @@ export async function teamItem(app, id, itemId) {
         }
       })
       toast('The fixed version is up. Everyone asked will look at it again.')
-      go(location.pathname, { replace: true })
+      go(location.pathname + location.search, { replace: true })
     } catch (error) {
       progress.hidden = true
       problem(error)
