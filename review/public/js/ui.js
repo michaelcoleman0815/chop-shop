@@ -287,6 +287,37 @@ export function menu(label, items) {
 
 // ---------- Moving between pages ----------
 
+// Something over the page (a photo full screen) that the phone's Back button closes, rather than leaving the
+// page. `backCloses(fn)` adds a step to the history for it and returns `release(how)`: call it when the
+// overlay closes some other way. With 'button' the step is taken back off; with 'leave' (going to another
+// page) it's left alone, since the page has already moved on.
+let closer = null
+let swallow = false
+export function backCloses(fn) {
+  history.pushState(history.state, '', location.href)
+  closer = fn
+  return (how = 'button') => {
+    if (closer !== fn) return
+    closer = null
+    if (how === 'button') {
+      swallow = true
+      history.back()
+    }
+  }
+}
+// For the page's popstate: true when Back was for an overlay, so the page stays as it is.
+export function backForOverlay() {
+  if (swallow) {
+    swallow = false
+    return true
+  }
+  if (!closer) return false
+  const fn = closer
+  closer = null
+  fn()
+  return true
+}
+
 let navigate = (path) => location.assign(path)
 export function setNavigator(fn) {
   navigate = fn

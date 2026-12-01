@@ -179,7 +179,8 @@ test('the review loop, from setup to a fixed version', async () => {
     form.set('voice', new Blob([new Uint8Array(500)], { type: 'audio/mp4' }), 'voice.m4a')
     const note = await dave.api('POST', `/api/versions/${choir.current.id}/notes`, { body: form })
     assert.equal(note.verdict, 'changes')
-    assert.equal(note.finished, true)
+    assert.equal(note.finished, false, 'answering the last one isn’t sending the answers')
+    assert.equal((await dave.api('POST', `/api/requests/${made.id}/all`, { json: { do: 'send' } })).finished, true)
     assert.equal(note.note.x, 0.81)
     assert.equal((await dave.call('GET', `/api/notes/${note.note.id}/voice`)).headers.get('Content-Type'), 'audio/mp4')
 
@@ -200,7 +201,8 @@ test('the review loop, from setup to a fixed version', async () => {
     list = await dave.api('GET', '/api/requests')
     assert.deepEqual(list.requests[0].mine, { approved: 1, changes: 0, out: 0, waiting: 1, finished: false })
     assert.equal((await dave.api('PUT', `/api/versions/${choir.current.id}/decision`, { json: { verdict: 'approved' } })).status, 409, 'the old version can’t be answered')
-    assert.equal((await dave.api('PUT', `/api/versions/${fixed.current.id}/decision`, { json: { verdict: 'approved' } })).finished, true)
+    assert.equal((await dave.api('PUT', `/api/versions/${fixed.current.id}/decision`, { json: { verdict: 'approved' } })).finished, false)
+    assert.equal((await dave.api('POST', `/api/requests/${made.id}/all`, { json: { do: 'send' } })).finished, true)
     summary = (await lead.api('GET', '/api/requests')).requests[0]
     assert.equal(summary.status, 'approved')
 
@@ -253,7 +255,9 @@ test('with sending set up, reviews and new links go out by text or email, and th
     assert.equal(response.headers.get('Location'), `/r/${r.id}`)
     const item = (await ruth.api('GET', `/api/requests/${r.id}`)).items[0]
     outbox.length = 0
-    assert.equal((await ruth.api('PUT', `/api/versions/${item.current.id}/decision`, { json: { verdict: 'approved' } })).finished, true)
+    assert.equal((await ruth.api('PUT', `/api/versions/${item.current.id}/decision`, { json: { verdict: 'approved' } })).finished, false)
+    assert.equal(outbox.length, 0)
+    assert.equal((await ruth.api('POST', `/api/requests/${r.id}/all`, { json: { do: 'send' } })).finished, true)
     assert.equal(outbox.length, 1)
     assert.equal(outbox[0].to, 'sam@example.org')
     assert.match(outbox[0].body, /Pastor Ruth finished looking at “Easter photos”: approved/)
@@ -673,7 +677,8 @@ test('phone notifications: turned on, sent with reviews, when someone finishes, 
     // Dave approves: he isn't reminded again, and Sam hears on his computer.
     await lead.api('POST', '/api/time-zone', { json: { timeZone: zoneAt([12]) } })
     const item = (await daveB.api('GET', `/api/requests/${r.id}`)).items[0]
-    assert.equal((await daveB.api('PUT', `/api/versions/${item.current.id}/decision`, { json: { verdict: 'approved' } })).finished, true)
+    await daveB.api('PUT', `/api/versions/${item.current.id}/decision`, { json: { verdict: 'approved' } })
+    assert.equal((await daveB.api('POST', `/api/requests/${r.id}/all`, { json: { do: 'send' } })).finished, true)
     assert.deepEqual(samComputer.inbox().map((m) => [m.title, m.body, m.url]), [['Pastor Dave finished “Easter photos”', 'Approved.', `/r/${r.id}`]])
     await rerun()
     await browser(env).api('POST', '/api/daily')
@@ -956,7 +961,13 @@ test('an iPhone’s Home Screen copy signs in once with its own link, and a note
     }
     for (const v of versions) await home.api('PUT', `/api/versions/${v}/decision`, { json: { verdict: 'approved' } })
     assert.equal((await home.api('POST', `/api/versions/${versions[0]}/notes`, { body: note('Too dark', true) })).verdict, 'changes')
-    assert.equal((await home.api('POST', `/api/versions/${versions[1]}/notes`, { body: note('Lovely') })).verdict, 'approved')
+    const lovely = await home.api('POST', `/api/versions/${versions[1]}/notes`, { body: note('Lovely') })
+    assert.equal(lovely.verdict, 'approved')
+
+    // Deleting the only note on one that needs changes takes the answer back; on an approved one it stays.
+    const tooDark = (await home.api('GET', `/api/requests/${r.id}`)).items.find((i) => i.current.id === versions[0]).current.notes[0]
+    assert.equal((await home.api('DELETE', `/api/notes/${tooDark.id}`)).verdict, null)
+    assert.equal((await home.api('DELETE', `/api/notes/${lovely.note.id}`)).verdict, 'approved')
   } finally {
     done()
   }

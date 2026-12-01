@@ -652,8 +652,8 @@ export async function teamRequest(app, id) {
 
   async function deleteReview() {
     const name = data.request.title ? `“${data.request.title}”` : 'this review'
-    const what = data.items.length ? `${data.request.things}, and every answer and note,` : 'It'
-    if (!(await confirmBox(`Delete ${name}?`, `${what} ${data.items.length ? 'go' : 'goes'} with it. This can’t be undone.`, 'Delete it', { danger: true }))) return
+    const what = data.items.length ? `${data.request.things}, and every answer and note, go with it. ` : 'There’s nothing in it yet. '
+    if (!(await confirmBox(`Delete ${name}?`, `${what}This can’t be undone.`, 'Delete it', { danger: true }))) return
     try {
       stopAll()
       await api.del(`/api/requests/${id}`)

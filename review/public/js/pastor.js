@@ -8,7 +8,7 @@
 // Either size ends the same way: what was approved, what needs changes and what hasn't been looked at, with a
 // way to look at those, then Send my answers.
 
-import { h, icon, api, link, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl } from './ui.js'
+import { h, icon, api, link, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl, confirmBox, backCloses } from './ui.js'
 import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
 import { recorder } from './voice.js'
@@ -68,13 +68,14 @@ export async function pastorHome(app) {
   )
 }
 
-// What should change on one item, opened by Needs changes: typed words or a voice note (Done waits for one of
-// them), and the spot, if it helps, through Show the spot. Cancel puts everything back as it was. Below it, the
-// notes already sent. The single view and the full-screen one both use it.
+// What should change on one item, opened by Needs changes: typed words or a voice note (Save note waits for one
+// of them), and the spot, if it helps, through Show the spot. Cancel puts everything back as it was. Below it,
+// the notes already saved. The single view and the full-screen one both use it.
 function changeBox(app, item, view, { onChange = () => {} } = {}) {
   const word = kindWord(item.kind)
   let spot = null
-  const need = h('p', { class: 'hint', id: `need-${item.id}` }, 'Type what should change, or record a voice note.')
+  const NEED = 'Type what should change, or record a voice note.'
+  const need = h('p', { class: 'hint', id: `need-${item.id}` }, NEED)
   const words = h('textarea', {
     class: 'textarea', id: `what-${item.id}`, rows: 3,
     placeholder: item.kind === 'video' ? 'For example: the music is too loud at the start' : 'For example: please crop out the person on the left',
@@ -85,7 +86,7 @@ function changeBox(app, item, view, { onChange = () => {} } = {}) {
   const pointer = item.kind === 'photo' || item.kind === 'video'
     ? h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => view.point(true) }, icon('pin', 20), 'Show the spot')
     : null
-  const done = h('button', { type: 'button', class: 'btn btn-primary', 'aria-describedby': need.id, onclick: () => sendNote() }, icon('check', 20), 'Done')
+  const done = h('button', { type: 'button', class: 'btn btn-primary', 'aria-describedby': need.id, onclick: () => sendNote() }, icon('check', 20), 'Save note')
   const cancel = h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => {
     close()
     onChange()
@@ -110,6 +111,19 @@ function changeBox(app, item, view, { onChange = () => {} } = {}) {
   function ready() {
     done.disabled = !has()
     need.hidden = has()
+    if (has()) {
+      need.textContent = NEED
+      need.classList.remove('need-now')
+      need.removeAttribute('role')
+    }
+  }
+
+  // Needs changes pressed and nothing said yet: stay here, and say what's missing and how to back out.
+  function nudge() {
+    need.textContent = 'Say what should change first, or tap Cancel.'
+    need.classList.add('need-now')
+    need.setAttribute('role', 'alert')
+    composer.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }
 
   function open() {
@@ -186,7 +200,7 @@ function changeBox(app, item, view, { onChange = () => {} } = {}) {
       close()
       drawNotes()
       onChange()
-      toast(`Note sent to ${app.team}`)
+      toast('Note saved')
       return true
     } catch (error) {
       problem(error)
@@ -216,10 +230,16 @@ function changeBox(app, item, view, { onChange = () => {} } = {}) {
   }
 
   async function removeNote(n) {
+    const last = item.current.notes.length === 1 && item.current.decisions[0]?.verdict === 'changes'
+    if (!(await confirmBox('Delete this note?', last
+      ? `It’s the only note on this ${word}, so it goes back to having no answer.`
+      : 'This can’t be undone.', 'Delete it', { danger: true }))) return
     try {
-      await api.del(`/api/notes/${n.id}`)
+      const result = await api.del(`/api/notes/${n.id}`)
       item.current.notes = item.current.notes.filter((x) => x.id !== n.id)
+      if (result.verdict !== undefined) item.current.decisions = result.verdict ? [{ by: app.me.id, verdict: result.verdict }] : []
       drawNotes()
+      onChange()
     } catch (error) {
       problem(error)
     }
@@ -236,6 +256,9 @@ function changeBox(app, item, view, { onChange = () => {} } = {}) {
     close,
     sendNote,
     isOpen: () => !composer.hidden,
+    // Needs changes pressed with nothing said: moving on would quietly drop it.
+    pending: () => !composer.hidden && !has(),
+    nudge,
     // Something typed or recorded that hasn't gone yet. A spot on its own isn't a note.
     draft: () => !composer.hidden && has(),
     stop: () => voice.stop()
@@ -257,7 +280,7 @@ export async function pastorReview(app, id, itemId) {
   const everyIndex = () => items.map((_, k) => k)
   // Once the answers are sent, one without a check is not approved; before, it just hasn't been looked at.
   const unanswered = () => (sent ? 'out' : null)
-  const notYet = bulk ? 'not checked' : 'not answered'
+  const notYet = 'not answered'
 
   if (!data.reviewing || !items.length) {
     root.append(link('/', { class: 'back' }, icon('left', 20), 'All reviews'),
@@ -338,6 +361,7 @@ export async function pastorReview(app, id, itemId) {
     }
     async function forward() {
       clearTimeout(timer)
+      if (box.pending()) return box.nudge()
       if (box.draft() && !(await box.sendNote())) return
       const next = order[at + 1]
       if (next !== undefined) showItem(next, order)
@@ -352,7 +376,7 @@ export async function pastorReview(app, id, itemId) {
     fill(root,
       backLink(),
       h('div', { class: 'stack', style: { gap: '10px' } }, h('h1', { class: 'h-small' }, title), progress),
-      i === 0 ? fromTeam() : null,
+      at === 0 ? fromTeam() : null,
       view.el,
       h('p', { class: 'question' }, item.kind === 'photo' ? 'Does this photo look right?' : item.kind === 'video' ? 'Does this video look right?' : 'Does this look right?'),
       answers,
@@ -400,7 +424,7 @@ export async function pastorReview(app, id, itemId) {
         h('h1', null, 'Almost done'),
         tallyLine(t),
         h('p', { class: 'lead' }, t.waiting === 1
-          ? `One ${thing} is ${notYet}. If you send now, it won’t go out.`
+          ? `${thing === 'photo' ? 'One photo is' : 'One is'} ${notYet}. If you send now, it won’t go out.`
           : `${t.waiting} ${thing === 'photo' ? 'photos are' : 'are'} ${notYet}. If you send now, they won’t go out.`),
         h('div', { class: 'summary-actions' }, look, send)
       )
@@ -439,7 +463,6 @@ export async function pastorReview(app, id, itemId) {
     history.replaceState(null, '', `/r/${id}`)
     const t = tally()
     fill(root,
-      backLink(),
       h('div', { class: 'thanks' },
         h('div', { class: 'thanks-mark' }, icon('check', 44)),
         h('h1', null, `Thank you, ${firstName(app.me.name)}.`),
@@ -480,7 +503,7 @@ export async function pastorReview(app, id, itemId) {
     const v = verdictOf(item)
     const checked = v === 'approved'
     const word = kindWord(item.kind)
-    const state = checked ? 'approved' : v === 'changes' ? 'needs changes' : v === 'out' ? 'not approved' : 'not checked'
+    const state = checked ? 'approved' : v === 'changes' ? 'needs changes' : v === 'out' ? 'not approved' : 'not answered'
     const el = h('div', { class: 'cull-tile', dataset: { v: v || '' } },
       h('button', { type: 'button', class: 'cull-open', 'aria-label': `${capital(word)} ${k + 1}, ${state}. See it bigger`, onclick: () => openLarge(k) },
         thumb(item.current, item.kind)),
@@ -523,7 +546,8 @@ export async function pastorReview(app, id, itemId) {
 
   function drawBar() {
     const t = tally()
-    const everything = t.approved === items.length
+    // Check all while any has no answer; once none is left, Uncheck all takes the checks back off.
+    const everything = !t.waiting && t.approved > 0
     fill(bar,
       h('div', { class: 'row-between' },
         h('span', { class: 'bar-count' }, h('b', null, `${t.approved} of ${items.length}`), ' approved',
@@ -563,6 +587,7 @@ export async function pastorReview(app, id, itemId) {
     let view = null
     let box = null
     let timer = null
+    let release = () => {}
     const dlg = h('dialog', { class: 'lightbox', 'aria-label': title })
     const preload = new Image()
     const current = () => items[list[pos]]
@@ -577,7 +602,7 @@ export async function pastorReview(app, id, itemId) {
       box = changeBox(app, item, view, { onChange: () => refresh(item) })
       fill(dlg,
         h('div', { class: 'lb-top' },
-          h('button', { type: 'button', class: 'btn btn-plain lb-close', onclick: close }, icon('grid', 20), 'All photos'),
+          h('button', { type: 'button', class: 'btn btn-plain lb-close', onclick: () => close() }, icon('grid', 20), 'All photos'),
           h('span', { class: 'lb-count' }, order ? `${pos + 1} of ${list.length} ${notYet}` : `${pos + 1} of ${list.length}`)),
         h('div', { class: 'lb-stage' },
           view.el,
@@ -616,6 +641,7 @@ export async function pastorReview(app, id, itemId) {
     }
 
     async function step(by) {
+      if (box.pending()) return box.nudge()
       if (box.draft() && !(await box.sendNote())) return
       const to = pos + by
       if (to < 0 || to >= list.length) return
@@ -628,8 +654,13 @@ export async function pastorReview(app, id, itemId) {
       if ((await close()) && order) finish()
     }
 
-    async function close() {
-      if (box?.draft() && !(await box.sendNote())) return false
+    // `how`: its own button or Escape ('button'), the phone's Back ('back'), or leaving the page ('leave').
+    async function close(how = 'button') {
+      if (box?.draft() && !(await box.sendNote())) {
+        if (how === 'back') release = backCloses(() => close('back'))
+        return false
+      }
+      release(how)
       clearTimeout(timer)
       view?.stop()
       box?.stop()
@@ -668,7 +699,8 @@ export async function pastorReview(app, id, itemId) {
     document.body.append(dlg)
     dlg.showModal()
     draw()
-    stopCurrent = () => close()
+    release = backCloses(() => close('back'))
+    stopCurrent = () => close('leave')
   }
 
   // ---------- Where to start ----------

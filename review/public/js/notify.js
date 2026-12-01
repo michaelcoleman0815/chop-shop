@@ -204,6 +204,16 @@ export function notifyGate(app, done) {
   const why = h('p', { class: 'lead' }, `${app.team} lets you know here when there’s something to look at, and reminds you while it waits. Turn them on to use the review page.`)
   const help = h('p', { class: 'muted small' }, `Stuck? Ask ${app.team} for help.`)
   const again = h('button', { type: 'button', class: 'btn btn-primary btn-block btn-tall', onclick: () => location.reload() }, 'Try again')
+  // What's waiting on the other side, so it's clear what this is for.
+  const waiting = h('p', { class: 'gate-waiting', hidden: true })
+  api.get('/api/requests').then(({ requests }) => {
+    const open = requests.filter((r) => r.mine && r.count && (r.mine.waiting > 0 || !r.mine.finished))
+    if (!open.length) return
+    fill(waiting, icon('image', 20), h('span', null, open.length === 1
+      ? h('span', null, 'Waiting for you: ', h('b', null, open[0].title || 'photos and videos'))
+      : `${open.length} reviews are waiting for you.`))
+    waiting.hidden = false
+  }).catch(() => {})
 
   const blocked = () => {
     fill(card, heading('Notifications are blocked'), h('p', { class: 'lead' }, 'They were turned off for this page. To use it, turn them back on:'),
@@ -222,7 +232,7 @@ export function notifyGate(app, done) {
         problem(error)
       }
     } }, icon('bell', 22), 'Turn on notifications')
-    fill(card, heading('Turn on notifications'), why, on, help)
+    fill(card, heading('Turn on notifications'), waiting, why, on, help)
   }
 
   if (!supported()) {
@@ -237,6 +247,7 @@ export function notifyGate(app, done) {
     }).catch(() => {})
     fill(card,
       heading('Put this page on your Home Screen'),
+      waiting,
       h('p', { class: 'lead' }, `iPhones only let ${app.team} send you a notification from a page on the Home Screen. It takes a minute, and only once.`),
       h('ol', { class: 'steps steps-big' },
         h('li', null, h('span', { class: 'step-words' }, 'Tap ', h('b', null, 'Share'), ' ', h('span', { class: 'inline-icon' }, icon('share', 18)), ' at the bottom of the screen. Don’t see it? Tap ', h('b', null, '⋯'), ' first.')),

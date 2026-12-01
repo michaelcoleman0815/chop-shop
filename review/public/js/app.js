@@ -7,7 +7,7 @@
 //   /review/:id           a media team member answering a review they were asked to
 //   /people               the media team's list of people
 
-import { h, icon, api, mark, link, setNavigator, problem, confirmBox, ApiError, fill, memory, fromMemory, changes } from './ui.js'
+import { h, icon, api, mark, link, setNavigator, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay } from './ui.js'
 import { pastorHome, pastorReview } from './pastor.js'
 import { teamHome, teamRequest, teamItem, peoplePage } from './team.js'
 import { signedOut, setup } from './welcome.js'
@@ -143,7 +143,7 @@ document.addEventListener('click', (event) => {
   window.scrollTo({ top: 0 })
   draw()
 })
-window.addEventListener('popstate', draw)
+window.addEventListener('popstate', () => backForOverlay() || draw())
 
 function mount() {
   fill(foot, `${app.team} review · on `, h('a', { href: 'https://cutalong.io', rel: 'noopener' }, 'cutalong'))

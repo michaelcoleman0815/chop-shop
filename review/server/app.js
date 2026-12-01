@@ -1297,9 +1297,8 @@ async function answerable(db, vid, me) {
   return v
 }
 
-// When someone has answered every item, the person who sent the review hears about it, if sending is set up.
-// A grid (more than config.gridAfter items) is finished only by Send my answers: checking all of them is not
-// the same as being done looking.
+// Someone is finished with a review when they press Send my answers, whatever its size: answering the last one
+// isn't the same as being done looking. Then the person who sent it hears about it, if sending is set up.
 async function maybeFinished(env, ctx, db, url, requestId, me, { send = false } = {}) {
   const [[r], [tally], [reviewer]] = await db.batch([
     ['SELECT * FROM requests WHERE id = ?', requestId],
@@ -1311,7 +1310,7 @@ async function maybeFinished(env, ctx, db, url, requestId, me, { send = false } 
   ]).then((results) => results.map((x) => x.results || []))
   const done = tally.n > 0 && tally.good + tally.changes + tally.out === tally.n
   if (!reviewer) return done
-  if (tally.n > config.gridAfter && !send) return Boolean(reviewer.finished_at)
+  if (!send && done) return Boolean(reviewer.finished_at)
   if (!done) {
     if (reviewer.finished_at) await db.run('UPDATE reviewers SET finished_at = NULL WHERE request_id = ? AND person_id = ?', requestId, me.id)
     return false
@@ -1465,6 +1464,17 @@ route('DELETE', '/api/notes/:id', async ({ env, db, params, me }) => {
   const n = await findNote(db, params.id, me)
   if (n.person_id !== me.id && me.role !== 'team') fail(403, 'not-yours', 'Only the person who left a note can delete it.')
   if (n.voice_type) await files(env).delete(`n/${n.id}/voice`)
-  await db.run('DELETE FROM notes WHERE id = ?', n.id)
-  return json({ ok: true })
+  // Taking back the only note on something you said needs changes takes back the answer too: the team shouldn't
+  // be asked for changes with nothing to go on.
+  const [, [left], [said]] = (await db.batch([
+    ['DELETE FROM notes WHERE id = ?', n.id],
+    ['SELECT COUNT(*) AS n FROM notes WHERE version_id = ? AND person_id = ?', n.version_id, n.person_id],
+    ['SELECT verdict FROM decisions WHERE version_id = ? AND person_id = ?', n.version_id, n.person_id]
+  ])).map((r) => r.results || [])
+  let verdict = said?.verdict || null
+  if (n.person_id === me.id && verdict === 'changes' && !left.n) {
+    await db.run("DELETE FROM decisions WHERE version_id = ? AND person_id = ? AND verdict = 'changes'", n.version_id, n.person_id)
+    verdict = null
+  }
+  return json({ ok: true, verdict })
 })
