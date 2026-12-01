@@ -334,7 +334,7 @@ export async function teamRequest(app, id) {
   }
   window.addEventListener('beforeunload', warn)
 
-  const picker = h('input', { type: 'file', multiple: true, accept: 'image/*,video/*,.heic,.heif,.mov,.pdf', class: 'visually-hidden', id: 'pick', onchange: () => {
+  const picker = h('input', { type: 'file', multiple: true, accept: 'image/*,video/*,.heic,.heif,.mov,.pdf,.arw,.cr2,.cr3,.nef,.dng,.raf,.orf,.rw2', class: 'visually-hidden', id: 'pick', onchange: () => {
     add([...picker.files])
     picker.value = ''
   } })
@@ -727,7 +727,7 @@ export async function teamItem(app, id, itemId) {
   })
 
   const progress = h('div', { class: 'stack', hidden: true, style: { gap: '8px' } })
-  const replace = h('input', { type: 'file', accept: 'image/*,video/*,.heic,.heif,.mov,.pdf', class: 'visually-hidden', id: 'replace', onchange: async () => {
+  const replace = h('input', { type: 'file', accept: 'image/*,video/*,.heic,.heif,.mov,.pdf,.arw,.cr2,.cr3,.nef,.dng,.raf,.orf,.rw2', class: 'visually-hidden', id: 'replace', onchange: async () => {
     const file = replace.files[0]
     replace.value = ''
     if (!file) return

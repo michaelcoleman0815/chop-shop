@@ -4,6 +4,11 @@
 
 import { api, ApiError } from './ui.js'
 
+// Camera RAW files (Sony .ARW, Canon .CR2/.CR3, Nikon .NEF, .DNG, Fuji .RAF and the rest): no browser can show
+// them, but each carries the camera's own JPEG of the photo. That JPEG becomes the pictures pastors see, and the
+// RAW file goes up untouched for the team to download.
+export const RAW = /\.(arw|srf|sr2|cr2|cr3|crw|nef|nrw|dng|raf|orf|rw2|pef|srw|3fr|iiq|rwl|x3f)$/i
+const RAW_TYPES = { arw: 'image/x-sony-arw', cr2: 'image/x-canon-cr2', cr3: 'image/x-canon-cr3', nef: 'image/x-nikon-nef', dng: 'image/x-adobe-dng', raf: 'image/x-fuji-raf', orf: 'image/x-olympus-orf', rw2: 'image/x-panasonic-rw2', pef: 'image/x-pentax-pef', srw: 'image/x-samsung-srw' }
 const PHOTO = /\.(jpe?g|png|gif|webp|heic|heif|avif|tiff?)$/i
 const VIDEO = /\.(mp4|mov|m4v|webm|mkv|avi)$/i
 
@@ -36,25 +41,40 @@ export function usable(files) {
 }
 
 export function kindOf(file) {
-  if (file.type.startsWith('image/') || PHOTO.test(file.name)) return 'photo'
+  if (file.type.startsWith('image/') || PHOTO.test(file.name) || RAW.test(file.name)) return 'photo'
   if (file.type.startsWith('video/') || VIDEO.test(file.name)) return 'video'
   return 'file'
 }
 
 function typeOf(file) {
-  if (file.type) return file.type
   const ext = (file.name.split('.').pop() || '').toLowerCase()
+  if (RAW.test(file.name)) return RAW_TYPES[ext] || (file.type.startsWith('image/') ? file.type : 'image/x-raw')
+  if (file.type) return file.type
   return { heic: 'image/heic', heif: 'image/heif', mov: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/x-m4v', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' }[ext] || 'application/octet-stream'
 }
 
-function scaled(source, width, height, longest, quality) {
+// A smaller JPEG of `source`, turned the way the camera says (EXIF orientation 3, 6 or 8) for RAW previews.
+function scaled(source, width, height, longest, quality, turn = 1) {
   const s = Math.min(1, longest / Math.max(width, height))
+  const w = Math.max(1, Math.round(width * s))
+  const h = Math.max(1, Math.round(height * s))
+  const sideways = turn === 6 || turn === 8
   const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(width * s))
-  canvas.height = Math.max(1, Math.round(height * s))
+  canvas.width = sideways ? h : w
+  canvas.height = sideways ? w : h
   const ctx = canvas.getContext('2d')
   ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+  if (turn === 3) {
+    ctx.translate(w, h)
+    ctx.rotate(Math.PI)
+  } else if (turn === 6) {
+    ctx.translate(h, 0)
+    ctx.rotate(Math.PI / 2)
+  } else if (turn === 8) {
+    ctx.translate(0, w)
+    ctx.rotate(-Math.PI / 2)
+  }
+  ctx.drawImage(source, 0, 0, w, h)
   return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/jpeg', quality))
 }
 
@@ -70,18 +90,191 @@ const wait = (target, event, ms) => new Promise((resolve, reject) => {
   }, { once: true })
 })
 
+// ---------- The camera's own JPEG inside a RAW file ----------
+
+// Reads parts of a file without loading all of it (a RAW file is 20 to 60 MB; its JPEG is a few).
+export const fromBlob = (blob) => ({
+  size: blob.size,
+  read: async (start, length) => new Uint8Array(await blob.slice(start, Math.min(blob.size, start + length)).arrayBuffer())
+})
+
+// Where a JPEG that starts at `s` ends, by walking its segments (so a small JPEG inside its EXIF is stepped over).
+function jpegEnd(b, s) {
+  let i = s + 2
+  while (i + 4 <= b.length) {
+    if (b[i] !== 0xff) return 0
+    const m = b[i + 1]
+    if (m === 0xd9) return i + 2
+    if (m === 0xff) {
+      i++
+      continue
+    }
+    if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) {
+      i += 2
+      continue
+    }
+    i += 2 + ((b[i + 2] << 8) | b[i + 3])
+    if (m === 0xda) {
+      // The picture itself: runs until a marker that isn't a stuffed FF00 or a restart.
+      while (i + 1 < b.length && !(b[i] === 0xff && b[i + 1] !== 0 && b[i + 1] !== 0xff && !(b[i + 1] >= 0xd0 && b[i + 1] <= 0xd7))) i++
+    }
+  }
+  return 0
+}
+
+// A JPEG's own EXIF orientation, and the JPEG without its EXIF, so the browser doesn't turn it as well.
+function withoutExif(b) {
+  let turn = 0
+  const keep = [b.subarray(0, 2)]
+  let i = 2
+  while (i + 4 <= b.length && b[i] === 0xff) {
+    const m = b[i + 1]
+    if (m === 0xda) break
+    const length = 2 + ((b[i + 2] << 8) | b[i + 3])
+    if (m === 0xe1 && b[i + 4] === 0x45 && b[i + 5] === 0x78 && b[i + 6] === 0x69 && b[i + 7] === 0x66) {
+      turn = tiffOrientation(b.subarray(i + 10, i + length)) || turn
+    } else {
+      keep.push(b.subarray(i, i + length))
+    }
+    i += length
+  }
+  keep.push(b.subarray(i))
+  return { turn, blob: new Blob(keep, { type: 'image/jpeg' }) }
+}
+
+function tiffOrientation(t) {
+  try {
+    const le = t[0] === 0x49
+    const v = new DataView(t.buffer, t.byteOffset, t.byteLength)
+    const ifd = v.getUint32(4, le)
+    const count = v.getUint16(ifd, le)
+    for (let k = 0; k < count; k++) {
+      const at = ifd + 2 + k * 12
+      if (v.getUint16(at, le) === 0x0112) return v.getUint16(at + 8, le)
+    }
+  } catch {}
+  return 0
+}
+
+// The JPEGs a TIFF-shaped RAW file (ARW, CR2, NEF, DNG, ORF, RW2, PEF) points to, and how the camera was held.
+async function tiffJpegs(r) {
+  const head = await r.read(0, 8)
+  const le = head[0] === 0x49 && head[1] === 0x49
+  if (!le && !(head[0] === 0x4d && head[1] === 0x4d)) return null
+  const view = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength)
+  const u16 = (b, o) => view(b).getUint16(o, le)
+  const u32 = (b, o) => view(b).getUint32(o, le)
+  const found = []
+  const seen = new Set()
+  let turn = 0
+  const walk = async (start, first) => {
+    let offset = start
+    while (offset && offset + 2 <= r.size && !seen.has(offset) && seen.size < 40) {
+      seen.add(offset)
+      const count = u16(await r.read(offset, 2), 0)
+      if (!count || count > 1000) return
+      const e = await r.read(offset + 2, count * 12 + 4)
+      if (e.length < count * 12 + 4) return
+      let jpeg = 0
+      let jpegLength = 0
+      let strip = 0
+      let stripLength = 0
+      let compression = 0
+      const subs = []
+      for (let k = 0; k < count; k++) {
+        const at = k * 12
+        const tag = u16(e, at)
+        const type = u16(e, at + 2)
+        const n = u32(e, at + 4)
+        const value = type === 3 ? u16(e, at + 8) : u32(e, at + 8)
+        if (tag === 0x0112 && first && !turn) turn = value
+        else if (tag === 0x0201) jpeg = value
+        else if (tag === 0x0202) jpegLength = value
+        else if (tag === 0x0103) compression = value
+        else if (tag === 0x0111 && n === 1) strip = value
+        else if (tag === 0x0117 && n === 1) stripLength = value
+        else if (tag === 0x014a) {
+          if (n === 1) subs.push(value)
+          else if (n < 64) {
+            const list = await r.read(value, n * 4)
+            for (let j = 0; j < n; j++) subs.push(u32(list, j * 4))
+          }
+        }
+      }
+      if (jpeg && jpegLength) found.push({ start: jpeg, length: jpegLength })
+      if ((compression === 6 || compression === 7) && strip && stripLength) found.push({ start: strip, length: stripLength })
+      for (const sub of subs) await walk(sub, false)
+      first = false
+      offset = u32(e, count * 12)
+    }
+  }
+  await walk(u32(head, 4), true)
+  return { found, turn }
+}
+
+// The largest JPEG of the camera's inside a RAW file, ready to draw, and which way up it goes; or null.
+export async function rawPreview(r) {
+  let found = []
+  let turn = 0
+  try {
+    const tiff = await tiffJpegs(r)
+    if (tiff) ({ found, turn } = tiff)
+  } catch {}
+  // Fuji's RAF says where its JPEG is near the start.
+  const head = await r.read(0, 92)
+  if (head.length >= 92 && String.fromCharCode(...head.subarray(0, 8)) === 'FUJIFILM') {
+    const v = new DataView(head.buffer, head.byteOffset)
+    found.push({ start: v.getUint32(84), length: v.getUint32(88) })
+  }
+  // Anything else (Canon's CR3): look through the start of the file for whole JPEGs.
+  if (!found.length) {
+    const b = await r.read(0, 16 * 1024 * 1024)
+    for (let i = 0; i + 3 < b.length && found.length < 40; i++) {
+      if (b[i] === 0xff && b[i + 1] === 0xd8 && b[i + 2] === 0xff) {
+        const end = jpegEnd(b, i)
+        if (end) {
+          found.push({ start: i, length: end - i })
+          i = end - 1
+        }
+      }
+    }
+  }
+  found = found.filter((f) => f.length > 1024 && f.start + f.length <= r.size).sort((a, b) => b.length - a.length)
+  for (const f of found.slice(0, 4)) {
+    try {
+      const bytes = await r.read(f.start, f.length)
+      if (bytes[0] !== 0xff || bytes[1] !== 0xd8) continue
+      const clean = withoutExif(bytes)
+      const bitmap = await createImageBitmap(clean.blob)
+      return { bitmap, turn: turn || clean.turn || 1 }
+    } catch {
+      // Not one this browser can draw (a DNG's lossless JPEG, say): try the next.
+    }
+  }
+  return null
+}
+
 // What can be learned about a file before it goes up, and its two small pictures where the browser can make them.
 export async function prepare(file) {
   const kind = kindOf(file)
   if (kind === 'photo') {
     try {
-      const bitmap = await createImageBitmap(file)
+      let bitmap
+      let turn = 1
+      if (RAW.test(file.name)) {
+        const preview = await rawPreview(fromBlob(file))
+        if (!preview) return { kind }
+        ;({ bitmap, turn } = preview)
+      } else {
+        bitmap = await createImageBitmap(file)
+      }
+      const sideways = turn === 6 || turn === 8
       const out = {
         kind,
-        width: bitmap.width,
-        height: bitmap.height,
-        view: await scaled(bitmap, bitmap.width, bitmap.height, 1800, 0.82),
-        thumb: await scaled(bitmap, bitmap.width, bitmap.height, 400, 0.76)
+        width: sideways ? bitmap.height : bitmap.width,
+        height: sideways ? bitmap.width : bitmap.height,
+        view: await scaled(bitmap, bitmap.width, bitmap.height, 1800, 0.82, turn),
+        thumb: await scaled(bitmap, bitmap.width, bitmap.height, 400, 0.76, turn)
       }
       bitmap.close?.()
       return out
