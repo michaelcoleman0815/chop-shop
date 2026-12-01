@@ -9,6 +9,7 @@ import { channels, wording, byHand, deliver } from './send.js'
 import { driveReady, driveInfo, folderId, listFolder, fileInfo, fileBody, picture } from './drive.js'
 import { loginReady, sendCode, checkCode } from './login.js'
 import { pushTo, pushEach, pushEndpoint, pushKeys, vapidKeys, savePush } from './push.js'
+import { rawPicture, isRaw, RAW_EXTENSIONS } from './raw.js'
 import {
   json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, countWords, firstName
 } from './util.js'
@@ -27,8 +28,7 @@ const MAX_JSON = 64 * 1024
 const INLINE = /^(image\/(jpeg|png|gif|webp|avif|heic|heif)|video\/(mp4|quicktime|webm|x-m4v)|audio\/[\w.+-]+|application\/pdf)$/i
 
 // Camera RAW files, by name (the page makes their pictures from the JPEG inside; see public/js/upload.js).
-const RAW_NAME = ['arw', 'srf', 'sr2', 'cr2', 'cr3', 'crw', 'nef', 'nrw', 'dng', 'raf', 'orf', 'rw2', 'pef', 'srw', '3fr', 'iiq', 'rwl', 'x3f']
-  .map((ext) => `lower(v.name) LIKE '%.${ext}'`).join(' OR ')
+const RAW_NAME = RAW_EXTENSIONS.map((ext) => `lower(v.name) LIKE '%.${ext}'`).join(' OR ')
 
 const routes = []
 function route(method, path, run, who = 'signed') {
@@ -424,8 +424,9 @@ async function remindersDue(env, db, origin) {
   // Old reviews go first, whatever the hour, so nobody is reminded about one that's about to go.
   try {
     await tidyOld(env, db)
+    await pictureRawBacklog(env, db)
   } catch (error) {
-    console.error(`review: deleting old reviews failed (${error?.stack || error})`)
+    console.error(`review: background work failed (${error?.stack || error})`)
   }
   const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: await timeZone(db), hour: 'numeric', hourCycle: 'h23' }).format(new Date()))
   if (hour < config.remindFrom || hour >= config.remindUntil) return 0
@@ -992,8 +993,61 @@ route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) 
       ['DELETE FROM finished_uploads WHERE at < ?', new Date(Date.now() - DAY).toISOString()]
     ]
   })
+  // A RAW file the browser couldn't make pictures for gets them here, straight away.
+  if (isRaw(u.name) && !u.has_view) await pictureRaw(env, db, { id: u.version_id, name: u.name, size: u.size }).catch(() => {})
   return json({ ok: true, itemId, versionId: u.version_id })
 }, 'team')
+
+// The camera's JPEG out of a stored RAW file, as both its pictures. Remembers a failure, with why, and throws.
+async function pictureRaw(env, db, v) {
+  try {
+    const { jpeg, width, height } = await rawPicture(files(env), `v/${v.id}/original`, v.size)
+    for (const which of ['view', 'thumb']) await files(env).put(`v/${v.id}/${which}`, jpeg, { httpMetadata: { contentType: 'image/jpeg' } })
+    await db.batch([
+      ['UPDATE versions SET has_view = 1, has_thumb = 1, width = COALESCE(width, ?), height = COALESCE(height, ?) WHERE id = ?', width, height, v.id],
+      ['DELETE FROM raw_tries WHERE version_id = ?', v.id]
+    ])
+  } catch (error) {
+    const why = String(error?.message || error).slice(0, 500)
+    console.error(`raw: no picture for ${v.name} (${why})`)
+    await db.run('INSERT OR REPLACE INTO raw_tries (version_id, at, why) VALUES (?, ?, ?)', v.id, now(), why)
+    throw new Fail(422, 'no-picture', why)
+  }
+}
+
+// RAW photos in a review still without pictures: makes them a few at a time (each is a few reads and writes in
+// storage, within what one request may do), and says how many are left. The page asks until none are.
+route('POST', '/api/requests/:id/raw-pictures', async ({ request, env, db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  const skip = new Set((await body(request)).skip || [])
+  const waiting = (await db.all(
+    `SELECT v.id, v.name, v.size FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+     WHERE i.request_id = ? AND (v.has_view = 0 OR v.has_thumb = 0) AND (${RAW_NAME}) ORDER BY i.position`, r.id
+  )).filter((v) => !skip.has(v.id))
+  const made = []
+  const failed = []
+  for (const v of waiting.slice(0, 6)) {
+    try {
+      await pictureRaw(env, db, v)
+      made.push(v.id)
+    } catch (error) {
+      failed.push({ id: v.id, name: v.name, why: error.message })
+    }
+  }
+  return json({ ok: true, made, failed, left: Math.max(0, waiting.length - made.length - failed.length) })
+}, 'team')
+
+// The same in the background, for any review, so it finishes even when nobody has the page open.
+async function pictureRawBacklog(env, db) {
+  const waiting = await db.all(
+    `SELECT v.id, v.name, v.size FROM versions v
+     WHERE (v.has_view = 0 OR v.has_thumb = 0) AND (${RAW_NAME})
+       AND NOT EXISTS (SELECT 1 FROM raw_tries t WHERE t.version_id = v.id AND t.at > ?)
+     ORDER BY v.created_at DESC LIMIT 6`,
+    new Date(Date.now() - 7 * DAY).toISOString()
+  )
+  for (const v of waiting) await pictureRaw(env, db, v).catch(() => {})
+}
 
 // A file whose bytes are in R2 becomes a version: of a new item at `position`, or a fixed version of `itemId`.
 // Either way there's something new to look at, so nobody asked is finished with the review until they have.

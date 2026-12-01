@@ -4,7 +4,7 @@
 import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill } from './ui.js'
 import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
-import { upload, dropped, usable, keepAwake, patiently, RAW, fromUrl, rawPictures } from './upload.js'
+import { upload, dropped, usable, keepAwake, patiently, RAW } from './upload.js'
 import { answeredMarks } from './pastor.js'
 
 const STATUS = { draft: 'Not sent yet', waiting: 'Waiting for answers', changes: 'Needs changes', approved: 'Ready to post' }
@@ -335,7 +335,6 @@ export async function teamRequest(app, id) {
     if (fix) {
       rawBox.hidden = false
       fill(rawBox, h('b', null, `Making pictures for the RAW photos: ${fix.done} of ${fix.total}`),
-        h('span', { class: 'muted' }, ' · keep this page open'),
         h('div', { class: 'bar' }, h('i', { style: { width: `${Math.round((fix.done / fix.total) * 100)}%` } })))
     } else if (last?.failed.length) {
       rawBox.hidden = false
@@ -715,6 +714,8 @@ export async function teamRequest(app, id) {
   render()
   const page = {
     drawRaw,
+    // Catch up with what's new, without starting anything else.
+    refresh: () => reload().catch(() => {}),
     drawUploading,
     soon,
     renderFooter,
@@ -730,43 +731,47 @@ export async function teamRequest(app, id) {
   drawRaw()
   fixRawPictures()
 
-  // RAW photos that went up before the page could read them have no pictures: make them now, from the files in
-  // storage (only the camera's JPEG inside each is fetched), three at a time while this review is open, saying
-  // how far it's got, and why if one won't.
+  // RAW photos without pictures (sent up before the server made them): the server makes them, a few per request,
+  // while this asks for the next few and shows them as they come. It carries on if the team looks elsewhere in the
+  // page, and the server finishes any left over by itself.
   async function fixRawPictures() {
     if (up.fixing) return
     const todo = untried()
     if (!todo.length) return
-    for (const v of todo) up.tried.add(v.id)
     up.fixing = { done: 0, total: todo.length, failed: [] }
     const fix = up.fixing
     up.page?.drawRaw()
-    const one = async (v) => {
-      try {
-        const pictures = await rawPictures(fromUrl(fileUrl(v.id, 'original'), v.size))
-        for (const which of ['view', 'thumb']) {
-          const r = await fetch(`/api/versions/${v.id}/${which}?w=${pictures.width}&h=${pictures.height}`, {
-            method: 'PUT', body: pictures[which], headers: { 'Content-Type': 'image/jpeg', Accept: 'application/json' }
-          })
-          if (!r.ok) throw new Error(`The picture didn’t save (${r.status}).`)
+    const skip = []
+    try {
+      for (;;) {
+        const res = await api.post(`/api/requests/${id}/raw-pictures`, { skip })
+        for (const vid of res.made) {
+          up.tried.add(vid)
+          fix.done += 1
         }
-      } catch (error) {
-        fix.failed.push({ name: v.name, why: error?.message || String(error) })
+        for (const f of res.failed) {
+          up.tried.add(f.id)
+          skip.push(f.id)
+          fix.failed.push({ name: f.name, why: f.why })
+          fix.done += 1
+        }
+        fix.done = Math.min(fix.done, fix.total)
+        up.page?.drawRaw()
+        if (res.made.length) up.page?.refresh()
+        if (!res.left || (!res.made.length && !res.failed.length)) break
       }
-      fix.done += 1
-      up.page?.drawRaw()
+    } catch (error) {
+      fix.failed.push({ name: 'The rest', why: error.message })
     }
-    const queue = [...todo]
-    await Promise.all([1, 2, 3].map(async () => {
-      while (queue.length && up.page) await one(queue.shift())
-    }))
+    for (const v of todo) up.tried.add(v.id)
     up.fixing = null
-    const made = fix.done - fix.failed.length
     up.lastFix = fix
-    if (made) toast(`Made the pictures for ${plural(made, 'RAW photo')}.`)
+    const made = fix.done - fix.failed.length
+    if (made > 0) toast(`Made the pictures for ${plural(made, 'RAW photo')}.`)
     up.page?.drawRaw()
-    if (made) up.page?.finished()
+    up.page?.refresh()
   }
+
 
   if (!data.request.title) requestAnimationFrame(() => title.focus())
   return {

@@ -3,13 +3,14 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { d1, r2 } from '../scripts/local.mjs'
 import { handle, parseRange } from '../server/app.js'
 import { fakeDrive, serviceAccount } from './fake-drive.mjs'
 import { fakePush, fakePhone } from './fake-push.mjs'
+import { execFileSync } from 'node:child_process'
 import { folderId } from '../server/drive.js'
 
 const ORIGIN = 'https://tlcmedia.cutalong.io'
@@ -839,6 +840,68 @@ test('a review isn’t sent half done: not while files upload, nor while RAW pho
     assert.equal((await lead.api('POST', `/api/requests/${r2.id}/send`, { json: {} })).error, 'still-processing')
     assert.equal((await lead.api('POST', `/api/requests/${r2.id}/send`, { json: { anyway: true } })).ok, true)
     assert.equal((await lead.api('POST', `/api/requests/${r2.id}/send`, { json: {} })).ok, true)
+  } finally {
+    done()
+  }
+})
+
+// A file laid out like a Sony ARW: the camera's 1616 x 1080 JPEG at IFD0's 0x0201/0x0202, held sideways
+// (orientation 6), a 160 x 120 thumbnail at IFD1's, and the sensor data in a SubIFD.
+function sonyArw() {
+  const dir = mkdtempSync(join(tmpdir(), 'tlc-arw-'))
+  const ff = (...a) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...a])
+  ff('-f', 'lavfi', '-i', 'color=c=red:s=1616x1080', '-frames:v', '1', '-q:v', '4', join(dir, 'p.jpg'))
+  ff('-f', 'lavfi', '-i', 'color=c=red:s=160x120', '-frames:v', '1', '-q:v', '6', join(dir, 't.jpg'))
+  const preview = readFileSync(join(dir, 'p.jpg'))
+  const thumb = readFileSync(join(dir, 't.jpg'))
+  rmSync(dir, { recursive: true, force: true })
+  const ifd = (entries, next) => {
+    const b = Buffer.alloc(2 + entries.length * 12 + 4)
+    b.writeUInt16LE(entries.length, 0)
+    entries.forEach(([tag, type, value], k) => {
+      b.writeUInt16LE(tag, 2 + k * 12); b.writeUInt16LE(type, 4 + k * 12); b.writeUInt32LE(1, 6 + k * 12)
+      if (type === 3) b.writeUInt16LE(value, 10 + k * 12); else b.writeUInt32LE(value, 10 + k * 12)
+    })
+    b.writeUInt32LE(next, 2 + entries.length * 12)
+    return b
+  }
+  const at0 = 8; const at1 = at0 + 2 + 5 * 12 + 4; const atSub = at1 + 2 + 3 * 12 + 4; const atThumb = atSub + 2 + 3 * 12 + 4
+  const atPreview = atThumb + thumb.length; const atSensor = atPreview + preview.length
+  return Buffer.concat([
+    Buffer.from([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0]),
+    ifd([[0x0103, 3, 6], [0x0112, 3, 6], [0x014a, 4, atSub], [0x0201, 4, atPreview], [0x0202, 4, preview.length]], at1),
+    ifd([[0x0103, 3, 6], [0x0201, 4, atThumb], [0x0202, 4, thumb.length]], 0),
+    ifd([[0x0103, 3, 32767], [0x0111, 4, atSensor], [0x0117, 4, 4096]], 0),
+    thumb, preview, Buffer.alloc(4096, 7)
+  ])
+}
+
+test('RAW photos get their pictures on the server, as soon as they’re stored', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Saturday' } })
+    const send = async (name, bytes) => {
+      const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name, type: 'image/x-sony-arw', size: bytes.length, kind: 'photo' } })
+      const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: bytes, headers: { 'Content-Type': 'application/octet-stream' } })
+      return lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })
+    }
+    // Sent up with no pictures (a browser that couldn't open the camera's JPEG): it has them when the upload ends.
+    const arw = await send('DSC09758.ARW', sonyArw())
+    const v = (await lead.api('GET', `/api/requests/${r.id}`)).items[0].current
+    assert.deepEqual([v.view, v.thumb, v.width, v.height], [true, true, 1080, 1616])
+    const view = Buffer.from(await (await lead.call('GET', `/api/files/${arw.versionId}/view`)).arrayBuffer())
+    assert.equal(view.readUInt16BE(0), 0xffd8)
+    assert.equal(view.subarray(6, 12).toString('latin1'), 'Exif\0\0')
+    assert.equal(view.readUInt16LE(30), 6, 'turned the way the camera was held')
+
+    // One that isn't really a RAW file says why, and the review's request for the rest says so too.
+    await send('DSC09759.ARW', Buffer.alloc(300000, 3))
+    const tried = await lead.api('POST', `/api/requests/${r.id}/raw-pictures`, { json: {} })
+    assert.deepEqual([tried.made.length, tried.failed.length, tried.left], [0, 1, 0])
+    assert.match(tried.failed[0].why, /^No picture found inside \(030303/)
+    assert.deepEqual((await lead.api('POST', `/api/requests/${r.id}/raw-pictures`, { json: { skip: [tried.failed[0].id] } })).left, 0)
   } finally {
     done()
   }

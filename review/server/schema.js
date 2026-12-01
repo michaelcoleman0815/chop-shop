@@ -91,6 +91,8 @@ export const SCHEMA = [
   // Uploads finished in the last day, so finishing one twice (the answer lost on a bad connection, and the
   // browser asking again) gives back the same photo instead of a second copy.
   `CREATE TABLE IF NOT EXISTS finished_uploads (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, version_id TEXT NOT NULL, at TEXT NOT NULL)`,
+  // RAW files the server couldn't make a picture for, and why, so the background work doesn't keep trying them.
+  `CREATE TABLE IF NOT EXISTS raw_tries (version_id TEXT PRIMARY KEY, at TEXT NOT NULL, why TEXT)`,
   // Approved, needs changes, or not approved (a photo left unchecked when the pastor sent their answers).
   `CREATE TABLE IF NOT EXISTS decisions (
     version_id TEXT NOT NULL,
