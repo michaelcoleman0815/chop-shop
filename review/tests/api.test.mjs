@@ -907,3 +907,57 @@ test('RAW photos get their pictures on the server, as soon as they’re stored',
   }
 })
 
+
+test('an iPhone’s Home Screen copy signs in once with its own link, and a note from Needs changes says so', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const added = await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })
+    const invite = await lead.api('POST', `/api/people/${added.person.id}/link`, { json: {} })
+    const { b: safari } = await signInWith(env, invite.url)
+
+    // Safari makes the link; reloading the page on it there doesn't use it up.
+    assert.equal((await browser(env).api('POST', '/api/home-screen-link')).status, 401)
+    const { path } = await safari.api('POST', '/api/home-screen-link')
+    assert.match(path, /^\/in\/[\w-]{43}$/)
+    assert.equal((await safari.call('GET', path)).headers.get('Location'), '/')
+    const manifest = await (await browser(env).call('GET', `/api/manifest?start=${encodeURIComponent(path)}`)).json()
+    assert.equal(manifest.start_url, path)
+    assert.equal(manifest.display, 'standalone')
+    for (const odd of ['https://evil.example/in/x', '/in/short', `${path}?to=/r/x`, '//evil.example']) {
+      assert.equal((await (await browser(env).call('GET', `/api/manifest?start=${encodeURIComponent(odd)}`)).json()).start_url, '/')
+    }
+
+    // The Home Screen copy, with no cookie, is signed in by it, once.
+    const home = browser(env)
+    const opened = await home.call('GET', path)
+    assert.equal(opened.headers.get('Location'), '/')
+    assert.equal((await home.api('GET', '/api/me')).me.name, 'Pastor Dave')
+    assert.equal((await home.call('GET', path)).headers.get('Location'), '/', 'opening it again just opens')
+    const late = browser(env)
+    assert.equal((await late.call('GET', path)).headers.get('Location'), '/?link=old')
+    assert.equal(late.signedIn(), false)
+
+    // An approved photo, then Needs changes with a note: it needs changes. A note on its own keeps the answer.
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Sunday' } })
+    const versions = []
+    for (const name of ['a.jpg', 'b.jpg']) {
+      const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name, type: 'image/jpeg', size: 4, kind: 'photo' } })
+      const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1, 2, 3, 4]), headers: { 'Content-Type': 'application/octet-stream' } })
+      versions.push((await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })).versionId)
+    }
+    await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })
+    const note = (text, changes) => {
+      const form = new FormData()
+      form.set('text', text)
+      if (changes) form.set('changes', '1')
+      return form
+    }
+    for (const v of versions) await home.api('PUT', `/api/versions/${v}/decision`, { json: { verdict: 'approved' } })
+    assert.equal((await home.api('POST', `/api/versions/${versions[0]}/notes`, { body: note('Too dark', true) })).verdict, 'changes')
+    assert.equal((await home.api('POST', `/api/versions/${versions[1]}/notes`, { body: note('Lovely') })).verdict, 'approved')
+  } finally {
+    done()
+  }
+})

@@ -178,19 +178,60 @@ route('GET', '/in/:key', async ({ request, url, params, db }) => {
   const to = safePath(url.searchParams.get('to'), url.origin)
   const hash = await sha256(params.key)
   const link = await db.first(
-    `SELECT l.person_id, l.expires_at FROM links l JOIN people p ON p.id = l.person_id
+    `SELECT l.person_id, l.expires_at, l.made_by, l.used_at FROM links l JOIN people p ON p.id = l.person_id
      WHERE l.hash = ? AND p.removed_at IS NULL`,
     hash
   )
   const me = await signedIn(request, db)
-  if (!link || Date.parse(link.expires_at) < Date.now()) {
-    // An old link on a phone that is already signed in still goes where it pointed.
-    return me ? redirect(to) : redirect('/?link=old')
+  const once = link?.made_by === HOME_SCREEN
+  const old = () => (me ? redirect(to) : redirect('/?link=old'))
+  // An old link on a phone that is already signed in still goes where it pointed.
+  if (!link || Date.parse(link.expires_at) < Date.now() || (once && link.used_at)) return old()
+  if (once) {
+    // Kept for the Home Screen: Safari reloading the page it was made on doesn't use it up.
+    if (me && me.id === link.person_id) return redirect(to)
+    const used = await db.run('UPDATE links SET used_at = ? WHERE hash = ? AND used_at IS NULL', now(), hash)
+    if (!used.meta?.changes) return old()
+  } else {
+    await db.run('UPDATE links SET used_at = ? WHERE hash = ?', now(), hash)
   }
-  await db.run('UPDATE links SET used_at = ? WHERE hash = ?', now(), hash)
   if (me && me.id === link.person_id) return redirect(to)
   const token = await startSession(db, link.person_id, request)
   return redirect(to, { 'Set-Cookie': sessionCookie(url, token) })
+}, 'public')
+
+// iPhones allow notifications only from a page on the Home Screen, and a page added there starts signed out. So
+// the page is added with a sign-in link as its address, good once and for three hours: opened from the Home
+// Screen the first time, it signs the pastor in there without another emailed code. Later it just opens.
+const HOME_SCREEN = 'home-screen'
+const HOME_SCREEN_HOURS = 3
+
+route('POST', '/api/home-screen-link', async ({ db, me }) => {
+  const key = secret()
+  await db.run(
+    'INSERT INTO links (hash, person_id, made_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+    await sha256(key), me.id, HOME_SCREEN, now(), new Date(Date.now() + HOME_SCREEN_HOURS * 3600 * 1000).toISOString()
+  )
+  return json({ ok: true, path: `/in/${key}` })
+})
+
+// The app's manifest, starting at that link, for an iPhone that takes the Home Screen address from it.
+route('GET', '/api/manifest', async ({ url }) => {
+  const start = url.searchParams.get('start') || '/'
+  return new Response(JSON.stringify({
+    id: '/',
+    name: `${config.church} Media review`,
+    short_name: `${config.church} Review`,
+    start_url: /^\/in\/[\w-]{43}$/.test(start) ? start : '/',
+    scope: '/',
+    display: 'standalone',
+    background_color: '#f6f4ef',
+    theme_color: '#f6f4ef',
+    icons: [
+      { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }
+    ]
+  }), { headers: { 'Content-Type': 'application/manifest+json', 'Cache-Control': 'no-store' } })
 }, 'public')
 
 route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
@@ -1374,10 +1415,13 @@ route('POST', '/api/versions/:id/notes', async ({ request, env, ctx, url, db, pa
     nid, v.id, me.id, said, voiceType, hasVoice ? seconds : null,
     x !== null && y !== null ? x : null, x !== null && y !== null ? y : null, t !== null && t >= 0 ? t : null, at
   ]]
-  // A note from someone asked to review, who hadn't answered yet, means it needs changes.
+  // A note from someone asked to review, who hadn't answered yet, means it needs changes. One sent from
+  // Needs changes says so whatever the earlier answer was.
   if (reviewer) {
+    const over = form.get('changes') === '1'
     writes.push([
-      `INSERT INTO decisions (version_id, person_id, verdict, at) VALUES (?, ?, 'changes', ?) ON CONFLICT (version_id, person_id) DO NOTHING`,
+      `INSERT INTO decisions (version_id, person_id, verdict, at) VALUES (?, ?, 'changes', ?)
+       ON CONFLICT (version_id, person_id) DO ${over ? "UPDATE SET verdict = 'changes', at = excluded.at" : 'NOTHING'}`,
       v.id, me.id, at
     ])
   }

@@ -1,5 +1,6 @@
 // Showing one photo, video or file, sized to fit the screen, with numbered pins where people pointed.
-// Tapping a photo says where; a video takes a tap only after "Point at the picture", so its own controls work.
+// Tapping a photo zooms in where it was tapped, and dragging moves around it; tapping again zooms out. Showing a
+// spot is never a tap on the picture by accident: "Show the spot" lays a layer over it that takes one tap.
 
 import { h, icon, fileUrl, size, clock, fill } from './ui.js'
 
@@ -52,14 +53,14 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
         if (img.naturalWidth && img.naturalHeight) aspect = img.naturalWidth / img.naturalHeight
         fit()
       },
-      onerror: () => fallback('This photo can’t be shown in this browser. Download it to look at it.'),
-      onclick: (event) => onPoint && onPoint({ ...where(event), t: null })
+      onerror: () => fallback('This photo can’t be shown in this browser. Download it to look at it.')
     })
     // The small picture shows underneath while the screen-sized one arrives, so swiping never shows black.
     if (v.thumb && v.view) img.style.setProperty('background-image', `url("${fileUrl(v.id, 'thumb')}")`)
     media = img
     frame.append(img)
     stage.append(frame)
+    zoomable(frame, img)
   } else if (kind === 'video') {
     const video = h('video', {
       src: fileUrl(v.id, 'original'),
@@ -140,24 +141,27 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
       media.pause()
       stage.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     },
-    // For a video: lay a layer over it that takes one tap, then goes away.
+    // Lay a layer over the picture that takes one tap, says where, then goes away.
     point(on) {
-      if (kind !== 'video' || !media) return
+      if (!media) return
       pointing = on
       if (tapLayer) tapLayer.remove()
       tapLayer = null
       if (!on) return
-      media.pause()
+      frame.unzoom?.()
+      if (kind === 'video') media.pause()
       tapLayer = h('div', {
         class: 'tap-layer',
         onclick: (event) => {
           const spot = where(event)
           this.point(false)
-          if (onPoint) onPoint({ ...spot, t: media.currentTime })
+          if (onPoint) onPoint({ ...spot, t: kind === 'video' ? media.currentTime : null })
         }
       }, h('span', null, 'Tap the spot'))
       frame.append(tapLayer)
+      frame.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     },
+    zoomed: () => frame.classList.contains('zoomed'),
     pointing: () => pointing,
     stop() {
       observer.disconnect()
@@ -165,6 +169,53 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
       if (kind === 'video' && media) media.pause()
     }
   }
+}
+
+// Tap to zoom in at that spot (2.5 times), drag to look around, tap again to zoom out. Pinching still works too.
+function zoomable(frame, img) {
+  const SCALE = 2.5
+  let origin = null
+  let down = null
+  const set = () => {
+    frame.classList.toggle('zoomed', Boolean(origin))
+    img.style.setProperty('transform-origin', origin ? `${origin.x * 100}% ${origin.y * 100}%` : '')
+    img.style.setProperty('transform', origin ? `scale(${SCALE})` : '')
+  }
+  frame.unzoom = () => {
+    origin = null
+    set()
+  }
+  const clamp = (n) => Math.min(1, Math.max(0, n))
+  img.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary) return
+    down = { x: event.clientX, y: event.clientY, from: origin, moved: false }
+    if (origin) img.setPointerCapture?.(event.pointerId)
+  })
+  img.addEventListener('pointermove', (event) => {
+    if (!down || !down.from) return
+    const box = frame.getBoundingClientRect()
+    const dx = (event.clientX - down.x) / box.width
+    const dy = (event.clientY - down.y) / box.height
+    if (Math.abs(event.clientX - down.x) + Math.abs(event.clientY - down.y) > 6) down.moved = true
+    // The picture follows the finger: the point under it stays under it.
+    origin = { x: clamp(down.from.x - dx / (SCALE - 1)), y: clamp(down.from.y - dy / (SCALE - 1)) }
+    set()
+  })
+  const up = (event) => {
+    if (!down) return
+    const was = down
+    down = null
+    if (was.moved || event.type === 'pointercancel') return
+    if (origin) {
+      origin = null
+    } else {
+      const box = frame.getBoundingClientRect()
+      origin = { x: clamp((event.clientX - box.left) / box.width), y: clamp((event.clientY - box.top) / box.height) }
+    }
+    set()
+  }
+  img.addEventListener('pointerup', up)
+  img.addEventListener('pointercancel', up)
 }
 
 // A small picture for lists: the thumbnail made at upload, or an icon when there isn't one.

@@ -195,7 +195,7 @@ export function notifyCard(app) {
 // A pastor with notifications on nowhere yet turns them on before going on. A browser that can't do them at all
 // (an old one, or an app's built-in browser) lets them through; an iPhone can, from the home screen.
 export function needsGate(app) {
-  return Boolean(app.me && app.mustNotify && app.push && !app.alerts && (supported() || iPhone()))
+  return Boolean(app.me && app.mustNotify && app.push && !app.alerts && (supported() || (iPhone() && !onHomeScreen())))
 }
 
 export function notifyGate(app, done) {
@@ -226,14 +226,23 @@ export function notifyGate(app, done) {
   }
 
   if (!supported()) {
-    // iPhone in Safari, or in an email app's browser: only a page on the home screen can have notifications.
+    // iPhone in Safari, or in an email app's browser: only a page on the Home Screen can have notifications. The
+    // page is added with a one-time sign-in link as its address, so the Home Screen copy opens signed in.
+    const name = `${app.church || 'TLC'} Review`
+    const last = h('li', null, h('span', { class: 'step-words' }, 'Open ', h('b', null, name), ' from your Home Screen, sign in with your email, and tap ', h('b', null, 'Turn on notifications'), '.'))
+    api.post('/api/home-screen-link').then(({ path }) => {
+      history.replaceState(history.state, '', path)
+      document.querySelector('link[rel="manifest"]')?.setAttribute('href', `/api/manifest?start=${encodeURIComponent(path)}`)
+      fill(last, h('span', { class: 'step-words' }, 'Open ', h('b', null, name), ' from your Home Screen. You’ll be signed in already: just tap ', h('b', null, 'Turn on notifications'), '.'))
+    }).catch(() => {})
     fill(card,
-      heading('Add TLC Review to your Home Screen'),
-      h('p', { class: 'lead' }, `${app.team} lets you know when there’s something to look at. iPhones only allow that from the Home Screen. It takes a moment, once:`),
-      h('ol', { class: 'steps' },
-        h('li', null, 'Tap ', h('span', { class: 'inline-icon' }, icon('share', 18)), ' ', h('b', null, 'Share'), ' at the bottom of Safari. (Opened from an email? Tap ', h('b', null, 'Open in Safari'), ' first.)'),
-        h('li', null, 'Tap ', h('b', null, 'Add to Home Screen'), ', then ', h('b', null, 'Add'), '.'),
-        h('li', null, 'Open ', h('b', null, 'TLC Review'), ' from your Home Screen, sign in with your email, and turn notifications on.')),
+      heading('Put this page on your Home Screen'),
+      h('p', { class: 'lead' }, `iPhones only let ${app.team} send you a notification from a page on the Home Screen. It takes a minute, and only once.`),
+      h('ol', { class: 'steps steps-big' },
+        h('li', null, h('span', { class: 'step-words' }, 'Tap ', h('b', null, 'Share'), ' ', h('span', { class: 'inline-icon' }, icon('share', 18)), ' at the bottom of the screen. Don’t see it? Tap ', h('b', null, '⋯'), ' first.')),
+        h('li', null, h('span', { class: 'step-words' }, 'Scroll down and tap ', h('b', null, 'Add to Home Screen'), '. Then tap ', h('b', null, 'Add'), '.')),
+        last),
+      h('p', { class: 'muted small' }, 'Opened this from an email and there’s no Add to Home Screen? Tap ', h('b', null, 'Open in Safari'), ' first.'),
       help)
   } else if (Notification.permission === 'denied') {
     blocked()

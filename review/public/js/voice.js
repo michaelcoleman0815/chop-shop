@@ -61,6 +61,7 @@ export function recorder({ max = 180, onChange = () => {} } = {}) {
       h('span', null, 'Recording ', time),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: () => rec.state !== 'inactive' && rec.stop() }, icon('stop'), 'Stop')
     ))
+    onChange(null)
   }
 
   function recorded() {

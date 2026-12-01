@@ -175,24 +175,44 @@ try {
   await dave.getByText('Photo 2 of 3').waitFor()
   await dave.waitForFunction(() => document.querySelector('.frame img')?.complete)
 
-  // Tap the photo to show the spot, then say what should change.
+  // Tapping the photo only zooms in, and again zooms out: no answer, no spot.
   const box = await dave.locator('.frame img').boundingBox()
   await dave.mouse.click(box.x + box.width * 0.7, box.y + box.height * 0.3)
-  await dave.getByText('Spot marked').waitFor()
+  await dave.locator('.frame.zoomed').waitFor()
+  await dave.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5)
+  await dave.locator('.frame:not(.zoomed)').waitFor()
+  assert.equal(await dave.getByText('Spot shown').count(), 0)
+
+  // Needs changes asks what should change, and Done waits for an answer; Cancel puts it back.
+  await dave.getByRole('button', { name: 'Needs changes' }).click()
+  const done = dave.getByRole('button', { name: 'Done', exact: true })
+  assert.equal(await done.isDisabled(), true)
+  await dave.getByRole('button', { name: 'Cancel' }).click()
+  assert.equal(await dave.getByRole('button', { name: 'Needs changes' }).getAttribute('aria-pressed'), 'false')
+  assert.equal(await dave.getByRole('textbox', { name: 'What should change?' }).isVisible(), false)
+
+  // Then for real: show the spot, and say what should change.
+  await dave.getByRole('button', { name: 'Needs changes' }).click()
+  await dave.getByRole('button', { name: 'Show the spot' }).click()
+  await dave.getByText('Tap the spot').waitFor()
+  const layer = await dave.locator('.tap-layer').boundingBox()
+  await dave.locator('.tap-layer').click({ position: { x: layer.width * 0.7, y: layer.height * 0.3 } })
+  await dave.getByText('Spot shown').waitFor()
   await dave.getByRole('textbox', { name: 'What should change?' }).fill('Please crop out the boy on the right, his family asked us not to post him.')
   await shot(dave, '07-pastor-marks-a-spot')
-  await dave.getByRole('button', { name: 'Send this note' }).click()
+  await done.click()
   await dave.getByText('Your notes on this photo').waitFor()
   assert.equal(await dave.getByRole('button', { name: 'Needs changes' }).getAttribute('aria-pressed'), 'true')
 
   // A voice note too.
+  await dave.getByRole('button', { name: 'Add another note' }).click()
   await dave.getByRole('button', { name: 'Record a voice note' }).click()
   await dave.getByRole('button', { name: 'Stop' }).waitFor()
   await dave.waitForTimeout(1600)
   await shot(dave, '08-pastor-recording')
   await dave.getByRole('button', { name: 'Stop' }).click()
   await dave.getByText(/Your voice note/).waitFor()
-  await dave.getByRole('button', { name: 'Send this note' }).click()
+  await done.click()
   await dave.locator('.note audio').waitFor()
   await shot(dave, '09-pastor-notes')
 
@@ -231,7 +251,7 @@ try {
   await team.getByText('Earlier versions').waitFor()
   await dave.goto(base)
   await dave.getByText('One review is waiting for you.').waitFor()
-  await dave.getByText('1 left to look at').waitFor()
+  await dave.getByText('Continue: 2 of 3').waitFor()
   await shot(dave, '16-pastor-fixed-version-waiting')
 
   // ---------- A Sunday: 30 photos at once, culled in a grid ----------
@@ -258,36 +278,44 @@ try {
 
   await dave.goto(base)
   await dave.getByText('Sunday photos, December 14').click()
-  await dave.getByText('Tap each photo you approve').waitFor()
-  await dave.locator('.cull-check img').nth(5).waitFor()
+  await dave.getByText('Tap the circle on each photo you approve').waitFor()
+  await dave.locator('.cull-open img').nth(5).waitFor()
   // Check all, then untick the two that shouldn't go out.
   await dave.getByRole('button', { name: 'Check all' }).click()
   await dave.getByText('30 of 30').waitFor()
-  await dave.getByRole('button', { name: 'Photo 3, approved' }).click()
-  await dave.getByRole('button', { name: 'Photo 7, approved' }).click()
+  await dave.getByRole('button', { name: 'Approve photo 3', exact: true }).click()
+  await dave.getByRole('button', { name: 'Approve photo 7' }).click()
   await dave.getByText('28 of 30').waitFor()
+  assert.equal(await dave.getByRole('button', { name: 'Approve photo 3', exact: true }).getAttribute('aria-pressed'), 'false')
   await dave.waitForTimeout(3500) // the note toasts from earlier have gone
   await shot(dave, '21-pastor-grid', { full: false })
   // A closer look at the fourth, which needs a change.
-  await dave.getByRole('button', { name: 'See photo 4 bigger' }).click()
+  await dave.getByRole('button', { name: 'Photo 4, approved. See it bigger' }).click()
   await dave.getByText('4 of 30').waitFor()
   await dave.waitForFunction(() => document.querySelector('.lightbox .frame img')?.complete)
   await dave.waitForTimeout(800) // the photo decodes after it loads
   await shot(dave, '22-pastor-full-screen', { full: false })
   await dave.locator('.lightbox').getByRole('button', { name: 'Needs changes' }).click()
   await dave.locator('.lightbox textarea').fill('Too dark, can you brighten it?')
-  await dave.getByRole('button', { name: 'Send this note' }).click()
+  await dave.locator('.lightbox').getByRole('button', { name: 'Done', exact: true }).click()
   await dave.locator('.lightbox .note').waitFor()
   await dave.getByRole('button', { name: 'All photos' }).click()
   await dave.getByText('27 of 30').waitFor()
   await dave.waitForTimeout(3500)
   await shot(dave, '23-pastor-grid-marked', { full: false })
+  // Sending shows what's answered and what isn't, with a way to look at the ones not checked.
   await dave.locator('.finish-bar').getByRole('button', { name: 'Send my answers' }).click()
-  await dave.getByRole('heading', { name: 'Send your answers?' }).waitFor()
-  await dave.getByText('You approved 27 of 30. The 2 you didn’t check won’t go out.').waitFor()
-  await dave.getByRole('dialog').getByRole('button', { name: 'Send my answers' }).click()
+  await dave.getByRole('heading', { name: 'Almost done' }).waitFor()
+  assert.equal(await dave.locator('.tally-line').innerText().then((t) => t.replace(/\s+/g, ' ')), '27 approved 1 needs changes 2 not checked')
+  await dave.getByText('2 photos are not checked. If you send now, they won’t go out.').waitFor()
+  await shot(dave, '23a-pastor-summary')
+  await dave.getByRole('button', { name: 'Look at the 2' }).click()
+  await dave.getByText('1 of 2 not checked').waitFor()
+  await dave.getByRole('button', { name: 'All photos' }).click()
+  await dave.locator('.finish-bar').getByRole('button', { name: 'Send my answers' }).click()
+  await dave.locator('.summary').getByRole('button', { name: 'Send my answers' }).click()
   await dave.getByRole('heading', { name: 'Thank you, Pastor Dave.' }).waitFor()
-  await dave.getByText('You approved 27 of 30.').waitFor()
+  await dave.getByText('27 approved').waitFor()
   await shot(dave, '24-pastor-bulk-done')
 
   await team.goto(bulkUrl)
