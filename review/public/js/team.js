@@ -177,7 +177,7 @@ async function saveAll(items, onProgress) {
 const uploadsByReview = new Map()
 function uploadsFor(id) {
   if (!uploadsByReview.has(id)) {
-    uploadsByReview.set(id, { queue: [], running: new Map(), batch: { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }, nextPosition: 1, page: null })
+    uploadsByReview.set(id, { queue: [], running: new Map(), batch: { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }, nextPosition: 1, page: null, tried: new Set() })
   }
   return uploadsByReview.get(id)
 }
@@ -329,6 +329,7 @@ export async function teamRequest(app, id) {
 
   // How the RAW photos' pictures are coming along, or which wouldn't and why.
   function drawRaw() {
+    renderFooter()
     const fix = up.fixing
     const last = up.lastFix
     if (fix) {
@@ -611,9 +612,9 @@ export async function teamRequest(app, id) {
     )
   }
 
-  async function sendTo(only, heading) {
+  async function sendTo(only, heading, { anyway = false } = {}) {
     try {
-      const result = await api.post(`/api/requests/${id}/send`, { only, auto: app.can.text || app.can.email })
+      const result = await api.post(`/api/requests/${id}/send`, { only, auto: app.can.text || app.can.email, anyway })
       await reload()
       await tellDialog(app, result.results, heading)
     } catch (error) {
@@ -621,19 +622,32 @@ export async function teamRequest(app, id) {
     }
   }
 
+  // RAW photos still without their pictures, and those this page hasn't tried to make them for yet.
+  const unpictured = () => data.items.map((i) => i.current).filter((v) => v && RAW.test(v.name) && (!v.view || !v.thumb))
+  const untried = () => unpictured().filter((v) => !up.tried.has(v.id))
+
   function renderFooter() {
     const sent = Boolean(data.request.sentAt)
     const people = data.reviewers.length
     const ready = data.items.length && people
+    // Nothing goes to the pastors half done: not while files upload, nor while RAW photos get their pictures.
+    const making = Boolean(up.fixing) || untried().length > 0
+    const holding = busy() || making
     const send = h('button', {
-      type: 'button', class: 'btn btn-primary', disabled: !ready || busy(),
-      onclick: () => sendTo(null, 'Sent for review')
+      type: 'button', class: 'btn btn-primary', disabled: !ready || holding,
+      onclick: async () => {
+        const missing = unpictured().length
+        if (missing && !(await confirmBox(`Send without ${missing === 1 ? 'a picture' : 'all the pictures'}?`,
+          `${plural(missing, 'RAW photo')} didn’t get a picture, so pastors will see “can’t be shown” for ${missing === 1 ? 'it' : 'them'}. You could delete ${missing === 1 ? 'it' : 'them'} first.`, 'Send anyway'))) return
+        sendTo(null, 'Sent for review', { anyway: missing > 0 })
+      }
     }, icon('send', 20), people ? `Send to ${people === 1 ? data.reviewers[0].name : `${people} people`}` : 'Send')
     const waiting = data.reviewers.filter((p) => p.waiting)
     fill(footer,
       !sent ? send : null,
       !sent && busy() ? h('span', { class: 'muted small' }, 'Sending is ready once the uploads finish.') : null,
-      !sent && !ready && !busy() ? h('span', { class: 'muted small' }, !data.items.length ? 'Add photos or videos first.' : 'Choose who should look at it first.') : null,
+      !sent && !busy() && making ? h('span', { class: 'muted small' }, 'Sending is ready once the RAW photos have their pictures.') : null,
+      !sent && !ready && !holding ? h('span', { class: 'muted small' }, !data.items.length ? 'Add photos or videos first.' : 'Choose who should look at it first.') : null,
       sent && waiting.length ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => sendTo(waiting.map((p) => p.id), 'Reminders') }, icon('send', 20), `Remind ${waiting.length === 1 ? firstName(waiting[0].name) : `the ${waiting.length} who haven’t finished`}`) : null,
       sent ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: async () => {
         try {
@@ -704,10 +718,11 @@ export async function teamRequest(app, id) {
     drawUploading,
     soon,
     renderFooter,
+    // After uploads, or pictures made: catch up, and make pictures for any RAW photo that came without one.
     finished: () => {
       clearTimeout(reloading)
       reloading = null
-      reload().catch(problem)
+      reload().then(fixRawPictures).catch(problem)
     }
   }
   up.page = page
@@ -719,8 +734,10 @@ export async function teamRequest(app, id) {
   // storage (only the camera's JPEG inside each is fetched), three at a time while this review is open, saying
   // how far it's got, and why if one won't.
   async function fixRawPictures() {
-    const todo = data.items.map((i) => i.current).filter((v) => v && RAW.test(v.name) && (!v.view || !v.thumb))
-    if (!todo.length || up.fixing) return
+    if (up.fixing) return
+    const todo = untried()
+    if (!todo.length) return
+    for (const v of todo) up.tried.add(v.id)
     up.fixing = { done: 0, total: todo.length, failed: [] }
     const fix = up.fixing
     up.page?.drawRaw()

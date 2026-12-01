@@ -26,6 +26,10 @@ const MAX_JSON = 64 * 1024
 // Shown inline in the page. Anything else is offered as a download, so an uploaded web page can't run here.
 const INLINE = /^(image\/(jpeg|png|gif|webp|avif|heic|heif)|video\/(mp4|quicktime|webm|x-m4v)|audio\/[\w.+-]+|application\/pdf)$/i
 
+// Camera RAW files, by name (the page makes their pictures from the JPEG inside; see public/js/upload.js).
+const RAW_NAME = ['arw', 'srf', 'sr2', 'cr2', 'cr3', 'crw', 'nef', 'nrw', 'dng', 'raf', 'orf', 'rw2', 'pef', 'srw', '3fr', 'iiq', 'rwl', 'x3f']
+  .map((ext) => `lower(v.name) LIKE '%.${ext}'`).join(' OR ')
+
 const routes = []
 function route(method, path, run, who = 'signed') {
   const re = new RegExp(`^${path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}/?$`)
@@ -844,6 +848,21 @@ route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, 
   if (!reviewers.length) fail(409, 'nobody', 'Choose who should look at this first.')
   const only = Array.isArray(data.only) ? new Set(data.only) : null
   const first = !r.sent_at
+  // Nothing goes to the pastors half done: not while files are still going up (in the last few hours: an upload
+  // left behind by a closed tab doesn't hold it up for ever), nor while RAW photos are still without pictures,
+  // unless the team has seen that some won't get one and sends anyway.
+  if (first) {
+    const [[uploading], [unpictured]] = (await db.batch([
+      ['SELECT COUNT(*) AS n FROM uploads WHERE request_id = ? AND created_at > ?', r.id, new Date(Date.now() - 3 * 3600 * 1000).toISOString()],
+      [`SELECT COUNT(*) AS n FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+        WHERE i.request_id = ? AND v.has_view = 0 AND (${RAW_NAME})`, r.id]
+    ])).map((x) => x.results || [])
+    if (uploading.n) fail(409, 'still-uploading', 'Some files are still uploading. Send once they’ve finished.')
+    if (unpictured.n && !data.anyway) {
+      const one = unpictured.n === 1
+      fail(409, 'still-processing', `${unpictured.n} RAW photo${one ? ' doesn’t have its picture' : 's don’t have their pictures'} yet. Keep the review open until they’re made, then send.`)
+    }
+  }
   const at = now()
   if (first) await db.run('UPDATE requests SET sent_at = ? WHERE id = ?', at, r.id)
   const things = counted(items)

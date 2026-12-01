@@ -801,3 +801,46 @@ test('reviews delete themselves, files and all, 14 days after they were sent', a
   }
 })
 
+test('a review isn’t sent half done: not while files upload, nor while RAW photos lack pictures', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Saturday' } })
+    const put = async (name, type, pictured) => {
+      const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name, type, size: 2, kind: 'photo' } })
+      if (pictured) await lead.call('PUT', `/api/uploads/${up.id}/view`, { body: new Uint8Array([255, 216, 255, 0]), headers: { 'Content-Type': 'image/jpeg' } })
+      const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1, 2]), headers: { 'Content-Type': 'application/octet-stream' } })
+      return { up, part }
+    }
+    const jpg = await put('a.jpg', 'image/jpeg', true)
+    await lead.api('POST', `/api/uploads/${jpg.up.id}/done`, { json: { parts: [jpg.part] } })
+
+    // A file still going up holds it.
+    const going = await put('b.jpg', 'image/jpeg', true)
+    assert.equal((await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })).error, 'still-uploading')
+    await lead.api('POST', `/api/uploads/${going.up.id}/done`, { json: { parts: [going.part] } })
+
+    // A RAW photo without its picture holds it, until it has one, or the team sends anyway.
+    const raw = await put('DSC09758.ARW', 'image/x-sony-arw', false)
+    const rawDone = await lead.api('POST', `/api/uploads/${raw.up.id}/done`, { json: { parts: [raw.part] } })
+    const held = await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })
+    assert.deepEqual([held.status, held.error], [409, 'still-processing'])
+    assert.match(held.message, /^1 RAW photo doesn’t have its picture yet/)
+    await lead.call('PUT', `/api/versions/${rawDone.versionId}/view`, { body: new Uint8Array([255, 216, 255, 0]), headers: { 'Content-Type': 'image/jpeg' } })
+    assert.equal((await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })).ok, true)
+
+    // Reminders aren't held up; and a review can go with a RAW photo that won't give a picture, on purpose.
+    const r2 = await lead.api('POST', '/api/requests', { json: { title: 'Sunday' } })
+    const up2 = await lead.api('POST', `/api/requests/${r2.id}/uploads`, { json: { name: 'DSC1.NEF', type: 'application/octet-stream', size: 2, kind: 'photo' } })
+    const part2 = await lead.api('PUT', `/api/uploads/${up2.id}/part/1`, { body: new Uint8Array([1, 2]), headers: { 'Content-Type': 'application/octet-stream' } })
+    await lead.api('POST', `/api/uploads/${up2.id}/done`, { json: { parts: [part2] } })
+    assert.equal((await lead.api('POST', `/api/requests/${r2.id}/send`, { json: {} })).error, 'still-processing')
+    assert.equal((await lead.api('POST', `/api/requests/${r2.id}/send`, { json: { anyway: true } })).ok, true)
+    assert.equal((await lead.api('POST', `/api/requests/${r2.id}/send`, { json: {} })).ok, true)
+  } finally {
+    done()
+  }
+})
+
