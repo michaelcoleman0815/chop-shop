@@ -80,7 +80,7 @@ function storageLine({ used, free, keepDays }) {
   const share = free ? used / free : 0
   return h('div', { class: `storage${share > 0.8 ? ' storage-full' : ''}` },
     h('div', { class: 'row-between' },
-      h('span', { class: 'small' }, h('b', null, `Storage: ${size(used)} of ${size(free)} free`),
+      h('span', { class: 'small' }, h('b', null, `Storage: ${size(used)} used of the free ${size(free)}`),
         keepDays ? h('span', { class: 'muted' }, ` · reviews delete themselves ${keepDays} days after they’re sent`) : null)),
     h('div', { class: 'bar' }, h('i', { style: { width: `${Math.min(100, Math.round(share * 100))}%` } })),
     share > 0.8 ? h('p', { class: 'small' }, 'Nearly full. Past the free amount Cloudflare charges a little each month, so delete reviews you’ve finished with.') : null)
