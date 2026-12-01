@@ -351,13 +351,20 @@ export async function teamRequest(app, id) {
     h('div', { class: 'row', style: { 'justify-content': 'center' } },
       h('label', { class: 'btn btn-quiet', for: 'pick' }, 'Choose files'),
       canFolder ? h('label', { class: 'btn btn-quiet', for: 'pick-folder' }, 'Choose a folder') : null,
-      app.drive ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: fromDrive }, icon('cloud', 20), 'From Google Drive') : null),
+      h('button', { type: 'button', class: 'btn btn-quiet', onclick: fromDrive }, icon('cloud', 20), 'From Google Drive')),
     picker,
     folder
   )
 
   // Paste the photographer's folder link, see what's in it, bring it in.
   function fromDrive() {
+    // Not connected yet: say so, rather than hide the button and leave the team wondering where it went.
+    if (!app.drive) {
+      return dialog('Google Drive isn’t connected yet', h('div', { class: 'stack' },
+        h('p', null, 'To bring in a Drive folder by its link, the review page needs a Google key. It’s free, and whoever set up the page adds it once in Cloudflare as GOOGLE_API_KEY (the README says how).'),
+        h('p', { class: 'muted' }, 'Until then, download the folder from Drive and drag the photos in here.')),
+      { actions: [{ label: 'OK', primary: true }] })
+    }
     const dlg = h('dialog', { 'aria-labelledby': 'drive-title' })
     const input = h('input', { class: 'input', id: 'drive-link', type: 'text', inputmode: 'url', spellcheck: 'false', autocomplete: 'off', placeholder: 'https://drive.google.com/drive/folders/…' })
     const found = h('div', { class: 'stack', role: 'status' })
