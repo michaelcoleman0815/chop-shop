@@ -110,6 +110,7 @@ export function standing(item, reviewers) {
 }
 
 const SHOWS = [['all', 'All'], ['fine', 'Approved'], ['out', 'Not approved'], ['changes', 'Needs changes'], ['waiting', 'Not answered yet']]
+const SAVE_WORDS = { fine: 'approved', out: 'not approved', changes: 'needs changes', waiting: 'not answered yet' }
 
 // Saves the originals: into a folder the person picks where the browser can (Chrome and Edge on a computer),
 // otherwise one download after another.
@@ -490,10 +491,19 @@ export async function teamRequest(app, id) {
         }
       }, label, h('b', null, String(groups[k].length))))
       : null)
-    fill(saveRow, list.length > 1 || (list.length && show !== 'all')
-      ? h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => save(list) }, icon('download', 18),
-        show === 'all' ? `Download all ${list.length}` : `Download these ${list.length}`)
-      : null, saveStatus)
+    // Downloads by answer: everything, or just the approved (to post), or just the rest, named for what they get.
+    const saveButton = (key, items, primary = false) => h('button', {
+      type: 'button', class: `btn ${primary ? 'btn-primary' : 'btn-quiet'} btn-small`, onclick: () => save(items)
+    }, icon('download', 18), key === 'all' ? `Download all ${items.length}` : `Download ${SAVE_WORDS[key]} (${items.length})`)
+    const answered = sent && data.items.length > 1
+    fill(saveRow,
+      show === 'all'
+        ? [
+          list.length > 1 ? saveButton('all', list) : null,
+          ...(answered ? SHOWS.filter(([k]) => k !== 'all' && groups[k].length && groups[k].length < list.length).map(([k]) => saveButton(k, groups[k], k === 'fine')) : [])
+        ]
+        : list.length ? saveButton(show, list, show === 'fine') : null,
+      saveStatus)
     items.className = compact ? 'items compact' : 'items'
     fill(items, list.map((item) => card(item, compact)))
   }

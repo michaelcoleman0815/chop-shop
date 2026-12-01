@@ -291,8 +291,12 @@ try {
   assert.equal(await team.getByRole('button', { name: /^Needs changes/ }).textContent(), 'Needs changes1')
   await team.getByRole('button', { name: /^Not approved/ }).click()
   assert.equal(await team.locator('a.item').count(), 2)
-  await team.getByRole('button', { name: 'Download these 2' }).waitFor()
+  await team.getByRole('button', { name: 'Download not approved (2)' }).waitFor()
   await team.getByRole('button', { name: /^All/ }).click()
+  // On All, a download for everything and one for each answer.
+  for (const name of ['Download all 30', 'Download approved (27)', 'Download not approved (2)', 'Download needs changes (1)']) {
+    await team.getByRole('button', { name }).waitFor()
+  }
   await shot(team, '25-team-bulk-answers')
 
   // ---------- Straight from the photographer's Google Drive folder ----------
