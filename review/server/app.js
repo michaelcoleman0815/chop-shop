@@ -768,14 +768,15 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
   const r = await findRequest(db, params.id, me)
   const team = me.role === 'team'
   const asked = await db.first('SELECT finished_at FROM reviewers WHERE request_id = ? AND person_id = ?', r.id, me.id)
-  const [items, versions, reviewers, decisions, notes] = await db.batch([
+  const [items, versions, reviewers, decisions, notes, uploads] = await db.batch([
     ['SELECT id, kind, position, created_at FROM items WHERE request_id = ? ORDER BY position', r.id],
     [`SELECT v.* FROM versions v JOIN items i ON i.id = v.item_id WHERE i.request_id = ? ORDER BY v.number`, r.id],
     [`SELECT rv.told_at, rv.finished_at, p.id, p.name, p.role, p.phone, p.email
       FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL WHERE rv.request_id = ? ORDER BY p.name COLLATE NOCASE`, r.id],
     [`SELECT d.* FROM decisions d JOIN versions v ON v.id = d.version_id JOIN items i ON i.id = v.item_id WHERE i.request_id = ?`, r.id],
     [`SELECT n.*, p.name AS person_name, p.role AS person_role FROM notes n JOIN versions v ON v.id = n.version_id
-      JOIN items i ON i.id = v.item_id JOIN people p ON p.id = n.person_id WHERE i.request_id = ? ORDER BY n.created_at`, r.id]
+      JOIN items i ON i.id = v.item_id JOIN people p ON p.id = n.person_id WHERE i.request_id = ? ORDER BY n.created_at`, r.id],
+    ['SELECT id, name, created_at FROM uploads WHERE request_id = ? ORDER BY position', r.id]
   ]).then((results) => results.map((x) => x.results || []))
 
   const shapeNote = (n) => ({
@@ -828,7 +829,9 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
     reviewing: Boolean(asked),
     // Whether this person has finished: answered the last of a few, or pressed Send my answers on a grid.
     finished: Boolean(asked?.finished_at),
-    items: shaped
+    items: shaped,
+    // Uploads left behind (the page closed while they went up), for the team to clear and add again.
+    stalled: team ? uploads.filter((u) => Date.parse(u.created_at) < Date.now() - STALLED_MS).map((u) => ({ id: u.id, name: u.name })) : []
   })
 })
 
@@ -894,12 +897,12 @@ route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, 
   if (!reviewers.length) fail(409, 'nobody', 'Choose who should look at this first.')
   const only = Array.isArray(data.only) ? new Set(data.only) : null
   const first = !r.sent_at
-  // Nothing goes to the pastors half done: not while files are still going up (in the last few hours: an upload
-  // left behind by a closed tab doesn't hold it up for ever), nor while RAW photos are still without pictures,
+  // Nothing goes to the pastors half done: not while files are still going up (heard from in the last few minutes:
+  // an upload left behind by a closed tab doesn't hold it up), nor while RAW photos are still without pictures,
   // unless the team has seen that some won't get one and sends anyway.
   if (first) {
     const [[uploading], [unpictured]] = (await db.batch([
-      ['SELECT COUNT(*) AS n FROM uploads WHERE request_id = ? AND created_at > ?', r.id, new Date(Date.now() - 3 * 3600 * 1000).toISOString()],
+      ['SELECT COUNT(*) AS n FROM uploads WHERE request_id = ? AND created_at > ?', r.id, new Date(Date.now() - STALLED_MS).toISOString()],
       [`SELECT COUNT(*) AS n FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
         WHERE i.request_id = ? AND v.has_view = 0 AND (${RAW_NAME})`, r.id]
     ])).map((x) => x.results || [])
@@ -960,6 +963,9 @@ route('POST', '/api/requests/:id/uploads', async ({ request, env, db, params, me
   return json({ ok: true, id: uid, partSize: PART, parts: Math.ceil(size / PART) })
 }, 'team')
 
+// An upload not heard from for this long was left behind (the page was closed while it went up).
+const STALLED_MS = 5 * 60 * 1000
+
 async function findUpload(db, uid) {
   const u = await db.first('SELECT * FROM uploads WHERE id = ?', uid)
   if (!u) fail(404, 'no-upload', 'That upload was stopped. Drop the file in again.')
@@ -973,6 +979,8 @@ route('PUT', '/api/uploads/:id/part/:n', async ({ request, env, db, params }) =>
   const buffer = await bytes(request, MAX_PART)
   const multipart = files(env).resumeMultipartUpload(`v/${u.version_id}/original`, u.r2_id)
   const part = await multipart.uploadPart(n, buffer)
+  // created_at doubles as "last heard from": an upload still going keeps it fresh, part by part.
+  await db.run('UPDATE uploads SET created_at = ? WHERE id = ?', now(), u.id)
   return json({ ok: true, n: part.partNumber, etag: part.etag })
 }, 'team')
 

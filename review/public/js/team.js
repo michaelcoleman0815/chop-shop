@@ -348,6 +348,13 @@ export async function teamRequest(app, id) {
   const drawRaw = () => drawLine()
   const drawUploading = () => drawLine()
 
+  async function clearStalled() {
+    const left = data.stalled || []
+    data.stalled = []
+    drawLine()
+    await Promise.allSettled(left.map((u) => api.del(`/api/uploads/${u.id}`)))
+  }
+
   function drawLine() {
     renderAction()
     const sent = Boolean(data.request.sentAt)
@@ -371,6 +378,15 @@ export async function teamRequest(app, id) {
           up.batch.failed = []
           drawLine()
         } }, 'Never mind'))
+    }
+    // Uploads the server still has from a page closed while they went up: say so, so nothing is quietly missing.
+    if (data.stalled?.length) {
+      const n = data.stalled.length
+      const names = data.stalled.slice(0, 2).map((u) => u.name).join(', ') + (n > 2 ? ` and ${n - 2} more` : '')
+      return fill(line,
+        h('span', { class: 'line-text line-bad' }, h('b', null, `${plural(n, 'file')} didn’t finish uploading`),
+          `: ${names}. The page was closed while ${n === 1 ? 'it was' : 'they were'} going up. Add ${n === 1 ? 'it' : 'them'} again.`),
+        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: clearStalled }, 'Clear this'))
     }
     if (up.fixing) {
       const fix = up.fixing
@@ -613,9 +629,12 @@ export async function teamRequest(app, id) {
 
   async function sendReview() {
     const missing = unpictured().length
-    const told = app.can.email || app.can.text ? 'They’ll get an email' : 'You’ll get a message to send each of them'
+    const told = app.can.email || app.can.text
+      ? 'They’ll get a notification on their phone, and a text or an email'
+      : 'They’ll get a notification on their phone, and you’ll get a message to send each of them'
+    const verb = data.items.length === 1 ? 'goes' : 'go'
     const ok = await confirmBox(`Send “${data.request.title || 'this review'}”?`,
-      `${data.request.things} go to ${listWords(data.reviewers.map((p) => p.name))}. ${told}, and a notification on their phone.` +
+      `${data.request.things} ${verb} to ${listWords(data.reviewers.map((p) => p.name))}. ${told}.` +
         (missing ? ` ${plural(missing, 'RAW photo')} didn’t get a picture, so pastors will see “can’t be shown” for ${missing === 1 ? 'it' : 'them'}.` : ''),
       'Send')
     if (ok) sendTo(null, 'Sent for review', { anyway: missing > 0 })
@@ -649,7 +668,8 @@ export async function teamRequest(app, id) {
     try {
       await api.patch(`/api/requests/${id}`, { archived: !data.request.archivedAt })
       toast(data.request.archivedAt ? 'Brought back to the open reviews.' : 'Put away. Pastors won’t see it in their list any more.')
-      go(data.request.archivedAt ? `/r/${id}` : '/')
+      if (data.request.archivedAt) go(`/r/${id}`, { replace: true })
+      else go('/')
     } catch (error) {
       problem(error)
     }
@@ -733,7 +753,8 @@ export async function teamRequest(app, id) {
     const changes = said.filter((d) => d.verdict === 'changes').length
     const out = said.filter((d) => d.verdict === 'out').length
     const open = v.notes.filter((n) => !n.done).length
-    const waiting = data.reviewers.length - good - changes - out
+    // Still to answer: the people asked now. Someone removed from the list keeps their answers but isn't waited on.
+    const waiting = data.reviewers.filter((p) => !said.some((d) => d.by === p.id)).length
     const sent = Boolean(data.request.sentAt)
     const marks = !sent
       ? h('span', { class: 'muted small' }, `${kindWord(item.kind)} · ${size(v.size || 0)}`)
@@ -757,7 +778,10 @@ export async function teamRequest(app, id) {
     const sent = Boolean(data.request.sentAt)
     const compact = data.items.length > 24
     const groups = groupsOf()
-    if (show !== 'all' && !groups[show].length) show = 'all'
+    if (show !== 'all' && !groups[show].length) {
+      show = 'all'
+      if (location.pathname === `/r/${id}` && location.search.includes('show=')) history.replaceState(null, '', `/r/${id}`)
+    }
     const list = groups[show]
     fill(count, data.items.length ? ` (${data.request.things})` : '')
     // Tabs by answer, once pastors have it: each says how many, and the download follows the tab.
@@ -1002,7 +1026,8 @@ export async function teamItem(app, id, itemId) {
     h('span', { class: 'muted small keys-hint' }, '← → to move')) : null
   const keys = (event) => {
     if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable) return
+    if (/^(INPUT|TEXTAREA|SELECT|VIDEO|AUDIO)$/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable) return
+    if (event.target?.closest?.('video, audio')) return
     if (document.querySelector('dialog[open]')) return
     if (event.key === 'ArrowLeft' && before) go(`/r/${id}/i/${before.id}${showQuery}`)
     else if (event.key === 'ArrowRight' && after) go(`/r/${id}/i/${after.id}${showQuery}`)

@@ -12,6 +12,7 @@ export function recorder({ max = 180, onChange = () => {} } = {}) {
   const el = h('div', { class: 'voice' })
   let take = null
   let live = null
+  let dropping = false
 
   const show = (...kids) => fill(el, ...kids)
 
@@ -48,6 +49,10 @@ export function recorder({ max = 180, onChange = () => {} } = {}) {
       clearInterval(timer)
       for (const track of stream.getTracks()) track.stop()
       live = null
+      if (dropping) {
+        dropping = false
+        return idle()
+      }
       const seconds = Math.round(((performance.now() - began) / 1000) * 10) / 10
       const blob = new Blob(chunks, { type: (rec.mimeType || type || 'audio/webm').split(';')[0] })
       if (!blob.size) return idle('Nothing was recorded. Try again.')
@@ -89,6 +94,15 @@ export function recorder({ max = 180, onChange = () => {} } = {}) {
     value: () => take,
     recording: () => Boolean(live),
     clear,
+    // Stops a recording in progress and throws it away.
+    cancel() {
+      if (live) {
+        dropping = true
+        if (live.rec.state !== 'inactive') live.rec.stop()
+      } else {
+        clear()
+      }
+    },
     // Stops a recording in progress; resolves once the note is ready to send.
     stop() {
       if (!live) return Promise.resolve()

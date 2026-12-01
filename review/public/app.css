@@ -596,12 +596,12 @@ dialog.lightbox::backdrop { background: var(--color-stage); }
    tabs under it on a computer; and on a phone, the next step at the bottom, in reach of a thumb. */
 .review-page { padding-top: 0; }
 .rbar {
-  position: sticky; top: calc(65px + env(safe-area-inset-top, 0px)); z-index: 40;
+  position: sticky; top: calc(65px + env(safe-area-inset-top, 0px)); z-index: 50;
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0 calc(-1 * var(--gutter)); padding: 14px var(--gutter) 12px;
   background: var(--color-paper); border-bottom: 1px solid var(--color-rule);
 }
 .rbar-row { display: flex; align-items: center; gap: 10px; min-height: 52px; }
-.rbar-back { margin-left: -8px; }
+.rbar-back { margin-left: -8px; flex: none; width: 44px; min-width: 44px; }
 .rbar-title {
   flex: 1 1 auto; min-width: 0; margin: 0;
   font-size: clamp(1.375rem, 1.1vw + 1rem, 1.75rem); line-height: 1.15; letter-spacing: -0.03em;
@@ -688,6 +688,7 @@ dialog.lightbox::backdrop { background: var(--color-stage); }
   min-width: 260px; padding: 6px; border-radius: var(--radius-lg); background: var(--color-card); box-shadow: var(--shadow-float), 0 0 0 1px var(--color-rule);
 }
 .menu-list.menu-start { right: auto; left: 0; }
+.menu-list { max-height: calc(100dvh - 160px); overflow-y: auto; overscroll-behavior: contain; }
 .menu-list { max-width: calc(100vw - 2 * var(--gutter)); }
 .menu-list button {
   display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border: 0; border-radius: var(--radius-sm);

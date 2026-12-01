@@ -8,7 +8,7 @@
 // Either size ends the same way: what was approved, what needs changes and what hasn't been looked at, with a
 // way to look at those, then Send my answers.
 
-import { h, icon, api, link, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl, confirmBox, backCloses } from './ui.js'
+import { h, icon, api, link, go, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl, confirmBox, backCloses } from './ui.js'
 import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
 import { recorder } from './voice.js'
@@ -71,7 +71,10 @@ export async function pastorHome(app) {
 // What should change on one item, opened by Needs changes: typed words or a voice note (Save note waits for one
 // of them), and the spot, if it helps, through Show the spot. Cancel puts everything back as it was. Below it,
 // the notes already saved. The single view and the full-screen one both use it.
-function changeBox(app, item, view, { onChange = () => {}, track = (p) => p } = {}) {
+// A newer version of this one went up while it was open: answers to the old one are refused.
+const newerVersion = (error) => error?.code === 'old-version'
+
+function changeBox(app, item, view, { onChange = () => {}, track = (p) => p, onNewer = null } = {}) {
   const word = kindWord(item.kind)
   let spot = null
   const NEED = 'Type what should change, or record a voice note.'
@@ -138,8 +141,7 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p } = 
   }
 
   function close() {
-    if (voice.recording()) voice.stop().then(() => voice.clear())
-    else voice.clear()
+    voice.cancel()
     words.value = ''
     unmark()
     view.point(false)
@@ -210,7 +212,8 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p } = 
       toast('Note saved')
       return true
     } catch (error) {
-      problem(error)
+      if (newerVersion(error) && onNewer) onNewer()
+      else problem(error)
       return false
     } finally {
       ready()
@@ -255,6 +258,13 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p } = 
 
   drawNotes()
   ready()
+  // Words typed and not saved yet: leaving or reloading the page asks first.
+  const unsaved = (event) => {
+    if (composer.hidden || !has()) return
+    event.preventDefault()
+    event.returnValue = ''
+  }
+  window.addEventListener('beforeunload', unsaved)
   return {
     composer,
     notes,
@@ -269,7 +279,10 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p } = 
     nudge,
     // Something typed or recorded that hasn't gone yet. A spot on its own isn't a note.
     draft: () => !composer.hidden && has(),
-    stop: () => voice.stop()
+    stop: () => {
+      window.removeEventListener('beforeunload', unsaved)
+      return voice.stop()
+    }
   }
 }
 
@@ -289,6 +302,18 @@ export async function pastorReview(app, id, itemId) {
   // Once the answers are sent, one without a check is not approved; before, it just hasn't been looked at.
   const unanswered = () => (sent ? 'out' : null)
   const notYet = 'not answered'
+  const base = location.pathname.startsWith('/review/') ? `/review/${id}` : `/r/${id}`
+
+  // A newer version went up while this was open: show the review again as it is now.
+  let reloading = false
+  function newer() {
+    if (reloading) return
+    reloading = true
+    toast('There’s a newer version of this one. Here it is.')
+    stopCurrent()
+    stopCurrent = () => {}
+    go(location.pathname, { replace: true })
+  }
 
   if (!data.reviewing || !items.length) {
     root.append(link('/', { class: 'back' }, icon('left', 20), 'All reviews'),
@@ -320,12 +345,14 @@ export async function pastorReview(app, id, itemId) {
     setVerdict(item, verdict)
     redraw()
     try {
-      await track(api.put(`/api/versions/${item.current.id}/decision`, { verdict }))
+      const result = await track(api.put(`/api/versions/${item.current.id}/decision`, { verdict }))
+      sent = result.finished
       return true
     } catch (error) {
       setVerdict(item, was)
       redraw()
-      problem(error)
+      if (newerVersion(error)) newer()
+      else problem(error)
       return false
     }
   }
@@ -354,7 +381,7 @@ export async function pastorReview(app, id, itemId) {
     const item = items[i]
     const word = kindWord(item.kind)
     const at = Math.max(0, order.indexOf(i))
-    history.replaceState(null, '', `/r/${id}/${item.id}`)
+    history.replaceState(null, '', `${base}/${item.id}`)
     let timer = null
     let box = null
     const view = viewer(item, { onPoint: (p) => box.mark(p), onPin: (p) => box.light(p.id) })
@@ -364,7 +391,7 @@ export async function pastorReview(app, id, itemId) {
       fill(answers, answerButtons(item, box, { approve, changes }))
       fill(progress, h('span', { class: 'count' }, `${capital(word)} ${i + 1} of ${items.length}`), dots(i))
     }
-    box = changeBox(app, item, view, { onChange: reflect, track })
+    box = changeBox(app, item, view, { onChange: reflect, track, onNewer: newer })
     // Set when this item is no longer on screen: a save that comes back late doesn't move anything on.
     let gone = false
     let moving = false
@@ -439,7 +466,7 @@ export async function pastorReview(app, id, itemId) {
   }
 
   function summary() {
-    history.replaceState(null, '', `/r/${id}`)
+    history.replaceState(null, '', base)
     const t = tally()
     const left = everyIndex().filter((k) => !verdictOf(items[k]))
     const send = h('button', { type: 'button', class: 'btn btn-primary btn-tall', onclick: () => sendAnswers(send) }, icon('send', 20), 'Send my answers')
@@ -489,7 +516,7 @@ export async function pastorReview(app, id, itemId) {
   function thanks() {
     stopCurrent()
     stopCurrent = () => {}
-    history.replaceState(null, '', `/r/${id}`)
+    history.replaceState(null, '', base)
     const t = tally()
     fill(root,
       h('div', { class: 'thanks' },
@@ -502,7 +529,7 @@ export async function pastorReview(app, id, itemId) {
           : h('div', { class: 'grid-thumbs' }, items.map((item, k) => {
             const v = verdictOf(item)
             return h('a', {
-              href: `/r/${id}/${item.id}`,
+              href: `${base}/${item.id}`,
               'aria-label': `${capital(kindWord(item.kind))} ${k + 1}: ${v === 'approved' ? 'approved' : v === 'changes' ? 'needs changes' : 'not approved'}`,
               onclick: (event) => {
                 event.preventDefault()
@@ -560,7 +587,8 @@ export async function pastorReview(app, id, itemId) {
     button.disabled = true
     try {
       await Promise.allSettled([...saving])
-      await api.post(`/api/requests/${id}/all`, { do: what })
+      // Unchecking everything after sending opens the review again: the server says where it stands.
+      sent = (await api.post(`/api/requests/${id}/all`, { do: what })).finished
       for (const item of items) {
         const v = verdictOf(item)
         if (what === 'check' && !v) setVerdict(item, 'approved')
@@ -593,7 +621,7 @@ export async function pastorReview(app, id, itemId) {
   function showGrid() {
     stopCurrent()
     stopCurrent = () => {}
-    history.replaceState(null, '', `/r/${id}`)
+    history.replaceState(null, '', base)
     tiles.clear()
     const photos = items.every((i) => i.kind === 'photo')
     fill(root,
@@ -630,11 +658,11 @@ export async function pastorReview(app, id, itemId) {
       clearTimeout(timer)
       const item = current()
       view = viewer(item, { maxHeight: 0.56, onPoint: (p) => box.mark(p), onPin: (p) => box.light(p.id) })
-      box = changeBox(app, item, view, { onChange: () => refresh(item), track })
+      box = changeBox(app, item, view, { onChange: () => refresh(item), track, onNewer: newer })
       fill(dlg,
         h('div', { class: 'lb-top' },
           h('button', { type: 'button', class: 'btn btn-plain lb-close', onclick: () => close() }, icon('grid', 20), 'All photos'),
-          h('span', { class: 'lb-count' }, order ? `${pos + 1} of ${list.length} ${notYet}` : `${pos + 1} of ${list.length}`)),
+          h('span', { class: 'lb-count' }, order ? `${pos + 1} of ${list.length} to look at` : `${pos + 1} of ${list.length}`)),
         h('div', { class: 'lb-stage' },
           view.el,
           pos > 0 ? h('button', { type: 'button', class: 'lb-arrow lb-prev', 'aria-label': 'Previous', onclick: () => step(-1) }, icon('left', 24)) : null,

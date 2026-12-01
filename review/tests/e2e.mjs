@@ -347,7 +347,7 @@ try {
   await dave.getByText('2 photos are not answered. If you send now, they won’t go out.').waitFor()
   await shot(dave, '23a-pastor-summary')
   await dave.getByRole('button', { name: 'Look at the 2' }).click()
-  await dave.getByText('1 of 2 not answered').waitFor()
+  await dave.getByText('1 of 2 to look at').waitFor()
   await dave.getByRole('button', { name: 'All photos' }).click()
   await dave.locator('.lightbox').waitFor({ state: 'detached' })
   await dave.waitForTimeout(300) // its step comes off the history
@@ -379,6 +379,24 @@ try {
   await team.locator('.rbar').getByRole('button', { name: 'Download 27 approved' }).waitFor()
   await team.getByRole('button', { name: 'Download all 30' }).waitFor()
   await shot(team, '25-team-bulk-answers')
+
+  // Dave changes his mind after sending: unchecking opens the review again, and it isn't Done until he sends
+  // again. Meanwhile the team sees him as not finished, with Remind as the next step.
+  await dave.getByRole('button', { name: 'Look at them again' }).click()
+  await dave.getByRole('button', { name: 'Uncheck all' }).click()
+  await dave.getByText('0 of 30').waitFor()
+  await dave.getByRole('button', { name: 'Check all' }).click()
+  await dave.getByText('27 of 30').waitFor()
+  await dave.locator('.finish-bar').getByRole('button', { name: 'Send my answers' }).waitFor()
+  assert.equal(await dave.locator('.finish-bar').getByRole('button', { name: 'Done' }).count(), 0)
+  await team.reload()
+  await team.locator('.progress-chip', { hasText: 'Pastor Dave' }).getByText('30 of 30').waitFor()
+  await team.locator('.rbar').getByRole('button', { name: 'Remind Pastor Dave' }).waitFor()
+  await dave.locator('.finish-bar').getByRole('button', { name: 'Send my answers' }).click()
+  await dave.getByRole('heading', { name: 'Thank you, Pastor Dave.' }).waitFor()
+  await team.reload()
+  await team.locator('.progress-chip', { hasText: 'Pastor Dave' }).getByText('Done').waitFor()
+  await team.locator('.rbar').getByRole('button', { name: 'Download 27 approved' }).waitFor()
 
   // ---------- Straight from the photographer's Google Drive folder ----------
   await team.goto(base)

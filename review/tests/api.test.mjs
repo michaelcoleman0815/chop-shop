@@ -1038,3 +1038,31 @@ test('a Home Screen sign-in link stops working once another of them has signed t
     done()
   }
 })
+
+test('an upload left behind by a closed page doesn’t hold up sending, and the team is told about it', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Sunday' } })
+    const one = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name: 'a.jpg', type: 'image/jpeg', size: 4, kind: 'photo' } })
+    const part = await lead.api('PUT', `/api/uploads/${one.id}/part/1`, { body: new Uint8Array([1, 2, 3, 4]), headers: { 'Content-Type': 'application/octet-stream' } })
+    await lead.api('POST', `/api/uploads/${one.id}/done`, { json: { parts: [part] } })
+    // A big one started, a part went up, then the page closed.
+    const big = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name: 'sermon.mov', type: 'video/quicktime', size: 20 * 1024 * 1024, kind: 'video' } })
+    await lead.api('PUT', `/api/uploads/${big.id}/part/1`, { body: new Uint8Array(big.partSize), headers: { 'Content-Type': 'application/octet-stream' } })
+    assert.deepEqual((await lead.api('GET', `/api/requests/${r.id}`)).stalled, [], 'still going')
+    const early = await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })
+    assert.equal(early.error, 'still-uploading')
+
+    // Six minutes on, nothing more has arrived: it's left behind.
+    await env.DB.prepare('UPDATE uploads SET created_at = ? WHERE id = ?').bind(new Date(Date.now() - 6 * 60 * 1000).toISOString(), big.id).run()
+    assert.deepEqual((await lead.api('GET', `/api/requests/${r.id}`)).stalled, [{ id: big.id, name: 'sermon.mov' }])
+    assert.equal((await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })).ok, true)
+    assert.equal((await lead.api('DELETE', `/api/uploads/${big.id}`)).ok, true)
+    assert.deepEqual((await lead.api('GET', `/api/requests/${r.id}`)).stalled, [])
+  } finally {
+    done()
+  }
+})
