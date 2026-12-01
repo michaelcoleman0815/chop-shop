@@ -1,13 +1,13 @@
 // What the media team sees: every review and where it stands, a page per review to drop files in and send
 // it, a page per photo or video with every answer and note, and the list of people.
 
-import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill } from './ui.js'
+import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill, menu } from './ui.js'
 import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
 import { upload, dropped, usable, keepAwake, patiently, RAW } from './upload.js'
 import { answeredMarks } from './pastor.js'
 
-const STATUS = { draft: 'Not sent yet', waiting: 'Waiting for answers', changes: 'Needs changes', approved: 'Ready to post' }
+const STATUS = { draft: 'Not sent yet', waiting: 'With pastors', changes: 'Needs changes', approved: 'Ready to post' }
 const pill = (status) => h('span', { class: `pill pill-${status}` }, STATUS[status])
 
 // When a review deletes itself (config.keepDays after it was sent, or started), in words: "in 11 days".
@@ -184,8 +184,11 @@ function uploadsFor(id) {
 
 export async function teamRequest(app, id) {
   let [data, { people }] = await Promise.all([api.get(`/api/requests/${id}`), api.get('/api/people')])
-  const root = h('main', { class: 'page wide stack-lg', id: 'main' })
-  let show = 'all'
+  const root = h('main', { class: 'page wide review-page', id: 'main' })
+  // The tab and the photo just looked at come from the address, so going back lands where you were.
+  const query = new URLSearchParams(location.search)
+  let show = SHOWS.some(([k]) => k === query.get('show')) ? query.get('show') : 'all'
+  const returnTo = query.get('at')
 
   const reload = async () => {
     data = await api.get(`/api/requests/${id}`)
@@ -228,13 +231,9 @@ export async function teamRequest(app, id) {
   up.nextPosition = Math.max(up.nextPosition, Math.max(0, ...data.items.map((i) => i.position || 0)) + 1)
   let reloading = null
   const busy = () => running.size + queue.length > 0
-  const uploadingBar = h('i')
-  const uploadingText = h('span', { class: 'small' })
-  const uploadingActions = h('div', { class: 'row' })
-  const rawBox = h('div', { class: 'uploading', hidden: true, role: 'status' })
-  const uploadingBox = h('div', { class: 'uploading', hidden: true, role: 'status' },
-    h('div', { class: 'row-between' }, uploadingText, uploadingActions),
-    h('div', { class: 'bar' }, uploadingBar))
+  // One line under the review's name says what's happening: files going up, RAW pictures being made, what's
+  // missing before it can be sent, or how far each pastor has got.
+  const line = h('div', { class: 'rbar-line', role: 'status' })
 
   // The grid catches up every couple of seconds while photos arrive, and once at the end.
   function soon() {
@@ -327,48 +326,71 @@ export async function teamRequest(app, id) {
     queueUp(again, from)
   }
 
-  // How the RAW photos' pictures are coming along, or which wouldn't and why.
-  function drawRaw() {
-    renderFooter()
-    const fix = up.fixing
-    const last = up.lastFix
-    if (fix) {
-      rawBox.hidden = false
-      fill(rawBox, h('b', null, `Making pictures for the RAW photos: ${fix.done} of ${fix.total}`),
-        h('div', { class: 'bar' }, h('i', { style: { width: `${Math.round((fix.done / fix.total) * 100)}%` } })))
-    } else if (last?.failed.length) {
-      rawBox.hidden = false
-      fill(rawBox,
-        h('b', null, `${plural(last.failed.length, 'RAW photo')} didn’t get a picture`),
-        h('p', { class: 'small' }, `${last.failed[0].name}: ${last.failed[0].why}`),
-        h('p', { class: 'muted small' }, 'Send a screenshot of this to whoever set the page up.'))
-    } else {
-      rawBox.hidden = true
-    }
-  }
+  const drawRaw = () => drawLine()
+  const drawUploading = () => drawLine()
 
-  function drawUploading() {
-    if (!busy() && !up.batch.failed.length) {
-      uploadingBox.hidden = true
-      return
-    }
-    uploadingBox.hidden = false
-    const moving = [...running.values()].reduce((sum, e) => sum + e.fraction * e.size, 0)
-    const fraction = up.batch.bytes ? Math.min(1, (up.batch.doneBytes + moving) / up.batch.bytes) : 0
-    uploadingBar.style.setProperty('width', `${Math.round(fraction * 100)}%`)
+  function drawLine() {
+    renderAction()
+    const sent = Boolean(data.request.sentAt)
+    const goes = goesIn(data.request, app.keepDays)
+    const soon = goes?.soon ? h('span', { class: 'goes-soon' }, `Deletes itself ${goes.words}`) : null
     if (busy()) {
-      fill(uploadingText, h('b', null, `${up.batch.from === 'drive' ? 'Bringing in from Google Drive' : 'Uploading'}: ${up.batch.done} of ${up.batch.total}`), h('span', { class: 'muted' }, ` · ${size(up.batch.doneBytes + moving)} of ${size(up.batch.bytes)}`))
-      fill(uploadingActions, h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: stopAll }, 'Stop'))
-    } else {
-      const names = up.batch.failed.slice(0, 3).map(jobName).join(', ') + (up.batch.failed.length > 3 ? ` and ${up.batch.failed.length - 3} more` : '')
-      fill(uploadingText, h('b', null, `${plural(up.batch.failed.length, 'file')} didn’t ${up.batch.from === 'drive' ? 'come in' : 'upload'}`), h('span', { class: 'muted' }, `: ${names}. ${up.batch.failed[0].message}`))
-      fill(uploadingActions,
+      const moving = [...running.values()].reduce((sum, e) => sum + e.fraction * e.size, 0)
+      const fraction = up.batch.bytes ? Math.min(1, (up.batch.doneBytes + moving) / up.batch.bytes) : 0
+      return fill(line,
+        h('span', { class: 'line-text' }, h('b', null, `${up.batch.from === 'drive' ? 'Bringing in from Google Drive' : 'Uploading'}: ${up.batch.done} of ${up.batch.total}`),
+          h('span', { class: 'muted' }, ` · ${size(up.batch.doneBytes + moving)} of ${size(up.batch.bytes)}`)),
+        h('span', { class: 'line-bar' }, h('i', { style: { width: `${Math.round(fraction * 100)}%` } })),
+        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: stopAll }, 'Stop'))
+    }
+    if (up.batch.failed.length) {
+      const names = up.batch.failed.slice(0, 2).map(jobName).join(', ') + (up.batch.failed.length > 2 ? ` and ${up.batch.failed.length - 2} more` : '')
+      return fill(line,
+        h('span', { class: 'line-text line-bad' }, h('b', null, `${plural(up.batch.failed.length, 'file')} didn’t ${up.batch.from === 'drive' ? 'come in' : 'upload'}`), `: ${names}. ${up.batch.failed[0].message}`),
         h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: retry }, icon('refresh', 18), 'Try again'),
         h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => {
           up.batch.failed = []
-          drawUploading()
+          drawLine()
         } }, 'Never mind'))
     }
+    if (up.fixing) {
+      const fix = up.fixing
+      return fill(line,
+        h('span', { class: 'line-text' }, h('b', null, `Making pictures for the RAW photos: ${fix.done} of ${fix.total}`)),
+        h('span', { class: 'line-bar' }, h('i', { style: { width: `${Math.round((fix.done / fix.total) * 100)}%` } })))
+    }
+    const failedRaw = up.lastFix?.failed || []
+    if (failedRaw.length && unpictured().length) {
+      return fill(line,
+        h('span', { class: 'line-text line-bad' }, h('b', null, `${plural(failedRaw.length, 'RAW photo')} didn’t get a picture.`),
+          ' Pastors will see “can’t be shown” for ', failedRaw.length === 1 ? 'it' : 'them', ': delete ', failedRaw.length === 1 ? 'it' : 'them', ' from the review, or send anyway.'),
+        h('details', { class: 'line-why' }, h('summary', null, 'Why'), h('p', { class: 'small' }, `${failedRaw[0].name}: ${failedRaw[0].why}`)))
+    }
+    if (!sent) {
+      return fill(line, h('span', { class: 'line-text muted' },
+        !data.items.length ? 'Add the photos and videos, choose who should look, then send.'
+          : !data.reviewers.length ? `${data.request.things}. Choose who should look at ${data.items.length === 1 ? 'it' : 'them'}, below.`
+            : `${data.request.things}, ready to send to ${listWords(data.reviewers.map((p) => p.name))}.`), soon)
+    }
+    // Sent: each pastor, how far they've got.
+    const total = data.items.length
+    return fill(line,
+      h('span', { class: 'progress' }, data.reviewers.map((p) => {
+        const done = total - p.waiting
+        return h('span', { class: 'progress-chip', title: p.toldAt ? `Told ${ago(p.toldAt)}` : 'Not told yet' },
+          h('b', null, firstName(p.name)),
+          h('span', { class: 'mini-bar' }, h('i', { style: { width: `${total ? Math.round((done / total) * 100) : 0}%` } })),
+          h('span', { class: 'muted' }, p.waiting ? `${done} of ${total}` : 'Done'),
+          p.changes ? h('span', { class: 'mark-pill pill-changes' }, icon('pencil'), String(p.changes)) : null)
+      })),
+      soon)
+  }
+
+  // "Pastor Dave", "Pastor Dave and Pastor Ruth", "Pastor Dave, Pastor Ruth and Zoe", or "4 people".
+  function listWords(names) {
+    const short = names.map((n) => firstName(n))
+    if (short.length > 3) return `${short.length} people`
+    return short.length > 1 ? `${short.slice(0, -1).join(', ')} and ${short.at(-1)}` : short[0] || ''
   }
 
   const warn = (event) => {
@@ -390,7 +412,7 @@ export async function teamRequest(app, id) {
   const canFolder = 'webkitdirectory' in folder
   const drop = h('div', { class: 'drop' },
     icon('upload'),
-    h('p', { class: 'drop-title' }, canFolder ? 'Drag photos and videos here, or a whole folder' : 'Drag photos and videos here'),
+    h('p', { class: 'drop-title' }, canFolder ? 'Drop photos and videos anywhere here, or a whole folder' : 'Add photos and videos'),
     h('p', { class: 'muted small' }, `Photos, videos and PDFs, up to ${app.maxUploadMB >= 1000 ? `${Math.round(app.maxUploadMB / 1000)} GB` : `${app.maxUploadMB} MB`} each. They stay in the order the camera named them.`),
     h('div', { class: 'row', style: { 'justify-content': 'center' } },
       h('label', { class: 'btn btn-quiet', for: 'pick' }, 'Choose files'),
@@ -470,26 +492,223 @@ export async function teamRequest(app, id) {
     dlg.showModal()
     input.focus()
   }
-  for (const type of ['dragenter', 'dragover']) drop.addEventListener(type, (event) => {
-    event.preventDefault()
-    drop.classList.add('over')
+  // Files dropped anywhere on the window go into this review.
+  const overlay = h('div', { class: 'drop-overlay', hidden: true, 'aria-hidden': 'true' },
+    h('div', null, icon('upload', 40), h('p', null, 'Drop to add them to this review')))
+  let dragDepth = 0
+  const hasFiles = (event) => [...(event.dataTransfer?.types || [])].includes('Files')
+  const dragging = {
+    dragenter: (event) => {
+      if (!hasFiles(event)) return
+      event.preventDefault()
+      dragDepth += 1
+      overlay.hidden = false
+    },
+    dragover: (event) => {
+      if (hasFiles(event)) event.preventDefault()
+    },
+    dragleave: (event) => {
+      if (!hasFiles(event)) return
+      dragDepth = Math.max(0, dragDepth - 1)
+      if (!dragDepth) overlay.hidden = true
+    },
+    drop: (event) => {
+      if (!hasFiles(event)) return
+      event.preventDefault()
+      dragDepth = 0
+      overlay.hidden = true
+      dropped(event.dataTransfer).then(add, problem)
+    }
+  }
+  for (const [type, run] of Object.entries(dragging)) window.addEventListener(type, run)
+
+  // ---------- The review bar: its name, where it stands, and the one thing to do next ----------
+
+  const heading = h('h1', { class: 'rbar-title' })
+  function drawTitle(editing = !data.request.title) {
+    if (editing) {
+      fill(heading, title)
+      requestAnimationFrame(() => title.focus())
+    } else {
+      fill(heading, h('button', { type: 'button', class: 'title-button', title: 'Rename it', onclick: () => drawTitle(true) },
+        title.value.trim() || data.request.title || 'Untitled review'))
+    }
+  }
+  title.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      title.blur()
+    } else if (event.key === 'Escape') {
+      title.value = data.request.title
+      title.blur()
+    }
   })
-  for (const type of ['dragleave', 'drop']) drop.addEventListener(type, () => drop.classList.remove('over'))
-  drop.addEventListener('drop', (event) => {
-    event.preventDefault()
-    dropped(event.dataTransfer).then(add, problem)
-  })
+  title.addEventListener('blur', () => setTimeout(() => {
+    if (title.value.trim() && document.activeElement !== title) drawTitle(false)
+  }, 0))
+
+  const statusSlot = h('span', { class: 'rbar-status' })
+  const actionSlot = h('div', { class: 'rbar-action' })
+  // On a phone the next step sits at the bottom, in reach of a thumb, as the pastors' Send does.
+  const dock = h('div', { class: 'rbar-dock' })
+  const back = link(data.request.archivedAt ? '/?archived=1' : '/', { class: 'btn btn-quiet btn-icon rbar-back', 'aria-label': 'All reviews', title: 'All reviews' }, icon('left', 22))
+  const more = menu('More for this review', menuItems)
+  const bar = h('header', { class: 'rbar' },
+    h('div', { class: 'rbar-row' }, back, heading, statusSlot, actionSlot, more),
+    line)
+
+  function statusOf() {
+    if (!data.request.sentAt) return 'draft'
+    if (data.reviewers.some((p) => p.waiting > 0)) return 'waiting'
+    if (data.reviewers.some((p) => p.changes)) return 'changes'
+    return 'approved'
+  }
+
+  // The one thing to do next: add photos, send it, remind whoever hasn't finished, or take the cleared ones.
+  function nextStep() {
+    const sent = Boolean(data.request.sentAt)
+    if (!sent) {
+      if (!data.items.length) return { label: 'Add photos', icon: 'upload', run: () => picker.click() }
+      const holding = busy() || Boolean(up.fixing) || untried().length > 0
+      return {
+        label: data.reviewers.length ? `Send to ${listWords(data.reviewers.map((p) => p.name))}` : 'Send',
+        icon: 'send', disabled: !data.reviewers.length || holding, run: sendReview
+      }
+    }
+    const waiting = data.reviewers.filter((p) => p.waiting)
+    if (waiting.length) {
+      return { label: waiting.length === 1 ? `Remind ${firstName(waiting[0].name)}` : `Remind the ${waiting.length}`, icon: 'send', quiet: true, run: () => sendTo(waiting.map((p) => p.id), 'Reminders') }
+    }
+    const cleared = groupsOf().fine
+    if (cleared.length) return { label: `Download ${cleared.length} approved`, icon: 'download', run: () => save(cleared) }
+    return null
+  }
+
+  function renderAction() {
+    fill(statusSlot, pill(statusOf()))
+    const step = nextStep()
+    const button = () => step ? h('button', {
+      type: 'button', class: `btn ${step.quiet ? 'btn-quiet' : 'btn-primary'}`, disabled: Boolean(step.disabled), onclick: step.run
+    }, icon(step.icon, 20), step.label) : null
+    fill(actionSlot, button())
+    fill(dock, button())
+    dock.hidden = !step
+  }
+
+  async function sendReview() {
+    const missing = unpictured().length
+    const told = app.can.email || app.can.text ? 'They’ll get an email' : 'You’ll get a message to send each of them'
+    const ok = await confirmBox(`Send “${data.request.title || 'this review'}”?`,
+      `${data.request.things} go to ${listWords(data.reviewers.map((p) => p.name))}. ${told}, and a notification on their phone.` +
+        (missing ? ` ${plural(missing, 'RAW photo')} didn’t get a picture, so pastors will see “can’t be shown” for ${missing === 1 ? 'it' : 'them'}.` : ''),
+      'Send')
+    if (ok) sendTo(null, 'Sent for review', { anyway: missing > 0 })
+  }
+
+  // The less frequent things, behind ⋯.
+  function menuItems() {
+    const sent = Boolean(data.request.sentAt)
+    const goes = goesIn(data.request, app.keepDays)
+    const day = goes && new Date(Date.parse(data.request.sentAt || data.request.createdAt) + app.keepDays * 24 * 3600 * 1000)
+      .toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+    const list = [
+      { label: 'Add photos and videos', icon: 'upload', run: () => picker.click() },
+      canFolder ? { label: 'Add a whole folder', icon: 'folder', run: () => folder.click() } : null,
+      { label: 'From Google Drive', icon: 'cloud', run: fromDrive },
+      '-',
+      sent ? { label: data.request.note ? 'Edit the note for pastors' : 'Add a note for pastors', icon: 'edit', run: editNote } : null,
+      sent ? { label: 'Ask someone else', icon: 'people', run: askSomeoneElse } : null,
+      data.reviewing ? { label: 'Review it yourself', icon: 'eye', run: () => go(`/review/${id}`) } : null,
+      sent && data.items.length ? { label: `Download all ${data.items.length}`, icon: 'download', run: () => save(data.items) } : null,
+      '-',
+      sent ? { label: data.request.archivedAt ? 'Bring back' : 'Put away', icon: 'archive', run: putAway } : null,
+      { label: 'Delete this review', icon: 'trash', danger: true, run: deleteReview },
+      goes ? { note: `Deletes itself ${goes.words === 'today' || goes.words === 'tomorrow' ? goes.words : `on ${day}`}, to keep storage free.` } : null
+    ].filter(Boolean)
+    // No rule at the start or end, nor two together.
+    return list.filter((item, k) => item !== '-' || (k > 0 && k < list.length - 1 && list[k - 1] !== '-' && !list[k + 1]?.note))
+  }
+
+  async function putAway() {
+    try {
+      await api.patch(`/api/requests/${id}`, { archived: !data.request.archivedAt })
+      toast(data.request.archivedAt ? 'Brought back to the open reviews.' : 'Put away. Pastors won’t see it in their list any more.')
+      go(data.request.archivedAt ? `/r/${id}` : '/')
+    } catch (error) {
+      problem(error)
+    }
+  }
+
+  async function deleteReview() {
+    const name = data.request.title ? `“${data.request.title}”` : 'this review'
+    const what = data.items.length ? `${data.request.things}, and every answer and note,` : 'It'
+    if (!(await confirmBox(`Delete ${name}?`, `${what} ${data.items.length ? 'go' : 'goes'} with it. This can’t be undone.`, 'Delete it', { danger: true }))) return
+    try {
+      stopAll()
+      await api.del(`/api/requests/${id}`)
+      toast(`Deleted ${name}.`)
+      go('/')
+    } catch (error) {
+      problem(error)
+    }
+  }
+
+  // The note pastors see at the top of the review, once it's sent: changed here, in a box of its own.
+  async function editNote() {
+    const box = h('textarea', { class: 'textarea', rows: 4, maxlength: '2000', 'aria-label': 'The note for the pastors' })
+    box.value = data.request.note
+    setTimeout(() => box.focus(), 50)
+    await dialog(data.request.note ? 'Edit the note for pastors' : 'A note for the pastors', h('div', { class: 'stack' },
+      box, h('p', { class: 'hint' }, 'They see it at the top of the review, the next time they open it.')), {
+      actions: [{ label: 'Cancel' }, { label: 'Save', primary: true, run: async () => {
+        await api.patch(`/api/requests/${id}`, { note: box.value })
+        data.request.note = box.value.trim()
+        note.value = data.request.note
+        drawBody()
+      } }]
+    })
+  }
+
+  async function askSomeoneElse() {
+    const asked = new Set(data.reviewers.map((p) => p.id))
+    const choices = people.filter((p) => !asked.has(p.id))
+    if (!choices.length) return toast('Everyone on the People page is asked already.')
+    const pick = await dialog('Ask someone else', h('p', { class: 'muted' }, 'They get their own link to this review.'), {
+      actions: [...choices.map((p) => ({ label: p.name, value: p.id })), { label: 'Cancel' }]
+    })
+    const p = choices.find((x) => x.id === pick)
+    if (!p) return
+    try {
+      await api.patch(`/api/requests/${id}`, { reviewers: [...asked, p.id] })
+      await reload()
+      if (await confirmBox(`Tell ${firstName(p.name)} now?`, `${p.name} is asked too. Send them their link to this review?`, 'Send it')) {
+        await sendTo([p.id], `${firstName(p.name)}’s link`)
+      }
+    } catch (error) {
+      problem(error)
+    }
+  }
 
   // ---------- What's in it ----------
 
   const who = h('section', { class: 'stack' })
-  const filters = h('div', { class: 'filters', role: 'group', 'aria-label': 'Show' })
+  const noteSection = h('section', { class: 'stack' },
+    h('label', { class: 'label', for: 'team-note' }, 'A note for the pastors ', h('span', { class: 'muted' }, '(if they need one)')),
+    note)
+  const sentNote = h('p', { class: 'sent-note' })
+  const tabs = h('div', { class: 'tabs-row' })
   const saveStatus = h('span', { class: 'muted small', role: 'status' })
-  const saveRow = h('div', { class: 'row' })
   const items = h('div', { class: 'items' })
-  const footer = h('div', { class: 'row' })
-  const head = h('div', { class: 'stack', style: { gap: '8px' } })
   const count = h('span', { class: 'muted' })
+  const photosHeading = h('h2', null, 'Photos and videos', count)
+  const body = h('div', { class: 'stack-lg review-body' })
+
+  const groupsOf = () => {
+    const groups = { all: data.items, fine: [], out: [], changes: [], waiting: [] }
+    for (const item of data.items) groups[standing(item, data.reviewers)].push(item)
+    return groups
+  }
+  const showQuery = () => (show !== 'all' ? `?show=${show}` : '')
 
   function card(item, compact) {
     const v = item.current
@@ -504,15 +723,15 @@ export async function teamRequest(app, id) {
       ? h('span', { class: 'muted small' }, `${kindWord(item.kind)} · ${size(v.size || 0)}`)
       : compact
         ? h('div', { class: 'marks' },
-          out ? h('span', { class: 'mark-pill pill-out', title: 'Not approved' }, icon('x'), String(out)) : null,
-          changes ? h('span', { class: 'mark-pill pill-changes', title: 'Needs changes' }, icon('pencil'), String(changes)) : null,
-          open ? h('span', { class: 'mark-pill pill-waiting', title: 'Notes' }, icon('message'), String(open)) : null,
-          standing(item, data.reviewers) === 'fine' ? h('span', { class: 'mark-pill pill-approved', title: 'Approved by everyone asked' }, icon('check')) : null)
+          out ? h('span', { class: 'mark-pill pill-out' }, icon('x'), String(out), h('span', { class: 'visually-hidden' }, ' not approved')) : null,
+          changes ? h('span', { class: 'mark-pill pill-changes' }, icon('pencil'), String(changes), h('span', { class: 'visually-hidden' }, ' need changes')) : null,
+          open ? h('span', { class: 'mark-pill pill-waiting' }, icon('message'), String(open), h('span', { class: 'visually-hidden' }, ` ${open === 1 ? 'note' : 'notes'}`)) : null,
+          standing(item, data.reviewers) === 'fine' ? h('span', { class: 'mark-pill pill-approved' }, icon('check'), h('span', { class: 'visually-hidden' }, 'Approved by everyone asked')) : null)
         : h('div', { class: 'marks' },
           answeredMarks({ approved: good, changes, out }),
           waiting > 0 ? h('span', { class: 'mark-pill pill-draft' }, icon('clock'), `${waiting} to go`) : null,
           open ? h('span', { class: 'mark-pill pill-waiting' }, icon('message'), plural(open, 'note')) : null)
-    return link(`/r/${id}/i/${item.id}`, { class: 'item' },
+    return link(`/r/${id}/i/${item.id}${showQuery()}`, { class: 'item', id: `tile-${item.id}` },
       h('div', { class: 'item-pic' }, thumb(v, item.kind, ''),
         item.kind === 'video' && v.duration ? h('span', { class: 'tag' }, clock(v.duration)) : v.number > 1 ? h('span', { class: 'tag' }, `Version ${v.number}`) : null),
       h('div', { class: 'item-body' }, h('div', { class: 'item-name', title: v.name }, v.name), marks))
@@ -521,34 +740,33 @@ export async function teamRequest(app, id) {
   function renderItems() {
     const sent = Boolean(data.request.sentAt)
     const compact = data.items.length > 24
-    const groups = { all: data.items, fine: [], out: [], changes: [], waiting: [] }
-    for (const item of data.items) groups[standing(item, data.reviewers)].push(item)
+    const groups = groupsOf()
     if (show !== 'all' && !groups[show].length) show = 'all'
     const list = groups[show]
     fill(count, data.items.length ? ` (${data.request.things})` : '')
-    fill(filters, sent && data.items.length > 1
-      ? SHOWS.filter(([k]) => k === 'all' || groups[k].length).map(([k, label]) => h('button', {
-        type: 'button', 'aria-pressed': String(show === k), onclick: () => {
-          show = k
-          renderItems()
-        }
-      }, label, h('b', null, String(groups[k].length))))
-      : null)
-    // Downloads by answer: everything, or just the approved (to post), or just the rest, named for what they get.
-    const saveButton = (key, items, primary = false) => h('button', {
-      type: 'button', class: `btn ${primary ? 'btn-primary' : 'btn-quiet'} btn-small`, onclick: () => save(items)
-    }, icon('download', 18), key === 'all' ? `Download all ${items.length}` : `Download ${SAVE_WORDS[key]} (${items.length})`)
-    const answered = sent && data.items.length > 1
-    fill(saveRow,
-      show === 'all'
-        ? [
-          list.length > 1 ? saveButton('all', list) : null,
-          ...(answered ? SHOWS.filter(([k]) => k !== 'all' && groups[k].length && groups[k].length < list.length).map(([k]) => saveButton(k, groups[k], k === 'fine')) : [])
-        ]
-        : list.length ? saveButton(show, list, show === 'fine') : null,
-      saveStatus)
+    // Tabs by answer, once pastors have it: each says how many, and the download follows the tab.
+    if (sent && data.items.length > 1) {
+      tabs.hidden = false
+      fill(tabs,
+        h('div', { class: 'filters', role: 'group', 'aria-label': 'Show' },
+          SHOWS.filter(([k]) => k === 'all' || groups[k].length).map(([k, label]) => h('button', {
+            type: 'button', 'aria-pressed': String(show === k), onclick: () => {
+              show = k
+              history.replaceState(null, '', `/r/${id}${showQuery()}`)
+              renderItems()
+            }
+          }, label, h('b', null, String(groups[k].length))))),
+        h('div', { class: 'row tabs-save' }, saveStatus,
+          h('button', {
+            type: 'button', class: 'btn btn-quiet btn-small', onclick: () => save(list),
+            'aria-label': show === 'all' ? `Download all ${list.length}` : `Download these ${list.length}`
+          }, icon('download', 18), show === 'all' ? `Download all ${list.length}` : `Download these ${list.length}`)))
+    } else {
+      tabs.hidden = true
+    }
     items.className = compact ? 'items compact' : 'items'
     fill(items, list.map((item) => card(item, compact)))
+    drop.classList.toggle('drop-compact', data.items.length > 0)
   }
 
   async function save(list) {
@@ -562,53 +780,25 @@ export async function teamRequest(app, id) {
     }
   }
 
+  // Before it's sent: who should look, picked from the People page.
   function renderWho() {
     const chosen = new Set(data.reviewers.map((p) => p.id))
-    const sent = Boolean(data.request.sentAt)
-    const choices = people.filter((p) => !sent || !chosen.has(p.id))
-    const chips = h('div', { class: 'chips' }, choices.map((p) => h('button', {
+    const chips = h('div', { class: 'chips' }, people.map((p) => h('button', {
       type: 'button', class: 'chip', 'aria-pressed': String(chosen.has(p.id)),
       onclick: async () => {
         const next = chosen.has(p.id) ? [...chosen].filter((x) => x !== p.id) : [...chosen, p.id]
         try {
           await api.patch(`/api/requests/${id}`, { reviewers: next })
           await reload()
-          if (sent && !chosen.has(p.id)) {
-            if (await confirmBox(`Send ${firstName(p.name)} the link?`, `${p.name} is asked now too. Send them their link to this review?`, 'Send the link')) {
-              await sendTo([p.id], `${firstName(p.name)}’s link`)
-            }
-          }
         } catch (error) {
           problem(error)
         }
       }
     }, h('span', { class: 'box' }, chosen.has(p.id) ? icon('check', 14) : null), p.name, p.role === 'team' ? h('span', { class: 'muted small' }, ' (team)') : null)))
-
-    if (!sent) {
-      fill(who,
-        h('h2', null, 'Who should look at this?'),
-        people.length ? chips : null,
-        h('p', { class: 'hint' }, people.length > 1 ? 'Tap a name to add or take someone off. ' : 'Nobody to ask yet. ', link('/people', null, people.length > 1 ? 'Add someone new' : 'Add your pastors'))
-      )
-      return
-    }
-    const total = data.items.length
     fill(who,
-      h('h2', null, 'Answers'),
-      h('div', { class: 'card', style: { padding: '4px 20px' } }, data.reviewers.length
-        ? data.reviewers.map((p) => h('div', { class: 'reviewer-row' },
-          h('div', { class: 'stack', style: { gap: '6px' } },
-            h('b', null, p.name),
-            h('div', { class: 'marks' },
-              answeredMarks(p),
-              p.waiting ? h('span', { class: 'mark-pill pill-draft' }, icon('clock'), p.waiting === total ? 'Hasn’t looked yet' : `${p.waiting} to go`) : null),
-            h('span', { class: 'muted small' }, p.toldAt ? `Link sent ${ago(p.toldAt)}` : 'Not sent a link yet')
-          ),
-          p.waiting ? h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => sendTo([p.id], `Remind ${firstName(p.name)}`) }, icon('send', 18), p.toldAt ? 'Remind' : 'Send link') : null
-        ))
-        : h('p', { class: 'muted', style: { padding: '16px 0' } }, 'Nobody is asked yet.')),
-      choices.length ? h('details', null, h('summary', { class: 'muted', style: { 'min-height': '44px', cursor: 'pointer' } }, 'Ask someone else too'), h('div', { style: { 'padding-top': '8px' } }, chips)) : null
-    )
+      h('h2', null, 'Who should look at this?'),
+      people.length ? chips : null,
+      h('p', { class: 'hint' }, people.length > 1 ? 'Tap a name to add or take someone off. ' : 'Nobody to ask yet. ', link('/people', null, people.length > 1 ? 'Add someone new' : 'Add your pastors')))
   }
 
   async function sendTo(only, heading, { anyway = false } = {}) {
@@ -624,94 +814,46 @@ export async function teamRequest(app, id) {
   // RAW photos still without their pictures, and those this page hasn't tried to make them for yet.
   const unpictured = () => data.items.map((i) => i.current).filter((v) => v && RAW.test(v.name) && (!v.view || !v.thumb))
   const untried = () => unpictured().filter((v) => !up.tried.has(v.id))
+  const renderFooter = () => renderAction()
 
-  function renderFooter() {
+  // A draft: who and the note first, then the photos. Sent: the photos, with the note above them as sent.
+  function drawBody() {
     const sent = Boolean(data.request.sentAt)
-    const people = data.reviewers.length
-    const ready = data.items.length && people
-    // Nothing goes to the pastors half done: not while files upload, nor while RAW photos get their pictures.
-    const making = Boolean(up.fixing) || untried().length > 0
-    const holding = busy() || making
-    const send = h('button', {
-      type: 'button', class: 'btn btn-primary', disabled: !ready || holding,
-      onclick: async () => {
-        const missing = unpictured().length
-        if (missing && !(await confirmBox(`Send without ${missing === 1 ? 'a picture' : 'all the pictures'}?`,
-          `${plural(missing, 'RAW photo')} didn’t get a picture, so pastors will see “can’t be shown” for ${missing === 1 ? 'it' : 'them'}. You could delete ${missing === 1 ? 'it' : 'them'} first.`, 'Send anyway'))) return
-        sendTo(null, 'Sent for review', { anyway: missing > 0 })
-      }
-    }, icon('send', 20), people ? `Send to ${people === 1 ? data.reviewers[0].name : `${people} people`}` : 'Send')
-    const waiting = data.reviewers.filter((p) => p.waiting)
-    fill(footer,
-      !sent ? send : null,
-      !sent && busy() ? h('span', { class: 'muted small' }, 'Sending is ready once the uploads finish.') : null,
-      !sent && !busy() && making ? h('span', { class: 'muted small' }, 'Sending is ready once the RAW photos have their pictures.') : null,
-      !sent && !ready && !holding ? h('span', { class: 'muted small' }, !data.items.length ? 'Add photos or videos first.' : 'Choose who should look at it first.') : null,
-      sent && waiting.length ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => sendTo(waiting.map((p) => p.id), 'Reminders') }, icon('send', 20), `Remind ${waiting.length === 1 ? firstName(waiting[0].name) : `the ${waiting.length} who haven’t finished`}`) : null,
-      sent ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: async () => {
-        try {
-          await api.patch(`/api/requests/${id}`, { archived: !data.request.archivedAt })
-          toast(data.request.archivedAt ? 'Brought back to the open reviews.' : 'Put away. Pastors won’t see it in their list any more.')
-          go(data.request.archivedAt ? `/r/${id}` : '/')
-        } catch (error) {
-          problem(error)
-        }
-      } }, icon('archive', 20), data.request.archivedAt ? 'Bring back' : 'Put away') : null,
-      h('button', { type: 'button', class: 'btn btn-plain', onclick: async () => {
-        if (!(await confirmBox('Delete this review?', 'The photos, videos and every answer and note go with it. This can’t be undone.', 'Delete it', { danger: true }))) return
-        try {
-          stopAll()
-          await api.del(`/api/requests/${id}`)
-          toast('Deleted.')
-          go('/')
-        } catch (error) {
-          problem(error)
-        }
-      } }, icon('trash', 20), 'Delete')
-    )
-  }
-
-  function statusOf() {
-    if (data.reviewers.some((p) => p.changes)) return 'changes'
-    if (data.items.length && data.reviewers.length && data.reviewers.every((p) => p.waiting === 0)) return 'approved'
-    return 'waiting'
-  }
-
-  // When this review deletes itself, so nobody is caught out: plainly, and in colour in its last three days.
-  function goesNote() {
-    const goes = goesIn(data.request, app.keepDays)
-    if (!goes) return null
-    const day = new Date(Date.parse(data.request.sentAt || data.request.createdAt) + app.keepDays * 24 * 3600 * 1000)
-      .toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
-    return h('p', { class: `small ${goes.soon ? 'goes-soon' : 'muted'}` },
-      `This review and its photos and videos delete themselves ${goes.words} (${day}), to keep storage free. Download what you need before then.`)
+    fill(sentNote, h('span', { class: 'muted small' }, 'Your note to the pastors'), h('span', { class: 'said' }, data.request.note))
+    fill(body,
+      sent ? null : who,
+      sent ? null : noteSection,
+      sent && data.request.note ? sentNote : null,
+      h('section', { class: 'stack photos' },
+        sent ? h('h2', { class: 'visually-hidden' }, 'Photos and videos') : photosHeading,
+        data.items.length ? null : drop,
+        items,
+        data.items.length ? drop : null))
   }
 
   function render() {
-    fill(head,
-      link(data.request.archivedAt ? '/?archived=1' : '/', { class: 'back' }, icon('left', 20), 'Reviews'),
-      title,
-      h('div', { class: 'row' },
-        pill(data.request.sentAt ? statusOf() : 'draft'),
-        h('span', { class: 'muted small' }, data.request.sentAt ? `Sent ${ago(data.request.sentAt)}` : `Started ${ago(data.request.createdAt)}`),
-        data.reviewing ? link(`/review/${id}`, { class: 'small' }, 'Review it yourself') : null),
-      goesNote()
-    )
-    renderWho()
+    bar.querySelector('.rbar-back').setAttribute('href', data.request.archivedAt ? '/?archived=1' : '/')
+    if (document.activeElement !== title) drawTitle()
+    if (!data.request.sentAt) renderWho()
+    drawBody()
     renderItems()
-    renderFooter()
+    drawLine()
   }
 
-  root.append(
-    head,
-    h('section', { class: 'stack' },
-      h('label', { class: 'label', for: 'team-note' }, 'A note for the pastors ', h('span', { class: 'muted' }, '(if they need one)')),
-      note),
-    who,
-    h('section', { class: 'stack' }, h('h2', null, 'Photos and videos', count), filters, saveRow, rawBox, uploadingBox, items, drop),
-    footer
-  )
+  root.append(bar, tabs, body, dock, overlay)
   render()
+  // The tabs stick just under the bar, however tall it is.
+  const measure = new ResizeObserver(() => root.style.setProperty('--rbar-h', `${bar.offsetHeight}px`))
+  measure.observe(bar)
+  // Back from a photo: the grid where it was.
+  if (returnTo) {
+    requestAnimationFrame(() => {
+      const tile = document.getElementById(`tile-${returnTo}`)
+      tile?.scrollIntoView({ block: 'center' })
+      tile?.focus({ preventScroll: true })
+      history.replaceState(null, '', `/r/${id}${showQuery()}`)
+    })
+  }
   const page = {
     drawRaw,
     // Catch up with what's new, without starting anything else.
@@ -773,13 +915,14 @@ export async function teamRequest(app, id) {
   }
 
 
-  if (!data.request.title) requestAnimationFrame(() => title.focus())
   return {
     el: root,
     // Leaving the page lets uploads in progress finish; the beforeunload warning covers closing the tab.
     stop: () => {
       if (up.page === page) up.page = null
       clearTimeout(reloading)
+      for (const [type, run] of Object.entries(dragging)) window.removeEventListener(type, run)
+      measure.disconnect()
       if (!busy()) window.removeEventListener('beforeunload', warn)
     }
   }
@@ -819,17 +962,39 @@ function noteCard(n, number, { seek, onChange }) {
 export async function teamItem(app, id, itemId) {
   const data = await api.get(`/api/requests/${id}`)
   const item = data.items.find((i) => i.id === itemId)
-  const back = link(`/r/${id}`, { class: 'back' }, icon('left', 20), data.request.title || 'This review')
-  if (!item) return h('main', { class: 'page stack', id: 'main' }, back, h('h1', null, 'Not here any more'), h('p', { class: 'lead' }, 'This photo or video was taken out of the review.'))
+  // The tab it was opened from: Previous and Next go through that, and Back returns to it, at this photo.
+  const asked = new URLSearchParams(location.search).get('show')
+  const show = SHOWS.some(([k]) => k === asked) ? asked : 'all'
+  const showQuery = show !== 'all' ? `?show=${show}` : ''
+  const backTo = `/r/${id}?${show !== 'all' ? `show=${show}&` : ''}at=${itemId}`
+  const back = link(backTo, { class: 'back' }, icon('left', 20), data.request.title || 'This review')
+  if (!item) return h('main', { class: 'page stack', id: 'main' }, link(`/r/${id}${showQuery}`, { class: 'back' }, icon('left', 20), data.request.title || 'This review'), h('h1', null, 'Not here any more'), h('p', { class: 'lead' }, 'This photo or video was taken out of the review.'))
   const v = item.current
-  // Previous and next, in the review's order, for going through a Sunday's notes one after another.
-  const at = data.items.indexOf(item)
-  const before = data.items[at - 1]
-  const after = data.items[at + 1]
-  const nav = data.items.length > 1 ? h('div', { class: 'item-nav' },
-    before ? link(`/r/${id}/i/${before.id}`, { class: 'btn btn-quiet btn-small' }, icon('left', 18), 'Previous') : null,
-    after ? link(`/r/${id}/i/${after.id}`, { class: 'btn btn-quiet btn-small' }, 'Next', icon('right', 18)) : null,
-    h('span', { class: 'muted small', style: { 'align-self': 'center' } }, `${at + 1} of ${data.items.length}`)) : null
+  const set = show === 'all' ? data.items : data.items.filter((i) => i === item || standing(i, data.reviewers) === show)
+  const at = set.indexOf(item)
+  const before = set[at - 1]
+  const after = set[at + 1]
+  const which = { all: '', fine: ' approved', out: ' not approved', changes: ' needing changes', waiting: ' not answered yet' }[show]
+  // Both buttons always in the same place, so clicking Next again and again lands on Next.
+  const step = (to, label, iconName, trailing) => to
+    ? link(`/r/${id}/i/${to.id}${showQuery}`, { class: 'btn btn-quiet btn-small' }, trailing ? null : icon(iconName, 18), label, trailing ? icon(iconName, 18) : null)
+    : h('button', { type: 'button', class: 'btn btn-quiet btn-small', disabled: true }, trailing ? null : icon(iconName, 18), label, trailing ? icon(iconName, 18) : null)
+  const nav = set.length > 1 ? h('div', { class: 'item-nav' },
+    step(before, 'Previous', 'left', false),
+    step(after, 'Next', 'right', true),
+    h('span', { class: 'muted small', style: { 'align-self': 'center' } }, `${at + 1} of ${set.length}${which}`),
+    h('span', { class: 'muted small keys-hint' }, '← → to move')) : null
+  const keys = (event) => {
+    if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable) return
+    if (document.querySelector('dialog[open]')) return
+    if (event.key === 'ArrowLeft' && before) go(`/r/${id}/i/${before.id}${showQuery}`)
+    else if (event.key === 'ArrowRight' && after) go(`/r/${id}/i/${after.id}${showQuery}`)
+    else if (event.key === 'Escape') go(backTo)
+    else return
+    event.preventDefault()
+  }
+  document.addEventListener('keydown', keys)
   const view = viewer(item, { maxHeight: 0.7, onPin: (p) => light(p.id) })
   const numbered = v.notes.map((n, k) => ({ ...n, n: k + 1 }))
   view.setPins(numbered.map((n) => ({ id: n.id, x: n.x, y: n.y, t: n.t, n: n.n })))
@@ -904,14 +1069,14 @@ export async function teamItem(app, id, itemId) {
         h('div', { class: 'stack' },
           view.el,
           h('div', { class: 'row' },
-            h('label', { class: 'btn btn-primary', for: 'replace' }, icon('refresh', 20), 'Upload a fixed version'),
+            h('label', { class: `btn ${['changes', 'out'].includes(standing(item, data.reviewers)) ? 'btn-primary' : 'btn-quiet'}`, for: 'replace' }, icon('refresh', 20), 'Upload a fixed version'),
             replace,
             h('a', { class: 'btn btn-quiet', href: fileUrl(v.id, 'original', true) }, icon('download', 20), 'Download'),
             h('button', { type: 'button', class: 'btn btn-plain', onclick: async () => {
               if (!(await confirmBox('Take this out of the review?', 'It’s deleted, with its answers and notes.', 'Take it out', { danger: true }))) return
               try {
                 await api.del(`/api/items/${item.id}`)
-                go(`/r/${id}`)
+                go(after ? `/r/${id}/i/${after.id}${showQuery}` : `/r/${id}${showQuery}`)
               } catch (error) {
                 problem(error)
               }
@@ -926,7 +1091,10 @@ export async function teamItem(app, id, itemId) {
         )
       )
     ),
-    stop: () => view.stop()
+    stop: () => {
+      view.stop()
+      document.removeEventListener('keydown', keys)
+    }
   }
 }
 

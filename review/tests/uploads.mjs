@@ -99,7 +99,7 @@ try {
 
   // Everything arrives, once, with nothing to retry.
   const status = setInterval(async () => {
-    const said = await team.locator('.uploading').innerText().catch(() => '')
+    const said = await team.locator('.rbar-line').innerText().catch(() => '')
     if (process.env.VERBOSE) console.log(`[${Math.round((Date.now() - started) / 1000)}s]`, said.replace(/\s+/g, ' ').slice(0, 120), '| parts', parts)
   }, 3000)
   const deadline = Date.now() + 240000

@@ -126,9 +126,12 @@ try {
   await team.getByLabel(/A note for the pastors/).fill('These go on Instagram on Friday. Please check the children’s faces.')
   await team.locator('#pick').setInputFiles([join(media, 'choir.jpg'), join(media, 'greeting-team.jpg'), join(media, 'welcome-video.mp4')])
   await team.locator('a.item').nth(2).waitFor({ timeout: 30000 })
-  await team.getByRole('button', { name: 'Send to 2 people' }).waitFor()
+  // The next step sits in the review's bar: send, naming who it goes to, once you've confirmed.
+  await team.getByRole('button', { name: 'Send to Pastor Dave and Pastor Ruth' }).waitFor()
   await shot(team, '04-review-draft')
-  await team.getByRole('button', { name: 'Send to 2 people' }).click()
+  await team.getByRole('button', { name: 'Send to Pastor Dave and Pastor Ruth' }).click()
+  await team.getByRole('heading', { name: 'Send “Sunday, December 7”?' }).waitFor()
+  await team.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
   await team.getByRole('heading', { name: 'Sent for review' }).waitFor()
   await shot(team, '05-sent')
   const daveSms = await team.locator('.tell', { hasText: 'Pastor Dave Collins' }).getByRole('link', { name: 'Text from my phone' }).getAttribute('href')
@@ -208,8 +211,9 @@ try {
 
   // ---------- The team sees the answers ----------
   await team.goto(reviewUrl)
-  await team.getByRole('heading', { name: 'Answers' }).waitFor()
-  await team.getByText('Hasn’t looked yet').waitFor()
+  // Each pastor's progress, in the bar; the next step is reminding whoever hasn't finished.
+  await team.locator('.progress-chip', { hasText: 'Pastor Ruth' }).getByText('0 of 3').waitFor()
+  await team.locator('.rbar').getByRole('button', { name: 'Remind Pastor Ruth' }).waitFor()
   await shot(team, '13-team-answers')
   await team.goto(base)
   await team.getByText('Sunday, December 7').waitFor()
@@ -243,7 +247,8 @@ try {
   assert.equal(await team.locator('.items.compact').count(), 1)
   assert.deepEqual(await team.locator('.item-name').evaluateAll((els) => els.slice(0, 3).map((e) => e.textContent)), ['IMG_4101.jpg', 'IMG_4102.jpg', 'IMG_4103.jpg'], 'camera order')
   await team.getByRole('button', { name: 'Pastor Ruth Okafor' }).click()
-  await team.getByRole('button', { name: 'Send to Pastor Dave Collins' }).click()
+  await team.getByRole('button', { name: 'Send to Pastor Dave' }).click()
+  await team.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
   // Dave has notifications on, so he's told on his phone straight away, with nothing to text by hand.
   await team.locator('.tell', { hasText: 'Pastor Dave Collins' }).getByText('Notified').waitFor()
   assert.equal(await team.getByRole('link', { name: 'Text from my phone' }).count(), 0)
@@ -291,12 +296,20 @@ try {
   assert.equal(await team.getByRole('button', { name: /^Needs changes/ }).textContent(), 'Needs changes1')
   await team.getByRole('button', { name: /^Not approved/ }).click()
   assert.equal(await team.locator('a.item').count(), 2)
-  await team.getByRole('button', { name: 'Download not approved (2)' }).waitFor()
+  // The download follows the tab, and the tab is in the address, so a photo and back keeps it.
+  await team.getByRole('button', { name: 'Download these 2' }).waitFor()
+  assert.match(team.url(), /\?show=out$/)
+  await team.locator('a.item').nth(1).click()
+  await team.getByText('2 of 2 not approved').waitFor()
+  await team.keyboard.press('ArrowLeft')
+  await team.getByText('1 of 2 not approved').waitFor()
+  await team.locator('a.back').click()
+  await team.getByRole('button', { name: /^Not approved/, pressed: true }).waitFor()
+  assert.equal(await team.locator('a.item').count(), 2)
   await team.getByRole('button', { name: /^All/ }).click()
-  // On All, a download for everything and one for each answer.
-  for (const name of ['Download all 30', 'Download approved (27)', 'Download not approved (2)', 'Download needs changes (1)']) {
-    await team.getByRole('button', { name }).waitFor()
-  }
+  // Everyone has answered: the next step is taking the approved ones.
+  await team.locator('.rbar').getByRole('button', { name: 'Download 27 approved' }).waitFor()
+  await team.getByRole('button', { name: 'Download all 30' }).waitFor()
   await shot(team, '25-team-bulk-answers')
 
   // ---------- Straight from the photographer's Google Drive folder ----------

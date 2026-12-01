@@ -65,6 +65,9 @@ const PATHS = {
   zoom: ['M11 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16z', 'm21 21-4.3-4.3', 'M11 8v6', 'M8 11h6'],
   bell: ['M10.268 21a2 2 0 0 0 3.464 0', 'M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326'],
   share: ['M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8', 'm16 6-4-4-4 4', 'M12 2v13'],
+  more: ['M5 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0', 'M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0', 'M17 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0'],
+  people: ['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', 'M22 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
+  eye: ['M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'],
   grid: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M14 14h7v7h-7z', 'M3 14h7v7H3z'],
   edit: ['M12 20h9', 'M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z']
 }
@@ -217,6 +220,65 @@ export const api = {
 
 export const fileUrl = (versionId, which = 'original', download = false) =>
   `/api/files/${encodeURIComponent(versionId)}/${which}${download ? '?download=1' : ''}`
+
+// ---------- A menu from a button ----------
+
+// The less frequent actions, behind one button: `items()` is read each time it opens, so it's always current.
+// Each item is { label, icon, run, danger } , '-' for a rule, or { note } for a line of text. It closes on a
+// choice, Escape, or a tap elsewhere, and the arrow keys move through it.
+export function menu(label, items) {
+  const list = h('div', { class: 'menu-list', role: 'menu', hidden: true })
+  const button = h('button', {
+    type: 'button', class: 'btn btn-quiet btn-icon', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': label, title: label
+  }, icon('more', 22))
+  const wrap = h('div', { class: 'menu' }, button, list)
+  const entries = () => [...list.querySelectorAll('[role="menuitem"]')]
+  const close = (refocus = false) => {
+    list.hidden = true
+    button.setAttribute('aria-expanded', 'false')
+    document.removeEventListener('pointerdown', outside, true)
+    document.removeEventListener('keydown', keys, true)
+    if (refocus) button.focus()
+  }
+  const outside = (event) => {
+    if (!wrap.contains(event.target)) close()
+  }
+  const keys = (event) => {
+    const all = entries()
+    const at = all.indexOf(document.activeElement)
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      close(true)
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      all[(at + (event.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus()
+    } else if (event.key === 'Tab') {
+      close()
+    }
+  }
+  const build = (item) => {
+    if (!item) return null
+    if (item === '-') return h('hr', { class: 'menu-rule', role: 'separator' })
+    if (item.note) return h('p', { class: 'menu-note' }, item.note)
+    return h('button', {
+      type: 'button', role: 'menuitem', class: item.danger ? 'danger' : null,
+      onclick: () => {
+        close()
+        item.run()
+      }
+    }, item.icon ? icon(item.icon, 18) : null, item.label)
+  }
+  button.addEventListener('click', () => {
+    if (!list.hidden) return close()
+    fill(list, ...items().map(build))
+    list.hidden = false
+    button.setAttribute('aria-expanded', 'true')
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', keys, true)
+    entries()[0]?.focus()
+  })
+  return wrap
+}
 
 // ---------- Moving between pages ----------
 
