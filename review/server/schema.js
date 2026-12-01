@@ -1,0 +1,154 @@
+// The tables, made the first time the page runs on a database that doesn't have them yet, so setting up
+// Cloudflare is only "make a D1 database and bind it as DB". Every statement can run again safely.
+
+export const SCHEMA = [
+  // Everyone who can open the page: the media team, who upload and see every answer, and the pastors, who review.
+  `CREATE TABLE IF NOT EXISTS people (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('team', 'pastor')),
+    phone TEXT,
+    email TEXT,
+    created_at TEXT NOT NULL,
+    seen_at TEXT,
+    removed_at TEXT
+  )`,
+  // Sign-in links. Only a hash of each is kept, so the database alone can't sign anyone in.
+  `CREATE TABLE IF NOT EXISTS links (
+    hash TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL,
+    made_by TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT
+  )`,
+  // A phone or computer that opened a link and stays signed in. Again only a hash of the cookie.
+  `CREATE TABLE IF NOT EXISTS sessions (
+    hash TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    seen_at TEXT NOT NULL,
+    device TEXT
+  )`,
+  // A review: a set of photos and videos the media team wants the pastors to look at.
+  `CREATE TABLE IF NOT EXISTS requests (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    sent_at TEXT,
+    archived_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS reviewers (
+    request_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    told_at TEXT,
+    finished_at TEXT,
+    PRIMARY KEY (request_id, person_id)
+  )`,
+  // One photo, video or file in a review. Its picture is the newest of its versions.
+  `CREATE TABLE IF NOT EXISTS items (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    position REAL NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('photo', 'video', 'file')),
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS versions (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT,
+    size INTEGER,
+    width INTEGER,
+    height INTEGER,
+    duration REAL,
+    has_view INTEGER NOT NULL DEFAULT 0,
+    has_thumb INTEGER NOT NULL DEFAULT 0,
+    uploaded_by TEXT,
+    source TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  // A file on its way up, in parts, before it becomes a version.
+  `CREATE TABLE IF NOT EXISTS uploads (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    item_id TEXT,
+    version_id TEXT NOT NULL,
+    r2_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT,
+    size INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    position REAL,
+    has_view INTEGER NOT NULL DEFAULT 0,
+    has_thumb INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  // Uploads finished in the last day, so finishing one twice (the answer lost on a bad connection, and the
+  // browser asking again) gives back the same photo instead of a second copy.
+  `CREATE TABLE IF NOT EXISTS finished_uploads (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, version_id TEXT NOT NULL, at TEXT NOT NULL)`,
+  // RAW files the server couldn't make a picture for, and why, so the background work doesn't keep trying them.
+  `CREATE TABLE IF NOT EXISTS raw_tries (version_id TEXT PRIMARY KEY, at TEXT NOT NULL, why TEXT)`,
+  // Approved, needs changes, or not approved (a photo left unchecked when the pastor sent their answers).
+  `CREATE TABLE IF NOT EXISTS decisions (
+    version_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('approved', 'changes', 'out')),
+    at TEXT NOT NULL,
+    PRIMARY KEY (version_id, person_id)
+  )`,
+  // What someone said: typed, spoken, or both, and where (x and y are 0 to 1 across the picture, t is seconds).
+  `CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    version_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    voice_type TEXT,
+    voice_seconds REAL,
+    x REAL,
+    y REAL,
+    t REAL,
+    created_at TEXT NOT NULL,
+    done_at TEXT
+  )`,
+  // Wrong setup codes, so guessing it is slow: five in fifteen minutes and it waits.
+  `CREATE TABLE IF NOT EXISTS setup_tries (at TEXT NOT NULL)`,
+  // Emails typed at sign-in that aren't on the list, so the list can't be found out by trying them.
+  `CREATE TABLE IF NOT EXISTS login_misses (at TEXT NOT NULL)`,
+  // Wrong guesses (a setup code, an email not on the list), counted per connection, so one stranger guessing
+  // slows only themselves down.
+  `CREATE TABLE IF NOT EXISTS guesses (kind TEXT NOT NULL, who TEXT NOT NULL, at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS guesses_kind ON guesses (kind, at)`,
+  // Small things the page keeps: its key for signing phone notifications, the media team's time zone, and
+  // when reminders last went out.
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  // Each phone or computer that turned on notifications, and whose it is.
+  `CREATE TABLE IF NOT EXISTS push_subs (
+    endpoint TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    device TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS push_subs_person ON push_subs (person_id)`,
+  // The newest sign-in code emailed to each person, as a hash, and how many were sent in the past hour.
+  `CREATE TABLE IF NOT EXISTS login_codes (
+    person_id TEXT PRIMARY KEY REFERENCES people (id),
+    hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    sends INTEGER NOT NULL DEFAULT 1,
+    window_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS links_person ON links (person_id)`,
+  `CREATE INDEX IF NOT EXISTS sessions_person ON sessions (person_id)`,
+  `CREATE INDEX IF NOT EXISTS reviewers_person ON reviewers (person_id)`,
+  `CREATE INDEX IF NOT EXISTS items_request ON items (request_id, position)`,
+  `CREATE INDEX IF NOT EXISTS versions_item ON versions (item_id, number)`,
+  `CREATE INDEX IF NOT EXISTS notes_version ON notes (version_id, created_at)`
+]

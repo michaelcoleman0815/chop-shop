@@ -1,0 +1,465 @@
+// The small toolkit every screen uses: making elements, icons, talking to the server, dialogs and toasts,
+// and the words for times and sizes.
+
+export function h(tag, props, ...kids) {
+  const el = document.createElement(tag)
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === null || value === undefined || value === false) continue
+    if (key === 'class') el.className = value
+    else if (key === 'style') for (const [k, v] of Object.entries(value)) el.style.setProperty(k, v)
+    else if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2).toLowerCase(), value)
+    else if (key === 'dataset') Object.assign(el.dataset, value)
+    else if (key === 'value') el.value = value
+    else if (key in el && typeof value !== 'string') el[key] = value
+    else el.setAttribute(key, value === true ? '' : value)
+  }
+  append(el, kids)
+  return el
+}
+
+// Puts these children in place of what's there, skipping the empty ones (the DOM's own replaceChildren
+// would print null as the word "null").
+export function fill(el, ...kids) {
+  el.textContent = ''
+  append(el, kids)
+  return el
+}
+
+function append(el, kids) {
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)))
+  }
+}
+
+// Lucide's shapes (ISC licence), drawn the way Lucide draws them: 24 units, 2-unit round strokes.
+const PATHS = {
+  check: ['M20 6 9 17l-5-5'],
+  pencil: ['M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z', 'm15 5 4 4'],
+  mic: ['M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z', 'M19 10v2a7 7 0 0 1-14 0v-2', 'M12 19v3'],
+  stop: ['M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z'],
+  trash: ['M3 6h18', 'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6', 'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2'],
+  left: ['m12 19-7-7 7-7', 'M19 12H5'],
+  right: ['M5 12h14', 'm12 5 7 7-7 7'],
+  chevron: ['m9 18 6-6-6-6'],
+  plus: ['M5 12h14', 'M12 5v14'],
+  upload: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm17 8-5-5-5 5', 'M12 3v12'],
+  download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm7 10 5 5 5-5', 'M12 15V3'],
+  message: ['M7.9 20A9 9 0 1 0 4 16.1L2 22Z'],
+  mail: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z', 'm22 6-10 7L2 6'],
+  copy: ['M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z', 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'],
+  pin: ['M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0', 'M12 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'],
+  clock: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z', 'M12 6v6l4 2'],
+  file: ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z', 'M14 2v4a2 2 0 0 0 2 2h4'],
+  play: ['m6 3 14 9-14 9V3z'],
+  x: ['M18 6 6 18', 'm6 6 12 12'],
+  refresh: ['M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8', 'M21 3v5h-5', 'M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16', 'M8 16H3v5'],
+  archive: ['M3 3h18v5H3z', 'M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8', 'M10 12h4'],
+  send: ['M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z', 'm21.854 2.147-10.94 10.939'],
+  link: ['M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71', 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'],
+  out: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', 'm16 17 5-5-5-5', 'M21 12H9'],
+  image: ['M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', 'M9 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z', 'm21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21'],
+  video: ['m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5', 'M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z'],
+  cloud: ['M12 13v8', 'M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242', 'm8 17 4 4 4-4'],
+  folder: ['M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'],
+  zoom: ['M11 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16z', 'm21 21-4.3-4.3', 'M11 8v6', 'M8 11h6'],
+  bell: ['M10.268 21a2 2 0 0 0 3.464 0', 'M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326'],
+  share: ['M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8', 'm16 6-4-4-4 4', 'M12 2v13'],
+  more: ['M5 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0', 'M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0', 'M17 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0'],
+  people: ['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', 'M22 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
+  eye: ['M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'],
+  grid: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M14 14h7v7h-7z', 'M3 14h7v7H3z'],
+  edit: ['M12 20h9', 'M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z']
+}
+
+export function icon(name, size = 22, cls = '') {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  for (const [k, v] of Object.entries({
+    width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false'
+  })) svg.setAttribute(k, v)
+  if (cls) svg.setAttribute('class', cls)
+  for (const d of PATHS[name] || []) {
+    const path = document.createElementNS(ns, 'path')
+    path.setAttribute('d', d)
+    svg.append(path)
+  }
+  return svg
+}
+
+// The Cutalong mark: the take above the cut line.
+export function mark(size = 26) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('width', size)
+  svg.setAttribute('height', size)
+  svg.setAttribute('viewBox', '0 0 48 48')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.innerHTML = '<rect class="mark-take" x="6" y="12" width="28" height="9" rx="4.5"/><line class="mark-cut" x1="17" y1="32" x2="42" y2="32"/>'
+  return svg
+}
+
+// ---------- The server ----------
+
+export class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+// ---------- What the phone remembers ----------
+
+// Each page's data from last time, so a page opened before shows straight away and then catches up. Kept in this
+// browser only, and forgotten when someone signs out or is signed out.
+const MEMORY = 'remember:'
+export const memory = {
+  read(path) {
+    try {
+      const raw = localStorage.getItem(MEMORY + path)
+      return raw ? JSON.parse(raw) : null
+    } catch {
+      return null
+    }
+  },
+  write(path, text) {
+    try {
+      localStorage.setItem(MEMORY + path, text)
+    } catch {}
+  },
+  forget() {
+    try {
+      for (const key of Object.keys(localStorage)) if (key.startsWith(MEMORY)) localStorage.removeItem(key)
+    } catch {}
+  }
+}
+
+// While `recalling`, api.get answers from memory, and fails for anything not remembered. Pages read their data
+// in one go, so this lasts no longer than the page takes to draw from it.
+let recalling = false
+let changed = 0
+// Only what run() asks for straight away is answered from memory: anything asked after that, from here or
+// elsewhere (like the check of who's signed in, started a moment later), goes to the server as usual.
+export async function fromMemory(run) {
+  let drawing
+  recalling = true
+  try {
+    drawing = run()
+  } catch {
+    return null
+  } finally {
+    recalling = false
+  }
+  try {
+    return await drawing
+  } catch {
+    return null
+  }
+}
+// How many answers from the server have differed from what was remembered, so a page drawn from memory is only
+// drawn again when something changed.
+export const changes = () => changed
+
+async function request(method, path, { json, body, headers } = {}) {
+  if (method === 'GET' && recalling) {
+    const kept = memory.read(path)
+    if (!kept) throw new ApiError(0, 'not-remembered', 'Not remembered.')
+    return kept
+  }
+  const init = { method, credentials: 'same-origin', headers: { Accept: 'application/json', ...headers } }
+  if (json !== undefined) {
+    init.headers['Content-Type'] = 'application/json'
+    init.body = JSON.stringify(json)
+  } else if (body !== undefined) {
+    init.body = body
+  }
+  let response
+  try {
+    response = await fetch(path, init)
+  } catch {
+    throw new ApiError(0, 'offline', 'Your phone couldn’t reach the review page. Check the internet connection and try again.')
+  }
+  let data = null
+  try {
+    data = await response.json()
+  } catch {
+    // Not JSON: an error page from somewhere between here and the server.
+  }
+  if (response.status === 401 && path !== '/api/me') {
+    memory.forget()
+    location.reload()
+    throw new ApiError(401, 'signed-out', 'Signed out.')
+  }
+  if (!response.ok || !data?.ok) {
+    throw new ApiError(response.status, data?.error || 'broken', data?.message || 'Something went wrong. Try again in a minute.')
+  }
+  if (method === 'GET') {
+    const text = JSON.stringify(data)
+    let before = null
+    try {
+      before = localStorage.getItem(MEMORY + path)
+    } catch {}
+    if (before !== text) {
+      changed++
+      memory.write(path, text)
+    }
+  }
+  return data
+}
+
+export const api = {
+  get: (path) => request('GET', path),
+  post: (path, json = {}) => request('POST', path, { json }),
+  put: (path, json = {}) => request('PUT', path, { json }),
+  patch: (path, json = {}) => request('PATCH', path, { json }),
+  del: (path) => request('DELETE', path),
+  form: (path, form) => request('POST', path, { body: form })
+}
+
+export const fileUrl = (versionId, which = 'original', download = false) =>
+  `/api/files/${encodeURIComponent(versionId)}/${which}${download ? '?download=1' : ''}`
+
+// ---------- A menu from a button ----------
+
+// The less frequent actions, behind one button: `items()` is read each time it opens, so it's always current.
+// Each item is { label, icon, run, danger } , '-' for a rule, or { note } for a line of text. It closes on a
+// choice, Escape, or a tap elsewhere, and the arrow keys move through it.
+export function menu(label, items) {
+  const list = h('div', { class: 'menu-list', role: 'menu', hidden: true })
+  const button = h('button', {
+    type: 'button', class: 'btn btn-quiet btn-icon', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': label, title: label
+  }, icon('more', 22))
+  const wrap = h('div', { class: 'menu' }, button, list)
+  const entries = () => [...list.querySelectorAll('[role="menuitem"]')]
+  const close = (refocus = false) => {
+    list.hidden = true
+    button.setAttribute('aria-expanded', 'false')
+    document.removeEventListener('pointerdown', outside, true)
+    document.removeEventListener('keydown', keys, true)
+    if (refocus) button.focus()
+  }
+  const outside = (event) => {
+    if (!wrap.contains(event.target)) close()
+  }
+  const keys = (event) => {
+    // The page changed while it was open: let go, and leave the key to the new page.
+    if (!wrap.isConnected) return close()
+    const all = entries()
+    const at = all.indexOf(document.activeElement)
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      close(true)
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      all[(at + (event.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus()
+    } else if (event.key === 'Tab') {
+      close()
+    }
+  }
+  const build = (item) => {
+    if (!item) return null
+    if (item === '-') return h('hr', { class: 'menu-rule', role: 'separator' })
+    if (item.note) return h('p', { class: 'menu-note' }, item.note)
+    return h('button', {
+      type: 'button', role: 'menuitem', class: item.danger ? 'danger' : null,
+      onclick: () => {
+        close()
+        item.run()
+      }
+    }, item.icon ? icon(item.icon, 18) : null, item.label)
+  }
+  button.addEventListener('click', () => {
+    if (!list.hidden) return close()
+    fill(list, ...items().map(build))
+    list.classList.remove('menu-start')
+    list.hidden = false
+    // It opens under the button towards the middle of the page: leftwards from a button on the right, rightwards
+    // from one on the left, so it never runs off the screen.
+    const box = button.getBoundingClientRect()
+    if (box.left + box.width / 2 < document.documentElement.clientWidth / 2) list.classList.add('menu-start')
+    button.setAttribute('aria-expanded', 'true')
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', keys, true)
+    entries()[0]?.focus()
+  })
+  return wrap
+}
+
+// ---------- Moving between pages ----------
+
+// Something over the page (a photo full screen) that the phone's Back button closes, rather than leaving the
+// page. `backCloses(fn)` adds a step to the history for it and returns `release(how)`: call it when the
+// overlay closes some other way. With 'button' the step is taken back off; with 'leave' (going to another
+// page) it's left alone, since the page has already moved on.
+let closer = null
+let swallow = false
+export function backCloses(fn) {
+  history.pushState(history.state, '', location.href)
+  closer = fn
+  return (how = 'button') => {
+    if (closer !== fn) return
+    closer = null
+    if (how === 'button') {
+      swallow = true
+      history.back()
+    }
+  }
+}
+// For the page's popstate: true when Back was for an overlay, so the page stays as it is.
+export function backForOverlay() {
+  if (swallow) {
+    swallow = false
+    return true
+  }
+  if (!closer) return false
+  const fn = closer
+  closer = null
+  fn()
+  return true
+}
+
+let navigate = (path) => location.assign(path)
+export function setNavigator(fn) {
+  navigate = fn
+}
+export const go = (path, options) => navigate(path, options)
+
+export function link(href, props, ...kids) {
+  return h('a', { href, 'data-go': '', ...props }, ...kids)
+}
+
+// ---------- Telling people things ----------
+
+let toastRoot = null
+export function toast(message, { bad = false, ms = 3200 } = {}) {
+  if (!toastRoot) {
+    toastRoot = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' })
+    document.body.append(toastRoot)
+  }
+  const el = h('div', { class: `toast${bad ? ' bad' : ''}` }, bad ? null : icon('check', 20), message)
+  toastRoot.append(el)
+  setTimeout(() => el.remove(), bad ? ms + 2000 : ms)
+}
+
+export function problem(error) {
+  toast(error?.message || 'Something went wrong. Try again in a minute.', { bad: true })
+}
+
+// A dialog, closed with its buttons, Escape, or a tap outside it. Resolves with what closed it.
+export function dialog(title, content, { actions = [], wide = false } = {}) {
+  return new Promise((resolve) => {
+    const heading = h('h2', { id: `d-${Math.random().toString(36).slice(2)}` }, title)
+    const el = h('dialog', { 'aria-labelledby': heading.id, class: wide ? 'wide' : '' })
+    const close = (value) => {
+      if (el.open) el.close()
+      el.remove()
+      resolve(value)
+    }
+    const buttons = actions.map((a) => h('button', {
+      type: a.submit ? 'submit' : 'button',
+      class: `btn ${a.primary ? 'btn-primary' : a.danger ? 'btn-danger' : 'btn-quiet'}`,
+      onclick: async (event) => {
+        if (a.run) {
+          event.preventDefault()
+          const button = event.currentTarget
+          button.disabled = true
+          try {
+            const result = await a.run()
+            if (result !== false) close(a.value ?? true)
+          } catch (error) {
+            problem(error)
+          } finally {
+            button.disabled = false
+          }
+        } else {
+          close(a.value ?? null)
+        }
+      }
+    }, a.label))
+    el.append(h('div', { class: 'dialog-body' }, heading, content, buttons.length ? h('div', { class: 'dialog-actions' }, buttons) : null))
+    el.addEventListener('cancel', (event) => {
+      event.preventDefault()
+      close(null)
+    })
+    el.addEventListener('click', (event) => {
+      if (event.target === el) close(null)
+    })
+    document.body.append(el)
+    el.showModal()
+  })
+}
+
+export async function confirmBox(title, message, ok = 'Yes', { danger = false } = {}) {
+  return (await dialog(title, h('p', { class: 'lead' }, message), {
+    actions: [{ label: 'Cancel', value: false }, { label: ok, value: true, primary: !danger, danger }]
+  })) === true
+}
+
+export async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    const area = h('textarea', { class: 'visually-hidden' })
+    area.value = text
+    document.body.append(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  }
+}
+
+// ---------- Words ----------
+
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
+export function ago(iso) {
+  if (!iso) return ''
+  const then = new Date(iso)
+  const seconds = (Date.now() - then.getTime()) / 1000
+  if (seconds < 60) return 'just now'
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`
+  const today = new Date()
+  const days = Math.round((new Date(today.toDateString()) - new Date(then.toDateString())) / 86400000)
+  const time = then.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  if (days === 0) return `today at ${time}`
+  if (days === 1) return `yesterday at ${time}`
+  if (days < 7) return `${DAYS[then.getDay()]} at ${time}`
+  return `${MONTHS[then.getMonth()].slice(0, 3)} ${then.getDate()}${then.getFullYear() !== today.getFullYear() ? `, ${then.getFullYear()}` : ''}`
+}
+
+export function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds || 0))
+  const hh = Math.floor(s / 3600)
+  const mm = Math.floor((s % 3600) / 60)
+  const ss = String(s % 60).padStart(2, '0')
+  return hh ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`
+}
+
+export function size(bytes) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`
+}
+
+export function firstName(name) {
+  const words = String(name || '').trim().split(/\s+/)
+  if (words.length > 1 && /^(pastor|pr\.?|rev\.?|reverend|father|fr\.?|elder|deacon|bishop|minister)$/i.test(words[0])) return `${words[0]} ${words[1]}`
+  return words[0] || ''
+}
+
+export function initial(name) {
+  const words = String(name || '?').trim().split(/\s+/)
+  const pick = words.length > 1 && /^(pastor|pr\.?|rev\.?|reverend|father|fr\.?|elder|deacon|bishop|minister)$/i.test(words[0]) ? words[1] : words[0]
+  return (pick || '?')[0].toUpperCase()
+}
+
+export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+export function kindWord(kind) {
+  return kind === 'photo' ? 'photo' : kind === 'video' ? 'video' : 'file'
+}
