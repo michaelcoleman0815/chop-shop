@@ -10,6 +10,7 @@ import { Header } from './Header'
 import { markOnboarded, onboarded } from '../firstRun'
 import { KeySetup } from './KeySetup'
 import { Onboarding } from './Onboarding'
+import { START_CHIPS } from '../start-chips'
 
 /** The presets, each shown doing what it does, on real footage and real words (the owner's own laptop review). */
 const PRESETS: { command: string; what: string; tone: string; pic: JSX.Element }[] = [
@@ -66,7 +67,9 @@ const PRESETS: { command: string; what: string; tone: string; pic: JSX.Element }
  * presets, projects and samples around them too much to take in on opening
  * the app ("what are we editing today?" is all it needs to ask). The presets
  * are a slash away in the composer and shown on the Presets page; projects
- * are in the rail. The first time, onboarding stands in for it; after that,
+ * are in the rail. Under the composer, one quiet row of the kinds of video,
+ * each writing its ask, and Improve beside Send, which has Claude write the
+ * ask out in full (the owner's ask, after Cardboard's, 2026-12-02). The first time, onboarding stands in for it; after that,
  * until an Anthropic key works, the key's steps do.
  */
 export function Start({ app }: { app: Cutalong }): JSX.Element {
@@ -92,6 +95,19 @@ export function Start({ app }: { app: Cutalong }): JSX.Element {
 function Ask({ app }: { app: Cutalong }): JSX.Element {
   // On a phone the composer sits at the foot, under the thumb, so its preset menu opens upward.
   const phone = device.kind === 'phone'
+  /** Improve: Claude writes the ask out in full, for the kind picked, in the chat's channel; failing, it says why. */
+  const improve = async (ask: string, kind: string | null): Promise<string | null> => {
+    const b = app.chatBrand
+    const r = await api.improveAsk({
+      ask,
+      kind,
+      channel: { name: b.name, niche: b.niche, voice: b.voice },
+      commands: app.presets.map((p) => ({ command: p.command, summary: p.summary }))
+    })
+    if (r.ok) return r.ask
+    app.setToast({ text: r.message, error: true })
+    return null
+  }
   return (
     <>
       <Header>
@@ -115,6 +131,8 @@ function Ask({ app }: { app: Cutalong }): JSX.Element {
             // On a phone the keyboard waits for a tap, so Start shows whole.
             autoFocus={!phone}
             menuBelow={!phone}
+            chips={START_CHIPS}
+            onImprove={improve}
           />
         </div>
       </main>

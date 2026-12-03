@@ -51,6 +51,7 @@ export type CutalongApi = Pick<
   | 'planEdit'
   | 'planQuote'
   | 'triage'
+  | 'improveAsk'
   | 'studyInspiration'
   | 'onInspirationProgress'
   | 'listPresets'

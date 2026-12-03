@@ -79,6 +79,29 @@ import type { CutalongApi } from './api'
 import { measureRun } from '../../../shared/channel-habits'
 import { mockCutouts } from './mattes-mock'
 import { CHANGES } from './changelog'
+import { chipOf } from './start-chips'
+
+/**
+ * Improve in the preview, which cannot reach Claude: each kind's ask on Start
+ * written out by hand as Claude would, with the words typed after it kept.
+ */
+const IMPROVED: Record<string, string> = {
+  talk: 'Take out the retakes, false starts, pauses and ums, and drop any set-up talk before my first real line. Open on my strongest line, keep the pace tight, and add captions two words at a time in my channel’s style. It’s about ',
+  short:
+    'Make a vertical Short under a minute that opens on my best line in the first two seconds. Cut every pause, keep me centred in the frame, and show captions one word at a time, lit as I say them. It’s about ',
+  clips:
+    'Find the five moments that stand on their own, 30 to 60 seconds each, with a clear start and a payoff. Make each one a vertical clip that opens on its strongest line, with captions and a title. The recording is ',
+  podcast:
+    'Make five clips from this episode, 30 to 60 seconds each, that follow whoever is talking and open on their best line. Colour the captions by who is speaking. The people talking are ',
+  vlog: 'Make a vlog of today’s clips, about eight minutes long. Leave out the shaky, dark and repeated ones, tell the day in order with a short tease at the start, and put music from my folder under the parts without talking. Today I '
+}
+
+function improvedInPreview(ask: string): string {
+  const chip = chipOf(ask)
+  if (chip && IMPROVED[chip.id]) return IMPROVED[chip.id] + ask.slice(chip.ask.length)
+  if (Object.values(IMPROVED).some((b) => ask.startsWith(b))) return ask
+  return `${ask.trim().replace(/[.]?$/, '.')} Take out the retakes, pauses and ums, open on my strongest line, and add captions.`
+}
 
 /**
  * A stand-in for the main process, used only when the UI runs in a plain
@@ -859,6 +882,12 @@ export function createMockApi(): CutalongApi {
             clip: { said: '', count: null, length: null, funny: false, topic: null, single: false, profile: null },
             question: null
           },
+    improveAsk: async ({ ask }) => {
+      await sleep(1500)
+      return key === null
+        ? { ok: false as const, message: keyMessage('none'), keyState: 'none' as const }
+        : { ok: true as const, ask: improvedInPreview(ask) }
+    },
 
     studyInspiration: async ({ url, path }) => {
       await progress(listeners.study, ['Fetching the video', 'Measuring the cuts', 'Listening to the pacing'])

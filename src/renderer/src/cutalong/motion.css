@@ -1364,3 +1364,105 @@ html[data-cl-move='detach']::view-transition-old(cl-behind) {
     animation-delay: calc(var(--duration-calm) * 0.9);
   }
 }
+
+/*
+ * Improve on Start (Composer.tsx). While there are words to improve, a band of light crosses the
+ * stars every few seconds and the two small ones twinkle just after it; while Claude writes the ask
+ * out, the light crosses quicker, all three twinkle in turn and the words shimmer. The one thing on
+ * Start that moves while idle, asked for by the owner (2026-12-02). Under reduced motion nothing moves:
+ * the ring says it is working and the words go quiet.
+ */
+@keyframes cl-glint {
+  0% {
+    transform: translateX(-130%);
+  }
+  30%,
+  100% {
+    transform: translateX(130%);
+  }
+}
+
+@keyframes cl-twinkle {
+  0%,
+  16%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  8% {
+    opacity: 0.3;
+    transform: scale(0.5);
+  }
+}
+
+@keyframes cl-twinkle-fast {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.3;
+    transform: scale(0.5);
+  }
+}
+
+@keyframes cl-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -60% 0;
+  }
+}
+
+.cl-spark .cl-spark-star {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.cl-spark {
+  transition: box-shadow var(--duration-gentle) var(--ease-enter);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cl-spark.glint .cl-spark-glint::before {
+    animation: cl-glint calc(var(--duration-calm) * 12) linear calc(var(--duration-calm) * 2) infinite;
+  }
+
+  .cl-spark.glint .cl-spark-star:nth-child(n + 2) {
+    animation: cl-twinkle calc(var(--duration-calm) * 12) var(--ease-breathe) calc(var(--duration-calm) * 3) infinite;
+  }
+
+  .cl-spark.glint .cl-spark-star:nth-child(3) {
+    animation-delay: calc(var(--duration-calm) * 3.7);
+  }
+
+  .cl-spark.busy .cl-spark-glint::before {
+    animation: cl-glint calc(var(--duration-calm) * 3) linear infinite;
+  }
+
+  .cl-spark.busy .cl-spark-star {
+    animation: cl-twinkle-fast calc(var(--duration-calm) * 2.6) var(--ease-breathe) infinite;
+  }
+
+  .cl-spark.busy .cl-spark-star:nth-child(2) {
+    animation-delay: var(--duration-calm);
+  }
+
+  .cl-spark.busy .cl-spark-star:nth-child(3) {
+    animation-delay: calc(var(--duration-calm) * 2);
+  }
+
+  .cl-composer.improving textarea {
+    animation: cl-sweep calc(var(--duration-calm) * 3.5) linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cl-composer.improving textarea {
+    -webkit-text-fill-color: currentColor;
+    color: var(--muted);
+    background-image: none;
+  }
+}

@@ -503,3 +503,12 @@
     opacity: 0;
   }
 }
+
+/* The kinds of video on Start: 44 px to a finger, as every chip here (above), a little closer under the composer. */
+.cl-app.phone .cl-kinds .cl-chip {
+  height: 44px;
+}
+
+.cl-app.phone .cl-start .cl-kinds {
+  margin-top: var(--space-4);
+}

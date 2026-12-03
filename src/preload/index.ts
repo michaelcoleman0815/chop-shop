@@ -578,6 +578,19 @@ const api = {
       }
     | { ok: false; message: string; keyState?: ClaudeKeyState }
   > => ipcRenderer.invoke('cut:triage', req),
+  /**
+   * Improve on Start: what was typed, written out by Claude with what an
+   * editor would want settled, to put back in the composer for the person
+   * to read and change before it goes.
+   */
+  improveAsk: (req: {
+    ask: string
+    /** The kind of video picked on Start ("Short"), or null. */
+    kind: string | null
+    channel?: { name: string; niche: string; voice: string } | null
+    commands?: { command: string; summary: string }[]
+  }): Promise<{ ok: true; ask: string } | { ok: false; message: string; keyState?: ClaudeKeyState }> =>
+    ipcRenderer.invoke('cut:improve-ask', req),
   /** `quick` takes a key Anthropic accepted before as working, without asking again: for launch. */
   checkKey: (opts?: {
     quick?: boolean

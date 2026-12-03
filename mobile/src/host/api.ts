@@ -7,6 +7,7 @@ import { extendCut, prepareCut, renderEdit, sortFootage, type WorkHost } from '.
 import { checkKey, keyDeps, planEdit } from '../../../src/main/planner'
 import { planQuote } from '../../../src/main/plan-quote'
 import { triage } from '../../../src/main/triage'
+import { improveAsk } from '../../../src/main/improve-ask'
 import { downloadModel, hasModel, modelSizeMb, type WhisperModel } from '../../../src/main/transcribe'
 import { analyzeTrack } from '../../../src/main/music'
 import { makeAllSfx, readSound } from '../../../src/main/sfx'
@@ -284,6 +285,8 @@ export function createPhoneApi(parts: PhoneApiParts): CutalongApi {
       )
       return triage({ request: req.request, files, link: req.link, hasEdit: req.hasEdit, commands: req.commands })
     },
+    // Improve on Start, asked the same way as on the Mac (main/improve-ask).
+    improveAsk: (req) => improveAsk(req),
     studyInspiration: async () => ({ ok: false as const, message: ON_THE_MAC.study }),
     onInspirationProgress: quiet,
     listPresets: () => savedPresets(),

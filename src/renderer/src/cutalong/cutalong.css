@@ -686,6 +686,85 @@ button:disabled {
   margin-top: var(--space-8);
 }
 
+/* The kinds of video under the composer: paper pills in the sans, each writing its ask (start-chips.ts). */
+.cl-start .cl-kinds {
+  margin-top: var(--space-5);
+}
+
+.cl-kinds .cl-chip {
+  height: 40px;
+  padding: 0 18px;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  background: var(--card);
+  color: var(--ink);
+}
+
+/* The kind picked: an ink edge, as a field firms when it has focus. */
+.cl-kinds .cl-chip[aria-pressed='true'] {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 0.5px var(--ink);
+}
+
+.cl-kinds .cl-chip:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+/* Improve, beside Send: three small stars. Light crosses them while there are words to improve (motion.css). */
+.cl-spark {
+  position: relative;
+}
+
+.cl-spark:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.cl-spark-glint {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.cl-spark-glint::before {
+  content: '';
+  position: absolute;
+  inset: -30%;
+  background: linear-gradient(
+    115deg,
+    transparent 38%,
+    color-mix(in oklch, var(--bloom-yellow) 65%, transparent) 50%,
+    transparent 62%
+  );
+  transform: translateX(-130%);
+}
+
+/* While it works: a ring of highlighter round it, and the words shimmer (motion.css). */
+.cl-spark.busy {
+  box-shadow: 0 0 0 4px color-mix(in oklch, var(--block-yellow) 70%, transparent);
+}
+
+.cl-composer.improving textarea {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: transparent;
+  background-image: linear-gradient(
+    100deg,
+    var(--ink) 38%,
+    color-mix(in oklch, var(--ink) 30%, var(--card)) 50%,
+    var(--ink) 62%
+  );
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
 .cl-continue {
   width: 100%;
   max-width: 900px;

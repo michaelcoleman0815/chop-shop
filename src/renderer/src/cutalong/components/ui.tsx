@@ -95,6 +95,14 @@ export const Icon = {
       <path d="M12 5v14M5 12h14" />
     </svg>
   ),
+  /** Improve: a big star and two small ones, each its own path so they can twinkle (motion.css). */
+  spark: (): JSX.Element => (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path className="cl-spark-star" d="M10 3l1.7 5 5 1.7-5 1.7-1.7 5-1.7-5-5-1.7 5-1.7z" />
+      <path className="cl-spark-star" d="M18 13.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" />
+      <path className="cl-spark-star" d="M17.5 2.5l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z" />
+    </svg>
+  ),
   send: (): JSX.Element => (
     <svg width="17" height="17" viewBox="0 0 24 24" {...stroke} strokeWidth="2" aria-hidden="true">
       <path d="M12 19V5M6 11l6-6 6 6" />

@@ -52,6 +52,7 @@ import { removePreset, savedPresets, savePreset } from './preset-store'
 import { checkKey, keepOffList, keyDeps, planEdit } from './planner'
 import type { CommandLine, RequestExtra } from './planner-prompt'
 import { triage } from './triage'
+import { improveAsk } from './improve-ask'
 import { planEditLocally } from './planner-local'
 import { findServer, localModels } from './local-llm'
 import { localHost } from './local-server'
@@ -563,6 +564,28 @@ export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: stri
         }
       )
     }
+  )
+
+  // Improve on Start: Claude writes out what was typed, with what an editor would want settled, for the
+  // person to read and change before it goes (main/improve-ask). With no key, the local model chosen.
+  ipcMain.handle(
+    'cut:improve-ask',
+    (
+      _e,
+      req: {
+        ask: string
+        kind: string | null
+        channel?: { name: string; niche: string; voice: string } | null
+        commands?: CommandLine[]
+      }
+    ) =>
+      improveAsk(req, {
+        key: () => keyDeps().read(),
+        local: async () => {
+          const model = getSettings().localPlanner
+          return model ? { host: await localHost(), model } : null
+        }
+      })
   )
 
   // The local AI server on this computer, which kind it is, and its models: for planning edits,

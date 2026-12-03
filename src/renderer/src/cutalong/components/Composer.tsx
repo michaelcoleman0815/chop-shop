@@ -3,13 +3,15 @@ import { flushSync } from 'react-dom'
 import { namesCommand, slashQuery, suggestCommands, type Preset } from '../../../../shared/presets'
 import { api, device } from '../api'
 import { prefersReducedMotion, viewTransition } from '../motion'
+import { withChip, type StartChip } from '../start-chips'
 import { Poster } from './Poster'
 import { Icon, IconButton, Mark } from './ui'
 
 /**
  * The one input. Footage and images are dropped or added with +, a video
  * someone likes is pasted as a link, and "/" opens the presets. Enter sends,
- * Shift+Enter starts a new line.
+ * Shift+Enter starts a new line. On Start, chips under it write the ask for
+ * a kind of video, and Improve beside Send has Claude write it out in full.
  */
 
 export interface Attachment {
@@ -24,7 +26,9 @@ export function Composer({
   seed,
   busy = false,
   autoFocus = false,
-  menuBelow = false
+  menuBelow = false,
+  chips,
+  onImprove
 }: {
   placeholder: string
   presets: Preset[]
@@ -35,6 +39,13 @@ export function Composer({
   autoFocus?: boolean
   /** Open the slash menu below the composer instead of above it. */
   menuBelow?: boolean
+  /** Kinds of video under the composer, each writing its ask (start-chips.ts). */
+  chips?: StartChip[]
+  /**
+   * Improve beside Send: the words written out in full, given the kind
+   * picked, to put back in the composer; null leaves them as they are.
+   */
+  onImprove?: (text: string, kind: string | null) => Promise<string | null>
 }): JSX.Element {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
@@ -42,13 +53,54 @@ export function Composer({
   const inDrop = useRef(new Map<string, number>())
   const [dropping, setDropping] = useState(false)
   const [pick, setPick] = useState(0)
+  // The kind of video picked under the composer, and whether Improve is writing the words out.
+  const [picked, setPicked] = useState<string | null>(null)
+  const [improving, setImproving] = useState(false)
   const area = useRef<HTMLTextAreaElement>(null)
+  // Words put in by a chip or Improve: the caret goes after them, ready to finish the ask.
+  const caretToEnd = useRef(false)
 
   useEffect(() => {
     if (!seed) return
     setText(seed.text)
     area.current?.focus()
   }, [seed])
+
+  useEffect(() => {
+    const el = area.current
+    if (!caretToEnd.current || !el) return
+    caretToEnd.current = false
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+    el.scrollTop = el.scrollHeight
+  }, [text])
+
+  // Words cleared away take the kind with them.
+  useEffect(() => {
+    if (!text.trim()) setPicked(null)
+  }, [text])
+
+  const pickChip = (chip: StartChip): void => {
+    if (improving) return
+    setPicked(chip.id)
+    caretToEnd.current = true
+    setText((now) => withChip(now, chip, chips))
+  }
+
+  const improve = async (): Promise<void> => {
+    const now = text
+    if (!onImprove || improving || !now.trim()) return
+    setImproving(true)
+    try {
+      const better = await onImprove(now, chips?.find((c) => c.id === picked)?.label ?? null)
+      if (better !== null && better !== now) {
+        caretToEnd.current = true
+        setText(better)
+      } else area.current?.focus()
+    } finally {
+      setImproving(false)
+    }
+  }
 
   // One thin line at rest; it grows with the text, up to the cap in the stylesheet, then scrolls.
   useEffect(() => fitHeight(area.current), [text])
@@ -75,12 +127,13 @@ export function Composer({
   useEffect(() => setPick(0), [query])
 
   const send = (): void => {
-    if (busy) return
+    if (busy || improving) return
     const value = text.trim()
     if (!value && attachments.length === 0) return
     onSubmit(value, attachments)
     setText('')
     setAttachments([])
+    setPicked(null)
   }
 
   const choose = (command: string): void => {
@@ -159,11 +212,13 @@ export function Composer({
     if (picked.length) changeFiles(withNew(picked))
   }
 
-  const canSend = !busy && (text.trim().length > 0 || attachments.length > 0)
+  const canSend = !busy && !improving && (text.trim().length > 0 || attachments.length > 0)
+  const hasWords = text.trim().length > 0
 
   return (
+    <>
     <div
-      className={`cl-composer${dropping ? ' dropping' : ''}${busy ? ' busy' : ''}`}
+      className={`cl-composer${dropping ? ' dropping' : ''}${busy ? ' busy' : ''}${improving ? ' improving' : ''}`}
       onDragOver={(e) => {
         e.preventDefault()
         setDropping(true)
@@ -233,9 +288,24 @@ export function Composer({
           value={text}
           placeholder={placeholder}
           autoFocus={autoFocus}
+          readOnly={improving}
+          aria-busy={improving || undefined}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKey}
         />
+        {onImprove && (
+          // Light catches it while there are words to improve; while it works the stars twinkle and the words shimmer.
+          <IconButton
+            label={improving ? 'Improving your ask' : 'Improve my ask'}
+            className={`cl-icon-btn cl-spark${improving ? ' busy' : hasWords ? ' glint' : ''}`}
+            disabled={!improving && !hasWords}
+            aria-disabled={improving || undefined}
+            onClick={() => void improve()}
+          >
+            <Icon.spark />
+            <span className="cl-spark-glint" aria-hidden="true" />
+          </IconButton>
+        )}
         <IconButton label="Send" filled disabled={!canSend} onClick={send}>
           <Icon.send />
           <span className="cl-send-mark" aria-hidden="true">
@@ -244,6 +314,23 @@ export function Composer({
         </IconButton>
       </div>
     </div>
+    {chips && chips.length > 0 && (
+      <div className="cl-chips cl-kinds" role="group" aria-label="What kind of video">
+        {chips.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            className="cl-chip"
+            aria-pressed={picked === c.id}
+            disabled={improving}
+            onClick={() => pickChip(c)}
+          >
+            {c.label}
+          </button>
+        ))}
+      </div>
+    )}
+    </>
   )
 }
 
