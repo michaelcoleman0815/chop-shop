@@ -236,18 +236,37 @@ async function show(deps: VerbDeps, chat: ProjectSummary): Promise<CliAnswer> {
   const learned = await deps.learned(brand)
   const sounds = await deps.sounds()
   const n = currentVersion(doc).n
-  const head = `“${chat.name}”, version ${n}. Write changes with \`cutalong apply "${chat.name}" <ops.json> --base ${n}\`.`
+  const cut = currentCut(doc)
+  const notes = openNotes(doc)
+  const head = [
+    `“${chat.name}”, version ${n}. Write changes with \`cutalong apply "${chat.name}" <ops.json> --base ${n}\`.`,
+    'Word times are in the recording; beat times are in the cut, to the second.',
+    jumpsLine(cut.punchJumps, deps.hideJumps())
+  ]
+    .filter(Boolean)
+    .join('\n')
+  // The planner's request ends by asking it to carry out the notes; here there is no planner to ask.
   const request = renderRequest(
     doc,
     '',
-    openNotes(doc),
+    notes,
     brand.voice,
     learned.preferences,
     brand.logos.map((l) => l.name),
     neverForPlanner(learned.never),
     { habits: learned.habits, sounds }
-  )
-  return { ok: true, text: [head, renderTranscript(doc), request].join('\n\n'), data: { version: n } }
+  ).replace(/\n?Carry out the notes\.$/, '')
+  const ruled = brand.voice.trim() || learned.preferences.length || learned.never.length || learned.habits.length
+  const none = [notes.length ? '' : 'No notes are waiting in this chat.', ruled ? '' : 'Its brand has no rules or preferences yet.'].filter(Boolean)
+  return { ok: true, text: [head, renderTranscript(doc), request, ...(none.length ? [none.join(' ')] : [])].join('\n\n'), data: { version: n } }
+}
+
+/** What happens to jump cuts (shared/edit/jumps), which no op Claude Code writes asks for. */
+export function jumpsLine(punchJumps: boolean | undefined, hideJumps: boolean): string {
+  const off = 'To leave them as they are, add `{"op":"punch-jumps","on":false}` to the ops.'
+  if (punchJumps === true) return `Its jump cuts punch in, wide and close in turn, as the person’s Settings say. ${off}`
+  if (punchJumps === undefined && hideJumps) return `A change that makes jump cuts will punch in on them, wide and close in turn, as the person’s Settings say. ${off}`
+  return ''
 }
 
 // ---------- apply ----------
@@ -271,8 +290,9 @@ const problemLines = (problems: Problem[]): string[] =>
 
 /**
  * Ops written as the planner writes them (`cutalong docs operations`), made into a version of the edit at
- * `--base`, the way the window makes one: the brand's never list kept, jump cuts punched in as Settings say,
- * each op tried in turn and the ones that don't fit named with why.
+ * `--base`, the way the window makes one: the brand's never list kept, jump cuts punched in as Settings say
+ * (unless a punch-jumps op among them says otherwise), each op tried in turn and the ones that don't fit named
+ * with why.
  */
 async function apply(deps: VerbDeps, chat: ProjectSummary, args: Record<string, unknown>, progress: Progress): Promise<CliAnswer> {
   const given = args.ops
@@ -281,12 +301,21 @@ async function apply(deps: VerbDeps, chat: ProjectSummary, args: Record<string, 
   const base = num(args.base)
   if (base === null) return refuse('Say which version the ops were written against: --base <n>, from `cutalong show`.', EXIT.usage)
 
-  const read = readOps(raw)
-  const problems: Problem[] = read.unread.map((u) => ({ at: u.at, op: u.op, reason: u.issue }))
+  // Jump cuts are no op of the planner's, but they are the person's to keep or leave (`show` says how they stand).
+  const jumps: Op[] = []
+  const rest: { at: number; one: unknown }[] = []
+  const problems: Problem[] = []
+  raw.forEach((one, at) => {
+    if (!one || typeof one !== 'object' || (one as { op?: unknown }).op !== 'punch-jumps') rest.push({ at, one })
+    else if (typeof (one as { on?: unknown }).on === 'boolean') jumps.push({ op: 'punch-jumps', on: (one as { on: boolean }).on })
+    else problems.push({ at, op: 'punch-jumps', reason: 'on: true punches the jump cuts in, false leaves them as they are' })
+  })
+  const read = readOps(rest.map((r) => r.one))
+  problems.push(...read.unread.map((u) => ({ at: rest[u.at].at, op: u.op, reason: u.issue })))
   const ops: PlannerOp[] = []
   const origin: number[] = []
   for (const [i, op] of read.ops.entries()) {
-    const at = read.at[i]
+    const at = rest[read.at[i]].at
     if (isPlanCommand(op)) {
       problems.push({ at, op: op.op, reason: `This is one of Cutalong's commands, which the command doesn't run. ${COMMAND_INSTEAD[op.op] ?? 'Ask for it in Cutalong.'}` })
       continue
@@ -298,7 +327,7 @@ async function apply(deps: VerbDeps, chat: ProjectSummary, args: Record<string, 
     ops.push(op)
     origin.push(at)
   }
-  if (ops.length === 0) return refuse(['Nothing to apply.', ...problemLines(problems)].join('\n'))
+  if (ops.length === 0 && jumps.length === 0) return refuse(['Nothing to apply.', ...problemLines(problems)].join('\n'))
 
   progress('Reading the edit', null)
   const taken = await deps.window.take(chat.path)
@@ -313,12 +342,16 @@ async function apply(deps: VerbDeps, chat: ProjectSummary, args: Record<string, 
       return refuse(`The edit is at version ${now} now, not ${base}: it changed since it was read. Run \`cutalong show\` again and write the ops against version ${now}.`)
 
     // Icons Lucide does not have become the closest one it does, and sounds the person's own where they have one.
-    const finished = withOwnSounds(await deps.realIcons(ops), await deps.sounds())
-    const plan: Plan = { ops: finished, summary: '', reply: '', notesHandled: [], needs: [], question: { text: '', options: [] } }
-    progress('Trying each change on the edit', null)
-    const { result, left } = await deps.dryRun(doc, plan)
-    problems.push(...left.map((l: LeftOutOp) => ({ at: origin[l.at] ?? l.at, op: l.op, reason: l.reason })))
-    const applied = result.ok ? result.ops : []
+    let applied: Op[] = []
+    if (ops.length) {
+      const finished = withOwnSounds(await deps.realIcons(ops), await deps.sounds())
+      const plan: Plan = { ops: finished, summary: '', reply: '', notesHandled: [], needs: [], question: { text: '', options: [] } }
+      progress('Trying each change on the edit', null)
+      const { result, left } = await deps.dryRun(doc, plan)
+      problems.push(...left.map((l: LeftOutOp) => ({ at: origin[l.at] ?? l.at, op: l.op, reason: l.reason })))
+      applied = result.ok ? result.ops : []
+    }
+    applied = [...applied, ...jumps]
 
     const brand = await deps.brandOf(doc)
     const { never } = await deps.learned(brand)
@@ -355,9 +388,13 @@ async function apply(deps: VerbDeps, chat: ProjectSummary, args: Record<string, 
       deps.window.changed(chat.path)
     }
     const files = args.look === true ? await stillsOfChange(deps, doc, made.next, made.applied, brand, progress) : []
+    const nothingToSee =
+      args.look === true && files.length === 0
+        ? `No graphics or camera moves were added, so there are no stills of them; \`cutalong look "${chat.name}" --at b3,w12\` draws any moment.`
+        : ''
     return {
       ok: true,
-      text: [report('Made'), ...files.map((f) => `Still: ${f.name}`)].join('\n'),
+      text: [report('Made'), ...files.map((f) => `Still: ${f.name}`), nothingToSee].filter(Boolean).join('\n'),
       data: { version: made.n, summary: made.summary, problems },
       ...(files.length ? { files } : {})
     }

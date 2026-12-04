@@ -9,7 +9,7 @@ import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { createDoc, wordsFromTranscript } from '../src/shared/edit'
+import { createDoc, currentCut, wordsFromTranscript, type EditDoc } from '../src/shared/edit'
 import { installSkill, skillFolder } from '../src/main/agent-skill'
 
 const root = process.cwd()
@@ -101,6 +101,7 @@ async function main(): Promise<void> {
     check(show.code === 0 && /version 1\./.test(show.out) && /\bw1\b/.test(show.out), 'show: the edit with its ids and version', show.out.slice(0, 600) + show.err)
     const beats = [...show.out.matchAll(/^\s*(b\d+) \[/gm)].map((m) => m[1])
     check(beats.length >= 1, 'show: the beats are listed', show.out.slice(0, 1200))
+    check(!/Carry out the notes/.test(show.out) && /No notes are waiting in this chat\./.test(show.out), 'show: says there are no notes, rather than asking for them', show.out.slice(-400))
 
     // A long answer comes through a pipe whole, as it does into a file (the command lets stdout drain before it ends).
     const piped = cli(['docs', 'all']).out
@@ -120,7 +121,8 @@ async function main(): Promise<void> {
     const ops = JSON.stringify([
       { op: 'strike', from: 'w5', to: 'w7' },
       { op: 'captions', set: { on: true, wordsPerScreen: 2, position: 'bottom', uppercase: false } },
-      { op: 'nonsense' }
+      { op: 'nonsense' },
+      { op: 'punch-jumps', on: false }
     ])
     const dry = cli(['apply', 'CLI check', '-', '--base', '1', '--dry-run'], ops)
     check(dry.code === 0 && /^Would make version 2/.test(dry.out) && /op 2 \(nonsense\)/.test(dry.out), 'apply --dry-run: what it would do, and the op that isn’t one', dry.out + dry.err)
@@ -132,6 +134,7 @@ async function main(): Promise<void> {
     check(made.code === 0 && /^Made version 2/.test(made.out), 'apply: a new version in a chat the window hasn’t open', made.out + made.err)
     const file = onDisk()
     check(file.edit.versions.length === 2 && /^Claude Code made v2\./.test(file.chat.at(-1)?.text ?? ''), 'apply: the version and its line are in the file', JSON.stringify(file.chat))
+    check(currentCut(file.edit as unknown as EditDoc).punchJumps === false && /left as they are/.test(made.out), 'apply: leaves the jump cuts as they are when the ops say so', made.out)
 
     const stale = cli(['apply', 'CLI check', opsFile, '--base', '1'])
     check(stale.code === 1 && /version 2 now, not 1/.test(stale.err), 'apply: refuses ops written against an old version', stale.err)
@@ -155,6 +158,7 @@ async function main(): Promise<void> {
 
     const inWindow = cli(['apply', 'CLI check', opsFile, '--base', '3', '--look', '--out', join(T, 'stills-2')])
     check(inWindow.code === 0 && /^Made version 4/.test(inWindow.out), 'apply: a change made through the window', inWindow.out + inWindow.err)
+    check(/No graphics or camera moves were added/.test(inWindow.out), 'apply --look: says when there is nothing new to draw', inWindow.out)
     // The window saves a moment after its chat settles.
     let saved = false
     for (let waited = 0; waited < 10_000 && !saved; waited += 250) {

@@ -52,7 +52,9 @@ const brand: Brand = BrandSchema.parse({
 })
 
 /** A stand-in window and chat files: which chat is open, what it holds, and what was asked of it. */
-function world(opts: { open?: string; busy?: string; clip?: boolean; gone?: boolean; exportEdit?: VerbDeps['exportEdit'] } = {}) {
+function world(
+  opts: { open?: string; busy?: string; clip?: boolean; gone?: boolean; hideJumps?: boolean; exportEdit?: VerbDeps['exportEdit'] } = {}
+) {
   const files = new Map<string, Project>()
   for (const name of ['Laptop review', 'Laptop unboxing', 'Podcast']) {
     const s = summary(name)
@@ -99,7 +101,7 @@ function world(opts: { open?: string; busy?: string; clip?: boolean; gone?: bool
     brandOf: async () => brand,
     learned: async () => ({ preferences: [], never: [], habits: [] }),
     sounds: async () => [],
-    hideJumps: () => false,
+    hideJumps: () => !!opts.hideJumps,
     cutouts: async () => ({ person: false, objects: false }),
     realIcons: async (ops) => ops,
     dryRun,
@@ -144,6 +146,44 @@ describe('the cutalong command’s verbs', () => {
     expect(a.text).toMatch(/version 1\. Write changes with `cutalong apply "Laptop review" <ops.json> --base 1`/)
     expect(a.text).toMatch(/w1 This/)
     expect(a.text).toMatch(/\bb1\b/)
+    expect(a.text).toMatch(/beat times are in the cut/)
+    // The planner's last line asks it to carry out the notes; here it says there are none.
+    expect(a.text).not.toMatch(/Carry out the notes/)
+    expect(a.text).toMatch(/No notes are waiting in this chat\.$/)
+    expect(a.text).not.toMatch(/jump cuts/)
+    const hiding = await world({ hideJumps: true }).ask('show', { chat: 'Laptop review' })
+    expect(hiding.ok && hiding.text).toMatch(/A change that makes jump cuts will punch in on them.*"op":"punch-jumps","on":false/)
+  })
+
+  it('keeps or leaves the jump cuts when the ops say so, on their own or with others', async () => {
+    const w = world({ hideJumps: true })
+    const beats = beatIds(w.file('Laptop review').edit!)
+    const a = await w.ask('apply', {
+      chat: 'Laptop review',
+      base: 1,
+      ops: [{ op: 'remove', beats: [beats[1]] }, { op: 'punch-jumps', on: false }, { op: 'punch-jumps', on: 'no' }, { op: 'nope' }]
+    })
+    expect(a.ok).toBe(true)
+    if (!a.ok) return
+    expect(a.text).toMatch(/left as they are/)
+    expect(a.text).toMatch(/op 2 \(punch-jumps\): on: true/)
+    expect(a.text).toMatch(/op 3 \(nope\)/)
+    const after = w.file('Laptop review').edit!
+    expect(currentCut(after).punchJumps).toBe(false)
+    expect(beatIds(after)).toEqual([beats[0], beats[2]])
+    const alone = await w.ask('apply', { chat: 'Laptop review', base: 2, ops: [{ op: 'punch-jumps', on: true }] })
+    expect(alone).toMatchObject({ ok: true, data: { version: 3 } })
+    expect(currentCut(w.file('Laptop review').edit!).punchJumps).toBe(true)
+    const shown = await w.ask('show', { chat: 'Laptop review' })
+    expect(shown.ok && shown.text).toMatch(/Its jump cuts punch in, wide and close in turn/)
+  })
+
+  it('says when a change added nothing to draw stills of', async () => {
+    const w = world()
+    const beats = beatIds(w.file('Laptop review').edit!)
+    const a = await w.ask('apply', { chat: 'Laptop review', base: 1, look: true, ops: [{ op: 'remove', beats: [beats[1]] }] })
+    expect(a.ok && a.text).toMatch(/No graphics or camera moves were added, so there are no stills of them; `cutalong look "Laptop review" --at b3,w12`/)
+    expect(a.ok && a.files).toBeUndefined()
   })
 
   it('prints the planner’s own instructions by topic, and lists them', () => {

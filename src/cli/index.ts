@@ -22,7 +22,10 @@ const USAGE = `cutalong <verb> [...]
   show <chat>                     the edit as Cutalong's editor reads it, with its version
   docs [topic]                    how to write ops; no topic lists them
   apply <chat> <ops.json|-> --base <n> [--summary "..."] [--dry-run] [--look] [--out <dir>]
+                                  make the ops a new version; --summary names it when the ops say nothing
+                                  of their own, --look draws stills of graphics and camera moves added
   look <chat> [--at 12.5,1:05,b4,w30] [--out <dir>]
+                                  stills of the edit, into --out or a temporary folder
   history <chat>                  the versions
   undo <chat> [--base <n>]        back one version, as a new one
   open <chat>                     show the chat in Cutalong's window
