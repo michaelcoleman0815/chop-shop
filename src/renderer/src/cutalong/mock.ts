@@ -80,6 +80,7 @@ import { measureRun } from '../../../shared/channel-habits'
 import { mockCutouts } from './mattes-mock'
 import { CHANGES } from './changelog'
 import { chipOf } from './start-chips'
+import type { AgentToolsStatus } from '../../../shared/cli/skill'
 
 /**
  * Improve in the preview, which cannot reach Claude: each kind's ask on Start
@@ -95,6 +96,16 @@ const IMPROVED: Record<string, string> = {
     'Make five clips from this episode, 30 to 60 seconds each, that follow whoever is talking and open on their best line. Colour the captions by who is speaking. The people talking are ',
   vlog: 'Make a vlog of today’s clips, about eight minutes long. Leave out the shaky, dark and repeated ones, tell the day in order with a short tease at the start, and put music from my folder under the parts without talking. Today I '
 }
+
+/** The Claude Code skill's row in Settings, in the preview: installs into a folder that is only words. */
+let agentInstalled = false
+const agentInPreview = (): AgentToolsStatus => ({
+  installed: agentInstalled,
+  folder: '~/.claude/skills/cutalong',
+  command: agentInstalled ? '~/.claude/skills/cutalong/cutalong' : null,
+  claudeCode: true,
+  blocked: null
+})
 
 function improvedInPreview(ask: string): string {
   const chip = chipOf(ask)
@@ -887,6 +898,20 @@ export function createMockApi(): CutalongApi {
       return key === null
         ? { ok: false as const, message: keyMessage('none'), keyState: 'none' as const }
         : { ok: true as const, ask: improvedInPreview(ask) }
+    },
+    // Claude Code's command reaches the Mac's main process, never the preview; the skill's row can still be tried.
+    onCliAsk: () => () => undefined,
+    cliAnswer: async () => undefined,
+    cliReady: async () => undefined,
+    agentStatus: async () => agentInPreview(),
+    agentInstall: async () => {
+      await sleep(400)
+      agentInstalled = true
+      return agentInPreview()
+    },
+    agentRemove: async () => {
+      agentInstalled = false
+      return agentInPreview()
     },
 
     studyInspiration: async ({ url, path }) => {

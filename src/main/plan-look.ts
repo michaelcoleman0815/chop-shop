@@ -133,11 +133,13 @@ export async function editStills(
   doc: EditDoc,
   looks: { label: string; at: number }[],
   ffmpeg = FFMPEG_PATH,
-  cut: Cut = currentCut(doc)
+  cut: Cut = currentCut(doc),
+  /** The chat's brand, for its colours and logo (Claude Code's `cutalong look`); the planner's stills go without. */
+  brand: Parameters<typeof sceneForCut>[0]['brand'] = null
 ): Promise<(Still | null)[]> {
   if (looks.length === 0) return []
   const resolved = resolveCut(cut, doc.words, doc.sources)
-  const scene: MotionScene = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand: null, assets: doc.assets })
+  const scene: MotionScene = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand, assets: doc.assets })
   registerMotionFonts(FONTS_DIR())
   const icons = await loadIcons()
   // Brands' marks and the edit's pictures, as the export draws them: without them a logo is only its letter.

@@ -53,6 +53,8 @@ import type { Change, Consent, Draft, Reply as MakeReply, ShotChange } from '../
 import type { MakeQuestion } from '../shared/make/questions'
 import type { Make } from '../shared/make/schema'
 import type { Kept } from '../shared/make/kept'
+import type { WindowReply, WindowRequest } from '../shared/cli/window'
+import type { AgentToolsStatus } from '../shared/cli/skill'
 
 type Progress = { stage: string; percent: number | null }
 
@@ -591,6 +593,15 @@ const api = {
     commands?: { command: string; summary: string }[]
   }): Promise<{ ok: true; ask: string } | { ok: false; message: string; keyState?: ClaudeKeyState }> =>
     ipcRenderer.invoke('cut:improve-ask', req),
+  /** Claude Code's `cutalong` command asking the window to look at or change the chat open in it (main/cli-bridge). */
+  onCliAsk: (cb: (req: WindowRequest) => void): (() => void) => listen('cli:ask', cb),
+  cliAnswer: (reply: WindowReply): Promise<void> => ipcRenderer.invoke('cli:answer', reply),
+  /** The window is ready for the command's asks: after the chat it reopens at launch is in. */
+  cliReady: (): Promise<void> => ipcRenderer.invoke('cli:ready'),
+  /** Cutalong's skill and command for Claude Code (main/agent-skill): whether they are installed, and where. */
+  agentStatus: (): Promise<AgentToolsStatus> => ipcRenderer.invoke('agent:status'),
+  agentInstall: (): Promise<AgentToolsStatus> => ipcRenderer.invoke('agent:install'),
+  agentRemove: (): Promise<AgentToolsStatus> => ipcRenderer.invoke('agent:remove'),
   /** `quick` takes a key Anthropic accepted before as working, without asking again: for launch. */
   checkKey: (opts?: {
     quick?: boolean

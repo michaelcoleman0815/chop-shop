@@ -83,6 +83,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           npx electron-vite build
+          node scripts/build-cli.mjs
           npx electron-builder --mac --publish never -c.mac.identity=-
 
       # The app holds what it runs (the built code in out, its node_modules and
@@ -236,6 +237,7 @@ jobs:
         timeout-minutes: 30
         run: |
           npx electron-vite build
+          node scripts/build-cli.mjs
           npx electron-builder --win nsis --x64 --publish never
 
       # The app holds what it runs (the built code in out, its node_modules and

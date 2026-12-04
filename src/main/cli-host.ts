@@ -1,0 +1,105 @@
+import { app, ipcMain, type BrowserWindow } from 'electron'
+import { homedir } from 'os'
+import { recentProjects, changeInFile, peekProject } from './projects'
+import { brandOfDoc } from './brand-store'
+import { neverForBrand, preferencesForPlanner } from './memory'
+import { habitLines } from '../shared/channel-habits'
+import { getSettings } from './store'
+import { canCutOut } from './fx-ipc'
+import { withRealIcons } from './planner-prompt'
+import { dryRun } from './planner'
+import { editStills } from './plan-look'
+import { getUpdateState } from './updater'
+import { macWork, soundsInTime } from './cutalong'
+import { renderEdit } from './cut-work'
+import { cliBridge } from './cli-bridge'
+import { cliVerbs } from './cli-verbs'
+import { startControl } from './control'
+import { installSkill, refreshSkillOnLaunch, removeSkill, skillStatus, type SkillPlace } from './agent-skill'
+import type { WindowReply } from '../shared/cli/window'
+
+/**
+ * Claude Code in Cutalong: the `cutalong` command's way in (main/control),
+ * its verbs (main/cli-verbs) with the window's side (main/cli-bridge), and
+ * the skill that tells Claude Code about it (main/agent-skill), kept up to
+ * date at every launch.
+ */
+
+/** This copy of Cutalong, as the skill is written for it. */
+export function skillPlace(): SkillPlace {
+  return {
+    home: homedir(),
+    userData: app.getPath('userData'),
+    exe: app.getPath('exe'),
+    resources: process.resourcesPath,
+    version: app.getVersion(),
+    packaged: app.isPackaged,
+    platform: process.platform
+  }
+}
+
+/** The skill's switch in Settings: whether it is in, and putting it in or taking it away. */
+export function registerAgentSkillIpc(): void {
+  ipcMain.handle('agent:status', () => skillStatus(skillPlace()))
+  ipcMain.handle('agent:install', () => installSkill(skillPlace()))
+  ipcMain.handle('agent:remove', () => removeSkill(skillPlace()))
+}
+
+/**
+ * Starts listening for the command once the window is made, and writes the skill again if this launch follows an
+ * update. Neither keeps the app from opening: each failing only says so in the log.
+ */
+export function startCli(window: () => BrowserWindow | null): void {
+  const bridge = cliBridge(() => window()?.webContents ?? null)
+  ipcMain.handle('cli:answer', (_e, reply: WindowReply) => bridge.answered(reply))
+  ipcMain.handle('cli:ready', () => bridge.ready())
+  window()?.webContents.on('render-process-gone', () => bridge.gone())
+  // The page itself loaded again (a reload): it says it is ready once more when its chat is in.
+  window()?.webContents.on('did-navigate', () => bridge.gone())
+
+  const answer = cliVerbs({
+    version: app.getVersion(),
+    updateWaiting: () => getUpdateState().status === 'ready',
+    recent: recentProjects,
+    peek: peekProject,
+    change: changeInFile,
+    window: bridge,
+    brandOf: (doc) => brandOfDoc(doc),
+    learned: async (brand) => ({
+      preferences: await preferencesForPlanner(brand.id).catch(() => []),
+      never: await neverForBrand(brand.id).catch(() => []),
+      habits: habitLines(brand.videos)
+    }),
+    sounds: soundsInTime,
+    hideJumps: () => getSettings().hideJumpCuts !== false,
+    cutouts: () => canCutOut().catch(() => ({ person: false, objects: false })),
+    realIcons: withRealIcons,
+    dryRun,
+    stills: (doc, looks, brand) => editStills(doc, looks, undefined, undefined, brand),
+    // Export as the window's Export does, on the same host; Claude writes the upload kit only when asked to here.
+    exportEdit: async (doc, opts, report) => {
+      const host = { ...macWork, claudeWritesUpload: () => opts.uploadKit && macWork.claudeWritesUpload() }
+      const r = await renderEdit(host, { doc, quality: opts.quality }, report, (path) => path)
+      return r.ok
+        ? {
+            ok: true,
+            outputPath: r.outputPath,
+            width: r.width,
+            height: r.height,
+            durationSec: r.durationSec,
+            creditsPath: r.creditsPath,
+            chaptersPath: r.chaptersPath,
+            upload: !!r.upload
+          }
+        : { ok: false, message: r.message }
+    }
+  })
+
+  void startControl({ dir: app.getPath('userData'), version: app.getVersion(), answer })
+    .then((control) => app.on('will-quit', () => void control.close()))
+    .catch((err) => console.error('[cli] the cutalong command cannot reach this app:', err))
+
+  void refreshSkillOnLaunch(skillPlace())
+    .then((done) => done === 'rewritten' && console.log('[cli] wrote the Claude Code skill again for', app.getVersion()))
+    .catch((err) => console.error('[cli] could not write the Claude Code skill again:', err))
+}

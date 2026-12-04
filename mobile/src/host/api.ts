@@ -8,6 +8,7 @@ import { checkKey, keyDeps, planEdit } from '../../../src/main/planner'
 import { planQuote } from '../../../src/main/plan-quote'
 import { triage } from '../../../src/main/triage'
 import { improveAsk } from '../../../src/main/improve-ask'
+import type { AgentToolsStatus } from '../../../src/shared/cli/skill'
 import { downloadModel, hasModel, modelSizeMb, type WhisperModel } from '../../../src/main/transcribe'
 import { analyzeTrack } from '../../../src/main/music'
 import { makeAllSfx, readSound } from '../../../src/main/sfx'
@@ -118,6 +119,15 @@ function fanOut(): { listeners: Set<Listener>; emit: Listener; on: (cb: Listener
       return () => listeners.delete(cb)
     }
   }
+}
+
+/** Claude Code's skill has no place on a phone. */
+const NO_CLAUDE_CODE: AgentToolsStatus = {
+  installed: false,
+  folder: '',
+  command: null,
+  claudeCode: false,
+  blocked: 'Claude Code runs on a Mac or a PC. Install the skill from Cutalong there.'
 }
 
 export function createPhoneApi(parts: PhoneApiParts): CutalongApi {
@@ -287,6 +297,13 @@ export function createPhoneApi(parts: PhoneApiParts): CutalongApi {
     },
     // Improve on Start, asked the same way as on the Mac (main/improve-ask).
     improveAsk: (req) => improveAsk(req),
+    // Claude Code runs on a Mac or a PC: its command and skill are the desktop app's (main/cli-host).
+    onCliAsk: () => () => undefined,
+    cliAnswer: async () => undefined,
+    cliReady: async () => undefined,
+    agentStatus: async () => NO_CLAUDE_CODE,
+    agentInstall: async () => NO_CLAUDE_CODE,
+    agentRemove: async () => NO_CLAUDE_CODE,
     studyInspiration: async () => ({ ok: false as const, message: ON_THE_MAC.study }),
     onInspirationProgress: quiet,
     listPresets: () => savedPresets(),

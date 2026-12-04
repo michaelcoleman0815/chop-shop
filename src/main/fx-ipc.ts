@@ -22,6 +22,9 @@ const cutoutsDir = (): string => join(app.getPath('userData'), 'cutouts')
 let helper: CutoutHelper | null = null
 const cutoutHelper = (): CutoutHelper => (helper ??= visionHelper(VISION_PATH()))
 
+/** What this computer can cut out for the scene effects, as `fx:can` tells the window: for Claude Code's changes too. */
+export const canCutOut = (): ReturnType<CutoutHelper['can']> => cutoutHelper().can()
+
 /** The first recording the cut shows: its shape and rate are the edit's. */
 function firstSource(resolved: Resolved, sources: Source[]): Source | undefined {
   return sources.find((s) => s.id === resolved.pieces[0]?.source) ?? sources[0]

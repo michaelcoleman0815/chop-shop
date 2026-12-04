@@ -8,6 +8,8 @@ directories:
 
 files:
   - out/**
+  # The `cutalong` command goes beside the app (extraResources), where its own program can run it as Node.
+  - '!out/cli/**'
   - package.json
   - '!**/{.eslintrc,.editorconfig,.prettierrc,tsconfig*.json}'
 
@@ -34,6 +36,10 @@ extraResources:
   # The small satellite pictures every map starts from; the export reads them here.
   - from: resources/maps
     to: maps
+  # The `cutalong` command Claude Code runs (scripts/build-cli.mjs), run by the app's own program as Node
+  # (ELECTRON_RUN_AS_NODE). Keep Electron's RunAsNode fuse on: the command and scripts/check-windows-app.mjs need it.
+  - from: out/cli
+    to: cli
 
 mac:
   category: public.app-category.video

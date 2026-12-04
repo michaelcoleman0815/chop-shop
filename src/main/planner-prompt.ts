@@ -38,7 +38,7 @@ import { drawsCaptions, graphicsGuide, graphicsLines, template, templates } from
 import { FX_PLANNER_OPS, fromFxPlannerOp, fxGuide, fxLines } from '../shared/fx/planner'
 import { TRACK_PLANNER_OPS, fromTrackPlannerOp, tracksGuide, tracksLines } from '../shared/tracks/planner'
 import { COMPOSITING_PLANNER_OPS } from '../shared/tracks/compositing-planner'
-import { familyGuides, familyIndex } from './planner-guides'
+import { FAMILY_GUIDES, familyGuides, familyIndex } from './planner-guides'
 import { MIX_PLANNER_OPS, fromMixPlannerOp, mixLines, wantsMix } from '../shared/mix/planner'
 import { searchIcons } from '../shared/assets'
 import { lineName, playingTake, takesOf } from '../shared/raw/plan'
@@ -496,6 +496,71 @@ export function readPlan(input: unknown): { plan: Plan; unread: number } | null 
     },
     unread
   }
+}
+
+/** An op that does not have the planner's shape: where it is in the list, its name, and what is wrong, in zod's words. */
+export interface UnreadOp {
+  at: number
+  op: string
+  issue: string
+}
+
+/**
+ * Ops written by Claude Code through the `cutalong` command (main/cli-verbs), read one at a time as readPlan reads a
+ * plan's: the empty slots left out put back, and each op that still does not fit named with where and why, so it
+ * can be written again.
+ */
+export function readOps(raw: unknown[]): { ops: PlannerOp[]; at: number[]; unread: UnreadOp[] } {
+  const ops: PlannerOp[] = []
+  const at: number[] = []
+  const unread: UnreadOp[] = []
+  for (const [i, one] of raw.entries()) {
+    const op = PlannerOpSchema.safeParse(withSlots(one))
+    if (op.success) {
+      ops.push(op.data)
+      at.push(i)
+      continue
+    }
+    const name = one && typeof one === 'object' && 'op' in one ? String((one as { op: unknown }).op) : '?'
+    const first = op.error.issues[0]
+    const where = first?.path.length ? `${first.path.join('.')}: ` : ''
+    unread.push({ at: i, op: name, issue: `${where}${first?.message ?? 'not an op'}` })
+  }
+  return { ops, at, unread }
+}
+
+/** A part of the planner's instructions, printed by `cutalong docs <topic>` for Claude Code to write ops by. */
+export interface PlannerSection {
+  topic: string
+  title: string
+  text: string
+}
+
+/** Parts of the instructions about the plan tool and the person's chat, which Claude Code does not write. */
+const NOT_FOR_THE_COMMAND = new Set(["cutalong's commands", 'when to ask', 'how to write'])
+
+/**
+ * The planner's instructions in parts, each under its heading, then each family's full guide: the same words the
+ * in-app planner edits by, so Claude Code writes the ops it writes. The opening, about answering with the plan
+ * tool, and the parts about the chat are left out.
+ */
+export function plannerSections(): PlannerSection[] {
+  const slug = (title: string): string =>
+    title
+      .toLowerCase()
+      .replace(/^the /, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+  const parts = PLANNER_SYSTEM.split(/^## /m).slice(1)
+  const sections = parts
+    .map((part) => {
+      const nl = part.indexOf('\n')
+      const title = (nl < 0 ? part : part.slice(0, nl)).trim()
+      return { topic: slug(title), title, text: `## ${part.trim()}` }
+    })
+    .filter((s) => !NOT_FOR_THE_COMMAND.has(s.title.toLowerCase()))
+  const families = FAMILY_GUIDES.map((f) => ({ topic: slug(f.name), title: f.name, text: f.guide().trim() }))
+  return [...sections, ...families]
 }
 
 /** What the person hears about changes that came back in a shape that could not be used. */

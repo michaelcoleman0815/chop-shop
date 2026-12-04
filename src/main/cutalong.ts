@@ -138,7 +138,7 @@ type PlanRequest = {
 } & RequestExtra
 
 /** The same, for a plan to use: none when a big library, read for the first time, is not ready in time. */
-function soundsInTime(): Promise<OwnSound[]> {
+export function soundsInTime(): Promise<OwnSound[]> {
   return Promise.race([readSounds(), new Promise<OwnSound[]>((resolve) => setTimeout(() => resolve([]), 15000).unref?.())])
 }
 

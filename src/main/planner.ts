@@ -536,13 +536,32 @@ export async function offerTrackedPlan(
   return followPlannedClips(doc, followed, track)
 }
 
-/** offerPlan, with the plan's ops (by index) that are graphics pinned to an object, and which of its ops each applied one came from. */
+/** A plan's op that was left out: where it is in the plan, its name, and why, in the edit's own words. */
+export interface LeftOutOp {
+  at: number
+  op: string
+  reason: string
+}
+
+/**
+ * A plan's ops tried on the edit one at a time, as the planner's are, with graphics pinned to an object followed:
+ * what applied, and why each op that did not. For Claude Code's changes through the `cutalong` command
+ * (main/cli-verbs), which come with no notes and run no commands.
+ */
+export async function dryRun(doc: EditDoc, plan: Plan, track?: Track): Promise<{ result: PlanEditResult; left: LeftOutOp[] }> {
+  const { result, pinned, left } = offered(doc, plan, [])
+  const followed = pinned.length ? await followObjects(doc, result, pinned, track) : result
+  return { result: await followPlannedClips(doc, followed, track), left }
+}
+
+/** offerPlan, with the plan's ops (by index) that are graphics pinned to an object, which of its ops each applied one came from, and why each one left out was. */
 function offered(
   doc: EditDoc,
   plan: Plan,
   notes: Note[],
   commands?: CommandLine[]
-): { result: PlanEditResult; pinned: number[]; made: MadeOp[] } {
+): { result: PlanEditResult; pinned: number[]; made: MadeOp[]; left: LeftOutOp[] } {
+  const left: LeftOutOp[] = []
   const unknown: string[] = []
   const pinned: number[] = []
   const context = { words: doc.words, sources: doc.sources, assets: doc.assets }
@@ -567,6 +586,7 @@ function offered(
       if (!command || problem) {
         strays++
         reasons.push(`${raw.op}: ${problem}`)
+        left.push({ at, op: raw.op, reason: problem ?? 'its slots do not have their shape' })
         continue
       }
       flush()
@@ -574,8 +594,12 @@ function offered(
       commanded = true
       continue
     }
+    const missing = unknown.length
     const op = editOpOf(doc, raw, unknown)
-    if (!op) continue
+    if (!op) {
+      if (unknown.length > missing) left.push({ at, op: raw.op, reason: `There is no material ${unknown[unknown.length - 1]}.` })
+      continue
+    }
     const r = applyOps(cut, [op], context)
     if (r.applied.length === 0) {
       // After a command ("a track, then its level"), the editor tries the op again once the command has run.
@@ -583,7 +607,9 @@ function offered(
         run.push(op as Op)
         continue
       }
-      reasons.push(r.rejected[0]?.reason ?? 'did not apply')
+      const reason = r.rejected[0]?.reason ?? 'did not apply'
+      reasons.push(reason)
+      left.push({ at, op: raw.op, reason })
       continue
     }
     cut = r.cut
@@ -649,7 +675,7 @@ function offered(
       .slice(0, 3)
       .map((w) => ({ beat: w.beat, search: w.search.trim() }))
   }
-  return { result, pinned, made }
+  return { result, pinned, made, left }
 }
 
 /** The ops that make room for the graphic just added, when it is one that sits beside the speaker. */

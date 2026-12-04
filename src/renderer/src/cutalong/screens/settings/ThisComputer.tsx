@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { MapStatus } from '../../../../../shared/maps'
 import { SIGN_IN_LOCKED, signInBrowsers } from '../../../../../shared/platform'
 import type { Settings, UpdateState } from '../../../../../shared/types'
+import type { AgentToolsStatus } from '../../../../../shared/cli/skill'
 import { api, device } from '../../api'
 import { Button } from '../../components/ui'
 import { grow } from '../../motion'
@@ -122,6 +123,59 @@ function MapsRow(): JSX.Element {
   )
 }
 
+/**
+ * Claude Code's skill and the `cutalong` command it runs (main/agent-skill): put in from here, written again by
+ * every update, so Claude Code can edit the chats on this computer.
+ */
+function ClaudeCodeRow(): JSX.Element {
+  const [status, setStatus] = useState<AgentToolsStatus | null>(null)
+  const [working, setWorking] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+
+  useEffect(() => {
+    void api.agentStatus().then(setStatus, () => undefined)
+  }, [])
+
+  const change = async (to: 'install' | 'remove'): Promise<void> => {
+    setProblem(null)
+    setWorking(true)
+    try {
+      setStatus(await (to === 'install' ? api.agentInstall() : api.agentRemove()))
+    } catch (err) {
+      setProblem(`That didn’t work: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setWorking(false)
+    }
+  }
+
+  const installed = !!status?.installed
+  const desc = problem ?? status?.blocked ?? (installed ? (
+    <>
+      Claude Code edits your chats here with this command, and it updates with Cutalong:{' '}
+      <span className="cl-path mono" title={status?.command ?? ''}>
+        {status?.command}
+      </span>
+    </>
+  ) : (
+    `Lets Claude Code edit your chats here: a skill, and a command it runs, kept up to date with Cutalong.${
+      status && !status.claudeCode ? ` Claude Code isn’t on ${device.here} yet.` : ''
+    }`
+  ))
+  return (
+    <SetRow
+      title="Claude Code"
+      tag={installed ? 'Installed' : undefined}
+      desc={desc}
+      find="claude code skill command terminal agent cutalong"
+      control={
+        <Button small disabled={!status || working || (!installed && !!status.blocked)} onClick={() => void change(installed ? 'remove' : 'install')}>
+          {installed ? 'Remove' : 'Install'}
+        </Button>
+      }
+    />
+  )
+}
+
 export function ThisComputerSection({
   settings,
   onSettings
@@ -185,6 +239,7 @@ export function ThisComputerSection({
         />
       )}
       {!device.away['feature:maps'] && <MapsRow />}
+      {!phone && <ClaudeCodeRow />}
       {!phone && (
         <SetRow
           title="Updates"

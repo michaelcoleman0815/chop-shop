@@ -21,7 +21,6 @@ import {
   rangeTimes,
   nextSourceId,
   jumpJoins,
-  jumpOpsFor,
   openNotes,
   resolveCut,
   resummarize,
@@ -52,7 +51,6 @@ import {
   cutawayBeats,
   cutawayEdges,
   CAPTION_STYLE_PRESETS,
-  describePlan,
   findPreset,
   finishFor,
   finishOps,
@@ -115,7 +113,6 @@ import {
   neverAllowedReply,
   neverBlockedReply,
   neverFinishNote,
-  neverGuard,
   neverLeftOut,
   neverSaid,
   neverStrip,
@@ -125,7 +122,8 @@ import {
 } from '../../../shared/never'
 import { uploadReply } from './upload-reply'
 import { findMotionCommand, motionCommandEntries, planMotionCommand, type MotionChange } from '../../../shared/motion'
-import { findFxCommand, fxCommandEntries, fxNotice, planFxCommand } from '../../../shared/fx'
+import { findFxCommand, fxCommandEntries, planFxCommand } from '../../../shared/fx'
+import { versionOf } from '../../../shared/plan/version'
 import {
   bringBack,
   DEFAULT_PROFILE,
@@ -147,7 +145,8 @@ import {
 } from '../../../shared/raw'
 import { withHabits } from '../../../shared/learn/habits'
 import { onWindows, SHOW_FILE } from '../../../shared/platform'
-import { profileNamed, vlogOfClip, withDoc } from '../../../shared/clipping'
+import { clipOfDoc, profileNamed, vlogOfClip, withDoc } from '../../../shared/clipping'
+import { answerAsk, whenFree, type WindowNow } from './cli-requests'
 import { detectProvider } from '../../../shared/keys'
 import {
   blockedSentence,
@@ -1044,6 +1043,11 @@ export function useCutalong() {
       setToast({ text: SETTING_UP })
       return
     }
+    // Claude Code changing this chat's file through the `cutalong` command: it opens once that is written
+    // (cli-requests), unless another chat was asked for meanwhile, which then stands.
+    const asked = switchSeq.current
+    await whenFree(path)
+    if (switchSeq.current !== asked) return
     // The chat already open is not read again from disk: whatever is running
     // in it, and anything said since it was last saved, would be lost. Asked
     // for again, it also takes over from another chat still being opened.
@@ -1134,6 +1138,44 @@ export function useCutalong() {
     void Promise.resolve(openProject(last.path, last.screen, 'launch')).finally(() => setLaunchSettled(true))
   }, [openProject])
 
+  // Claude Code's changes through the `cutalong` command (main/cli-bridge): the chat open here is changed here, as
+  // the chat and the buttons change it, and says so; answered once the chat reopened at launch is in.
+  const cliTaken = useRef(new Map<string, EditDoc | null>())
+  const cliActs = useRef({ setDoc, push, openProject, refreshRecent })
+  cliActs.current = { setDoc, push, openProject, refreshRecent }
+  useEffect(() => {
+    if (!launchSettled) return
+    const off = api.onCliAsk(({ id, ask }) => {
+      const now = (): WindowNow => {
+        const project = projectRef.current
+        const doc = docRef.current
+        return {
+          chat: project ? { path: project.path, name: project.name } : null,
+          doc,
+          clip: !!(doc && clipOfDoc(project?.clipping, doc.id)),
+          changing: switching.current || settingUp.current,
+          busy: isWorking() ? `Cutalong is working in “${project?.name ?? 'this chat'}” right now. Try again once it has finished.` : null
+        }
+      }
+      const act = {
+        setDoc: (doc: EditDoc) => cliActs.current.setDoc(doc),
+        say: (line: string) => void cliActs.current.push({ role: 'assistant', text: line }),
+        show: async (path: string): Promise<string | null> => {
+          if (isWorking() && path !== projectRef.current?.path) return busyText('open')
+          await cliActs.current.openProject(path, 'thread')
+          return projectRef.current?.path === path ? null : 'Cutalong couldn’t open that chat now. Try again in a moment.'
+        },
+        refresh: () => cliActs.current.refreshRecent()
+      }
+      void answerAsk(ask, now, act, cliTaken.current).then(
+        (answer) => api.cliAnswer({ id, answer }),
+        () => undefined
+      )
+    })
+    void api.cliReady()
+    return off
+  }, [launchSettled])
+
   // Keep track of the chat or editor the person is in, across the rail's other places and restarts.
   useEffect(() => {
     if (screen !== 'thread' && screen !== 'editor') return
@@ -1186,47 +1228,35 @@ export function useCutalong() {
       const d = docRef.current
       leftOut.current = []
       if (!d) return null
-      const context = { words: d.words, sources: d.sources, assets: d.assets }
       // The brand's never list holds for every change: what it rules out is left out (shared/never).
       const switched = [...proposed].reverse().find((o): o is Extract<Op, { op: 'brand' }> => o.op === 'brand')
       const owner = switched ? brandById(brandsRef.current, switched.id) : brandNow()
-      // The first change that cuts a stretch out of one shot punches in on its jump cuts, as Settings say,
-      // unless the brand never punches in (edit/jumps).
-      const never = neverOf(owner.id)
-      const jumps = covering(never, 'punch-in') ? [] : jumpOpsFor(currentCut(d), proposed, context, hideJumps.current)
-      const guarded = neverGuard(currentCut(d), [...proposed, ...jumps], never, context)
-      const ops = guarded.ops
-      leftOut.current = guarded.left
-      const before = resolveCut(currentCut(d), d.words, d.sources)
-      const trial = applyOps(currentCut(d), ops, context)
-      if (trial.applied.length === 0) return null
-      // Ops that leave the cut as it was make no version.
-      if (sameValue(trial.cut, currentCut(d))) return null
-      const after = resolveCut(trial.cut, d.words, d.sources)
-      const led = lead && lead.text ? lead : null
-      const rest = describePlan(led ? trial.applied.slice(led.ops) : trial.applied, led?.timed ? after : before, after, trial.cut)
-      const notice = fillNotice(filledIn(d), filledIn(d, trial.cut), fillMode(trial.cut))
-      // An effect that wants a cut-out this computer cannot make says what it does instead (shared/fx).
-      const effects = fxNotice(currentCut(d), trial.cut, cutouts.current)
-      const said = [led?.text, rest].filter(Boolean).join(' ') || fallback
       // Made on a stretch picked on the strip, the version is named by it.
       const on = scope.current
-      const summary = [on && (on.always || onlyOn(trial.applied, on.beats)) ? leadWith(on.name, said) : said, notice, effects]
-        .filter(Boolean)
-        .join(' ')
       // A plan's steps all go into the version the first of them made, or the one its words shape.
       const g = gather.current
-      const into = g && g.into === currentVersion(d).n
-      const next = into
-        ? amend(d, trial.applied, summary, preset ? { preset } : {}).doc
-        : commit(d, trial.applied, summary, preset ? { preset } : {}).doc
-      if (next === d) return null
+      const made = versionOf(
+        d,
+        proposed,
+        {
+          never: neverOf(owner.id),
+          hideJumps: hideJumps.current,
+          cutouts: cutouts.current,
+          fallback,
+          preset,
+          lead,
+          name: (said, applied) => (on && (on.always || onlyOn(applied, on.beats)) ? leadWith(on.name, said) : said),
+          amend: !!g && g.into === currentVersion(d).n
+        },
+        (left) => (leftOut.current = left)
+      )
+      if (!made) return null
       if (g) {
-        g.into = currentVersion(next).n
-        g.summaries.push(summary)
+        g.into = made.n
+        g.summaries.push(made.summary)
       }
-      setDoc(next)
-      return { summary, n: currentVersion(next).n, left: guarded.left, notice }
+      setDoc(made.next)
+      return { summary: made.summary, n: made.n, left: made.left, notice: made.notice }
     },
     [setDoc, brandNow, neverOf]
   )

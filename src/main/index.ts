@@ -55,6 +55,7 @@ import { registerBrollIpc } from './broll/app'
 import { registerFxIpc } from './fx-ipc'
 import { registerRotoIpc } from './roto-ipc'
 import { selfCheck } from './self-check'
+import { registerAgentSkillIpc, startCli } from './cli-host'
 import { patchRenames } from './windows-rename'
 import { thisComputer } from '../shared/platform'
 import type {
@@ -79,6 +80,8 @@ patchRenames()
 const SIX_HOURS = 6 * 60 * 60 * 1000
 
 let mainWindow: BrowserWindow | null = null
+/** Started by Claude Code's `cutalong` command (main/cli-host), when the app was not running. */
+const fromCli = process.argv.includes('--from-cli')
 let quitting = false
 
 /** Edit previews are kept briefly so the player is never reading a deleted file. */
@@ -127,7 +130,8 @@ function createWindow(): void {
     }
   })
 
-  mainWindow.on('ready-to-show', () => mainWindow?.show())
+  // Started by Claude Code's `cutalong` command: shown without taking the person's focus from what they are doing.
+  mainWindow.on('ready-to-show', () => (fromCli ? mainWindow?.showInactive() : mainWindow?.show()))
 
   // Closing the window parks the app instead of killing it, so a running
   // rolling buffer survives a stray Cmd+W.
@@ -1195,7 +1199,9 @@ if (selfCheckReport) {
 } else if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_e, argv) => {
+    // A second start by the `cutalong` command (two at once) changes nothing on screen.
+    if (argv.includes('--from-cli')) return
     if (mainWindow) {
       mainWindow.show()
       mainWindow.focus()
@@ -1223,6 +1229,9 @@ if (selfCheckReport) {
 
     registerIpc()
     createWindow()
+    // Claude Code's way in: the skill's switch in Settings, and the `cutalong` command (main/cli-host).
+    registerAgentSkillIpc()
+    startCli(() => mainWindow)
     // Windows' own buttons follow the page into the night and back.
     if (process.platform === 'win32') {
       nativeTheme.on('updated', () => {

@@ -442,6 +442,31 @@ export async function saveProject(project: Project): Promise<void> {
   await touch({ ...project, primaryMedia: project.media[0] ?? null })
 }
 
+/**
+ * Reads a chat, lets `change` make the next one from it, and writes that, all in the file's turn, so nothing saved
+ * just before is lost and nothing saved just after is written over: for Claude Code's changes to a chat that isn't
+ * open in the window (main/cli-verbs). `change` returns null to leave the file as it is. Returns what was written,
+ * or null when nothing was. Only a chat's path.
+ */
+export async function changeInFile(path: string, change: (project: Project) => Project | null): Promise<Project | null> {
+  const written = await inTurn(path, async () => {
+    await mustBeChat(path)
+    const next = change(await readProject(path))
+    if (next) await writeProject({ ...next, path })
+    return next
+  })
+  if (written) await touch({ ...written, path, primaryMedia: written.media[0] ?? null })
+  return written
+}
+
+/** A chat read in its file's turn, as the window would open it, without moving it up the recent list. Only a chat's path. */
+export async function peekProject(path: string): Promise<Project> {
+  return inTurn(path, async () => {
+    await mustBeChat(path)
+    return readProject(path)
+  })
+}
+
 /** Writes a project whole beside its file, then over it. Its place in the recent list is the caller's to move. */
 async function writeProject(project: Project): Promise<void> {
   await sweepBeside(project.path)
