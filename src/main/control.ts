@@ -1,6 +1,6 @@
 import { createServer, type Socket } from 'net'
 import { promises as fs } from 'fs'
-import { dirname, join } from 'path'
+import { dirname, join, posix } from 'path'
 import { tmpdir } from 'os'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto'
 import {
@@ -41,9 +41,10 @@ export interface ControlDeps {
 export function socketPathFor(dir: string, platform: NodeJS.Platform = process.platform, temp = tmpdir()): string {
   const hash = createHash('sha256').update(dir).digest('hex').slice(0, 16)
   if (platform === 'win32') return `\\\\.\\pipe\\cutalong-${hash}`
-  const inDir = join(dir, 'cli.sock')
+  // A Unix socket's path, with a Unix computer's slashes whatever runs this (the tests run on Windows too).
+  const inDir = posix.join(dir, 'cli.sock')
   if (Buffer.byteLength(inDir) < 100) return inDir
-  return join(temp, `cutalong-${hash}.sock`)
+  return posix.join(temp, `cutalong-${hash}.sock`)
 }
 
 /** Starts listening and leaves `cli.json` for the command. `close` stops it and takes both away. */

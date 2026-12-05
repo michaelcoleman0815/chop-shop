@@ -1,5 +1,5 @@
 import { promises as fs } from 'fs'
-import { join } from 'path'
+import { join, posix, win32 } from 'path'
 import { randomUUID } from 'crypto'
 import {
   shimCmd,
@@ -33,7 +33,8 @@ export interface SkillPlace {
 }
 
 export const skillFolder = (home: string): string => join(home, '.claude', 'skills', 'cutalong')
-const cliOf = (p: SkillPlace): string => join(p.resources, 'cli', 'cutalong.cjs')
+/** The command's script in the app's Resources, in the app's platform's own path (the tests make one platform's on another). */
+const cliOf = (p: SkillPlace): string => (p.platform === 'win32' ? win32 : posix).join(p.resources, 'cli', 'cutalong.cjs')
 /** What starts the app: its bundle on a Mac, for `open -a`; its program elsewhere. */
 const appOf = (p: SkillPlace): string => (p.platform === 'darwin' ? (/^(.*?\.app)(?:\/|$)/.exec(p.exe)?.[1] ?? p.exe) : p.exe)
 
