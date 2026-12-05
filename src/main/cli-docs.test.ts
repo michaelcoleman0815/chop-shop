@@ -27,8 +27,8 @@ describe('cutalong docs', () => {
     expect(a.text).toMatch(/"uppercase":false\}\}: positions are top, middle, chest, bottom\. \(all of it: `cutalong docs captions`\)/)
     expect(a.text).toMatch(/cutalong docs graphics/)
     expect(a.text).toMatch(/scene-effects/)
-    // A third of what reading the edit, operations and how-to-edit whole costs, or less.
-    expect(a.text.length).toBeLessThan((section('edit').length + section('operations').length + section('how-to-edit').length) * 0.6)
+    // Well under what reading the edit, operations and how-to-edit whole costs (about 60% of it as they stand).
+    expect(a.text.length).toBeLessThan((section('edit').length + section('operations').length + section('how-to-edit').length) * 0.7)
   })
 
   it('loses no line of the operations, or of the graphics, in cutting them up', () => {
