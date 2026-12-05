@@ -6,8 +6,11 @@ Changes waiting for the next version go under "Unreleased". When the version goe
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-04
+
 - Claude Code can edit your chats. In Settings, under This Mac, install Cutalong's skill for Claude Code, then ask Claude Code to tighten an edit, add captions or put a graphic in. It reads the edit as Cutalong's own editor does, makes each change as a new version you see in Cutalong and can undo, looks at stills of the result, and exports. It uses your Claude Code plan, not your Anthropic key. Cutalong keeps the skill up to date each time it updates.
 - Start has a row of kinds of video under the box: Talking head, Short, Clips from a long video, Podcast and Vlog. Each writes its ask for you to finish. Improve, beside Send, has Claude write your ask out in full, to read and change before you send it.
+
 ## 0.5.0 — 2026-11-25
 
 - Claude looks at frames of your footage before it plans an edit, as well as reading the words.
