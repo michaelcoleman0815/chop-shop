@@ -20,7 +20,7 @@ const USAGE = `cutalong <verb> [...]
   status                          Cutalong's version, and the chat open in its window
   projects                        the chats
   show <chat>                     the edit as Cutalong's editor reads it, with its version
-  docs [topic]                    how to write ops; no topic lists them
+  docs [name...]                  how to write ops: the basics, or ops, graphics and topics by name
   apply <chat> <ops.json|-> --base <n> [--summary "..."] [--dry-run] [--look] [--out <dir>]
                                   make the ops a new version; --summary names it when the ops say nothing
                                   of their own, --look draws stills of graphics and camera moves added
@@ -86,7 +86,7 @@ export function argsFor(p: Parsed, read: (file: string) => string): Record<strin
         ...(typeof p.flags.wait === 'string' ? { wait: p.flags.wait } : {})
       }
     case 'docs':
-      return { topic: p.positional[0] ?? '' }
+      return { topic: p.positional.join(' ') }
     case 'show':
     case 'history':
     case 'open':

@@ -3,7 +3,8 @@ import { createDoc, currentCut, currentVersion, wordsFromTranscript, type EditDo
 import { BrandSchema, type Brand } from '../shared/brand'
 import { EXIT, type CliAnswer } from '../shared/cli/protocol'
 import type { Project, ProjectSummary } from '../shared/types'
-import { cliVerbs, docs, findChat, momentsIn, type CliWindow, type VerbDeps } from './cli-verbs'
+import { cliVerbs, findChat, momentsIn, type CliWindow, type VerbDeps } from './cli-verbs'
+import type { OwnSound } from '../shared/sounds'
 import { dryRun } from './planner'
 
 /**
@@ -53,7 +54,7 @@ const brand: Brand = BrandSchema.parse({
 
 /** A stand-in window and chat files: which chat is open, what it holds, and what was asked of it. */
 function world(
-  opts: { open?: string; busy?: string; clip?: boolean; gone?: boolean; hideJumps?: boolean; exportEdit?: VerbDeps['exportEdit'] } = {}
+  opts: { open?: string; busy?: string; clip?: boolean; gone?: boolean; hideJumps?: boolean; sounds?: OwnSound[]; exportEdit?: VerbDeps['exportEdit'] } = {}
 ) {
   const files = new Map<string, Project>()
   for (const name of ['Laptop review', 'Laptop unboxing', 'Podcast']) {
@@ -100,7 +101,7 @@ function world(
     window,
     brandOf: async () => brand,
     learned: async () => ({ preferences: [], never: [], habits: [] }),
-    sounds: async () => [],
+    sounds: async () => opts.sounds ?? [],
     hideJumps: () => !!opts.hideJumps,
     cutouts: async () => ({ person: false, objects: false }),
     realIcons: async (ops) => ops,
@@ -155,6 +156,17 @@ describe('the cutalong command’s verbs', () => {
     expect(hiding.ok && hiding.text).toMatch(/A change that makes jump cuts will punch in on them.*"op":"punch-jumps","on":false/)
   })
 
+  it('leaves the person’s own sounds to `docs sfx`, so they aren’t read with every show', async () => {
+    const sound = (name: string, kind: OwnSound['kind']): OwnSound => ({ path: `/m/${name}.wav`, name, kind, sec: 0.5, leadSec: 0, landSec: 0.2, peakDb: -3 })
+    const w = world({ sounds: [sound('Air Whoosh', 'whoosh'), sound('Hollow Pop', 'pop')] })
+    const a = await w.ask('show', { chat: 'Laptop review' })
+    expect(a.ok && a.text).not.toMatch(/<sounds>|Air Whoosh/)
+    expect(a.ok && a.text).toMatch(/The person has 2 sound effects of their own; `cutalong docs sfx` lists them\.$/)
+    const d = await w.ask('docs', { topic: 'sfx' })
+    expect(d.ok && d.text).toMatch(/"op":"sfx"/)
+    expect(d.ok && d.text).toMatch(/whoosh: s1 "Air Whoosh" 0\.5 s\npop: s2 "Hollow Pop" 0\.5 s/)
+  })
+
   it('keeps or leaves the jump cuts when the ops say so, on their own or with others', async () => {
     const w = world({ hideJumps: true })
     const beats = beatIds(w.file('Laptop review').edit!)
@@ -186,15 +198,6 @@ describe('the cutalong command’s verbs', () => {
     expect(a.ok && a.files).toBeUndefined()
   })
 
-  it('prints the planner’s own instructions by topic, and lists them', () => {
-    const list = docs('')
-    expect(list.ok && list.text).toMatch(/operations/)
-    const ops = docs('operations')
-    expect(ops.ok && ops.text).toMatch(/"op":"strike"/)
-    expect(docs('when-to-ask').ok).toBe(false)
-    expect(docs('nonsense')).toMatchObject({ ok: false, code: EXIT.usage })
-  })
-
   it('makes a closed chat’s change a version in its file, says so in the chat, and lets the chat open again', async () => {
     const w = world()
     const before = beatIds(w.file('Laptop review').edit!)
@@ -221,6 +224,15 @@ describe('the cutalong command’s verbs', () => {
     expect(a.text).toMatch(/op 1 \(nope\)/)
     expect(a.text).toMatch(/op 2 \(remove\)/)
     expect(currentVersion(w.file('Laptop review').edit!).n).toBe(2)
+  })
+
+  it('names the graphics a change added, so changing one later needs no second show', async () => {
+    const w = world()
+    const keyword = { op: 'motion-add', kind: 'keyword', from: 'w2', to: '', text: ['fast'], items: [], values: [], box: [], icon: '', style: '', place: '', color: '', fx: [], pin: '' }
+    const a = await w.ask('apply', { chat: 'Laptop review', base: 1, ops: [keyword] })
+    expect(a.ok && a.text).toMatch(/^New graphics: m\d+ \(keyword\)\.$/m)
+    const b = await w.ask('apply', { chat: 'Laptop review', base: 2, ops: [{ op: 'captions', set: { on: true } }] })
+    expect(b.ok && b.text).not.toMatch(/New graphics/)
   })
 
   it('refuses a change written against another version, and a dry run changes nothing', async () => {

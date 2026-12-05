@@ -20,12 +20,13 @@ import { brandInSentence } from '../shared/brands'
 import type { Brand } from '../shared/brand'
 import type { ChatMessage, Project, ProjectSummary } from '../shared/types'
 import { EXIT, refuse, type CliAnswer, type CliFile, type CliRequest } from '../shared/cli/protocol'
-import { plannerSections, readOps, renderRequest, renderTranscript, type Plan, type PlannerOp } from './planner-prompt'
+import { readOps, renderRequest, renderTranscript, type Plan, type PlannerOp } from './planner-prompt'
 import { isDesign, type DesignOp } from './plan-design'
 import { looksAt, piecesOf } from './plan-critic'
 import { clock, type Still } from './plan-frames'
 import type { dryRun as DryRun, LeftOutOp } from './planner'
 import { cliJobs, type Job, type Jobs } from './cli-jobs'
+import { docs } from './cli-docs'
 
 /**
  * What Claude Code can ask of Cutalong through the `cutalong` command
@@ -107,7 +108,7 @@ export function cliVerbs(deps: VerbDeps): (req: CliRequest, progress: Progress) 
     status: () => status(deps),
     projects: () => projects(deps),
     show: (a) => withChat(deps, a, (chat) => show(deps, chat)),
-    docs: async (a) => docs(text(a.topic)),
+    docs: (a) => docs(text(a.topic), deps.sounds),
     apply: (a, p) => withChat(deps, a, (chat) => apply(deps, chat, a, p)),
     look: (a, p) => withChat(deps, a, (chat) => look(deps, chat, a, p)),
     undo: (a) => withChat(deps, a, (chat) => undo(deps, chat, a)),
@@ -187,7 +188,7 @@ async function editOf(deps: VerbDeps, chat: ProjectSummary): Promise<{ doc: Edit
 
 const NO_EDIT = 'This chat has no edit yet: footage goes in through Cutalong first.'
 
-// ---------- status, projects, docs ----------
+// ---------- status, projects ----------
 
 async function status(deps: VerbDeps): Promise<CliAnswer> {
   const open = await deps.window.open()
@@ -211,21 +212,6 @@ async function projects(deps: VerbDeps): Promise<CliAnswer> {
   }
 }
 
-export function docs(topic: string): CliAnswer {
-  const sections = plannerSections()
-  const list = (): string =>
-    [
-      'Topics (`cutalong docs <topic>`); read edit and operations before writing ops:',
-      ...sections.map((s) => `  ${s.topic.padEnd(28)} ${s.title}`),
-      '  all                          every topic above'
-    ].join('\n')
-  if (!topic) return { ok: true, text: list(), data: sections.map((s) => s.topic) }
-  if (topic === 'all') return { ok: true, text: sections.map((s) => s.text).join('\n\n') }
-  const lower = topic.toLowerCase()
-  const hit = sections.find((s) => s.topic === lower) ?? sections.find((s) => s.topic.startsWith(lower))
-  return hit ? { ok: true, text: hit.text } : refuse(`There is no topic “${topic}”.\n${list()}`, EXIT.usage)
-}
-
 // ---------- show ----------
 
 /** The edit as the in-app planner reads it, ids and all, headed with the version to write changes against. */
@@ -245,7 +231,8 @@ async function show(deps: VerbDeps, chat: ProjectSummary): Promise<CliAnswer> {
   ]
     .filter(Boolean)
     .join('\n')
-  // The planner's request ends by asking it to carry out the notes; here there is no planner to ask.
+  // The planner's request ends by asking it to carry out the notes; here there is no planner to ask. The person's
+  // own sounds come with `docs sfx` instead, so they aren't read again with every show.
   const request = renderRequest(
     doc,
     '',
@@ -254,11 +241,13 @@ async function show(deps: VerbDeps, chat: ProjectSummary): Promise<CliAnswer> {
     learned.preferences,
     brand.logos.map((l) => l.name),
     neverForPlanner(learned.never),
-    { habits: learned.habits, sounds }
+    { habits: learned.habits }
   ).replace(/\n?Carry out the notes\.$/, '')
   const ruled = brand.voice.trim() || learned.preferences.length || learned.never.length || learned.habits.length
   const none = [notes.length ? '' : 'No notes are waiting in this chat.', ruled ? '' : 'Its brand has no rules or preferences yet.'].filter(Boolean)
-  return { ok: true, text: [head, renderTranscript(doc), request, ...(none.length ? [none.join(' ')] : [])].join('\n\n'), data: { version: n } }
+  const own = sounds.length ? `The person has ${sounds.length} sound effects of their own; \`cutalong docs sfx\` lists them.` : ''
+  const tail = [...none, own].filter(Boolean).join(' ')
+  return { ok: true, text: [head, renderTranscript(doc), request, ...(tail ? [tail] : [])].join('\n\n'), data: { version: n } }
 }
 
 /** What happens to jump cuts (shared/edit/jumps), which no op Claude Code writes asks for. */
@@ -368,8 +357,11 @@ async function apply(deps: VerbDeps, chat: ProjectSummary, args: Record<string, 
     const neverLine = neverLeft.length ? neverLeftOut(brandInSentence(brand), neverLeft) : ''
     if (!made) return refuse(['Nothing changed in the edit.', neverLine, ...problemLines(problems)].filter(Boolean).join('\n'))
 
+    const had = new Set(currentCut(doc).motion.map((m) => m.id))
+    const added = currentCut(made.next).motion.filter((m) => !had.has(m.id))
+    const addedLine = added.length ? `New graphics: ${added.map((m) => `${m.id} (${m.kind})`).join(', ')}.` : ''
     const report = (verb: string): string =>
-      [`${verb} version ${made.n} of “${chat.name}”: ${made.summary}`, neverLine, ...problemLines(problems)].filter(Boolean).join('\n')
+      [`${verb} version ${made.n} of “${chat.name}”: ${made.summary}`, addedLine, neverLine, ...problemLines(problems)].filter(Boolean).join('\n')
     if (args.dryRun === true) return { ok: true, text: report('Would make'), data: { version: made.n, problems, dryRun: true } }
 
     const line = `Claude Code made v${made.n}. ${made.summary}`

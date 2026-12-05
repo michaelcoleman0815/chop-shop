@@ -44,14 +44,14 @@ description: "${SKILL_DESCRIPTION.replace(/"/g, '\\"')}"
 
 Cutalong cuts talking-head videos from their transcript. Each chat in it holds one edit, and every change makes a new version that the person sees in the app and can undo.
 
-The command is \`"${command}"\`; below it is written \`cutalong\`. It talks to the running Cutalong app and starts it when it is closed. It edits and exports; it never calls Claude or costs anything unless asked to (\`--upload-kit\`). \`cutalong\` on its own lists every command and flag. It exits 0 when done, 1 when it refused or nothing changed (it says why), 2 when it was run wrongly, and 3 when Cutalong can't be reached. \`--json\` wraps the answer as JSON, with the version and the ops left out where a command has them. Written by Cutalong ${version}, and written again whenever Cutalong updates.
+The command is \`"${command}"\`; below it is written \`cutalong\`. It talks to the running Cutalong app and starts it when it is closed. It edits and exports; it never calls Claude or costs anything unless asked to (\`--upload-kit\`). \`cutalong\` on its own lists every command and flag. It exits 0 when done, 1 when it refused or nothing changed (it says why), 2 when it was run wrongly, and 3 when Cutalong can't be reached. \`--json\` gives the answer as JSON, with the version and any ops that didn't fit where a command has them. Written by Cutalong ${version}, and written again whenever Cutalong updates.
 
 ## The loop
 
 1. \`cutalong projects\` lists the chats; \`cutalong status\` says what is open in Cutalong's window.
 2. \`cutalong show "<chat>"\` prints the edit as Cutalong's own editor reads it: the transcript with word ids (w12), the cut as beats (b3) with their times and treatments, graphics, and any notes and brand rules the person has. It names the version to write against.
-3. \`cutalong docs\` lists topics. Read \`cutalong docs edit\`, \`cutalong docs operations\` and \`cutalong docs how-to-edit\` (when to strike words and when to remove a beat) before writing ops, then the topic for anything else you use (graphics, scene-effects, layer-tracks, mixer, …).
-4. Write the ops as a JSON list in a file and run \`cutalong apply "<chat>" ops.json --base <n>\` (\`-\` reads them from stdin). Each op is tried in turn; any that don't fit come back with why, numbered by their place in the list, so fix those and apply them again. \`--dry-run\` says what would change; \`--look\` also draws stills of the graphics and camera moves added.
+3. \`cutalong docs\` is what you need to write ops: the edit, a line for every op, and how Cutalong's editor edits. Read it once, in the same command as the first \`show\`. Then read only what the change uses, in one go: an op whose line ends "all of it", a graphic, a topic (\`cutalong docs captions camera\`; \`cutalong docs graphics\`, then \`cutalong docs aside\`). What you read is read again at every step, so read nothing twice and nothing you won't use.
+4. Write the ops as a JSON list in a file and run \`cutalong apply "<chat>" ops.json --base <n>\` (\`-\` reads them from stdin). Each op is tried in turn; any that don't fit come back with why, numbered by their place in the list, so fix those and apply them again. \`--dry-run\` says what would change; \`--look\` also draws stills of the graphics and camera moves added. The answer names the new version: write the next change against it, and \`show\` again only to read the edit as it now is.
 5. \`cutalong look "<chat>" --at 12.5,1:05,b4,w30\` draws stills of the edit (JPEGs, 960 wide, in a temporary folder it names; open them to see). With no \`--at\`, six moments across the edit.
 6. \`cutalong history "<chat>"\` lists the versions; \`cutalong undo "<chat>"\` goes back one, as a new version.
 7. \`cutalong open "<chat>"\` shows the chat in Cutalong's window, so the person can play it.
@@ -60,7 +60,7 @@ The command is \`"${command}"\`; below it is written \`cutalong\`. It talks to t
 ## Editing well
 
 - Do what was asked and nothing else. Use only ids \`show\` printed; they never change.
-- \`cutalong docs how-to-edit\` is how Cutalong's own editor works; follow it. The brand's rules and what this channel never uses come with \`show\`.
+- The How to edit part of \`cutalong docs\` is how Cutalong's own editor works; follow it. The brand's rules and what this channel never uses come with \`show\`.
 - Nothing goes over the speaker's face: titles and pops sit low. Never draw a figure of speech as an object, and add no graphic over footage that already shows the point.
 - When the chat is open in Cutalong, the change is made there. If Cutalong is busy in it, or the edit changed since you read it, the command says so: wait, or run \`show\` again.
 - Cutting out of one shot leaves jump cuts. When the person's Settings say to hide them, Cutalong punches in on them, wide and close in turn, and \`show\` and the change's summary say so. Add \`{"op":"punch-jumps","on":false}\` to the ops to leave them as they are.

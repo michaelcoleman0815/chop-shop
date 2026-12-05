@@ -117,6 +117,14 @@ async function main(): Promise<void> {
 
     const docs = cli(['docs', 'operations'])
     check(docs.code === 0 && docs.out.includes('"op":"strike"'), 'docs operations: the planner’s op reference', docs.err)
+    const basics = cli(['docs'])
+    check(
+      basics.code === 0 && basics.out.includes('"op":"strike"') && basics.out.includes('## How to edit') && basics.out.length < 16000,
+      'docs: the basics, every op in a line, short enough to read once',
+      `${basics.out.length} characters ${basics.err}`
+    )
+    const two = cli(['docs', 'captions', 'aside'])
+    check(two.code === 0 && two.out.includes('"preset":"hierarchy"') && two.out.includes('"kind":"aside"'), 'docs: several names at once, whole', two.err)
 
     const ops = JSON.stringify([
       { op: 'strike', from: 'w5', to: 'w7' },

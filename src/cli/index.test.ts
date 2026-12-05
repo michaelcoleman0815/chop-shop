@@ -34,6 +34,7 @@ describe('the cutalong command', () => {
     expect(() => argsFor(parseArgs(['show']), read)).toThrow(/needs a chat/)
     expect(() => argsFor(parseArgs(['render', 'Pod']), read)).toThrow(/There is no “render”/)
     expect(argsFor(parseArgs(['docs', 'graphics']), read)).toEqual({ topic: 'graphics' })
+    expect(argsFor(parseArgs(['docs', 'captions', 'aside']), read)).toEqual({ topic: 'captions aside' })
     expect(argsFor(parseArgs(['export', 'Pod', '--preview', '--upload-kit', '--wait', '30']), read)).toEqual({
       chat: 'Pod',
       preview: true,
