@@ -683,6 +683,29 @@ describe('the planner request', () => {
     expect(PLANNER_SYSTEM).toContain('A <sound> block')
   })
 
+  it('labels each take by what of it plays, a take dropped with its beat as left out', () => {
+    const f = FIXTURES.find((x) => x.name === 'the intro redone after a run of other lines')
+    if (!f) throw new Error('fixture missing')
+    const { doc } = docFor(f)
+    const block = (d: typeof doc): string => /<takes>\n([\s\S]*?)\n<\/takes>/.exec(renderRequest(d, 'x', []))?.[1] ?? ''
+    const withCut = (cut: ReturnType<typeof currentCut>): typeof doc => ({
+      ...doc,
+      versions: [...doc.versions, { ...doc.versions[0], n: 2, cut }]
+    })
+    const group = takesOf(doc)[0].groups[0]
+    const [first, second] = group.takes
+    // As recorded, both takes play: neither is called struck.
+    expect(block(doc)).toMatch(new RegExp(`^g1 the intro, 2 takes: 1 ${first.span.from}-${first.span.to} plays \\| 2 ${second.span.from}-${second.span.to} plays`))
+    // The first take's beats removed: it is left out, not struck.
+    const at = (id: string): number => doc.words.findIndex((w) => w.id === id)
+    const cut = currentCut(doc)
+    const dropped = withCut({ ...cut, beats: cut.beats.filter((b) => at(b.from ?? '') > at(first.to)) })
+    expect(block(dropped)).toMatch(/: 1 \S+ left out \| 2 \S+ plays/)
+    // One word of the second take struck: it plays in part.
+    const struck = withCut({ ...currentCut(dropped), removed: [second.to] })
+    expect(block(struck)).toMatch(/\| 2 \S+ plays in part/)
+  })
+
   it('leaves the takes out when there are none', () => {
     const doc = createDoc({ id: 'd', title: 't', source, words })
     expect(renderRequest(doc, 'x', [])).not.toContain('<takes>')

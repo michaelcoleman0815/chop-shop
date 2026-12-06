@@ -41,7 +41,7 @@ import { COMPOSITING_PLANNER_OPS } from '../shared/tracks/compositing-planner'
 import { FAMILY_GUIDES, familyGuides, familyIndex } from './planner-guides'
 import { MIX_PLANNER_OPS, fromMixPlannerOp, mixLines, wantsMix } from '../shared/mix/planner'
 import { searchIcons } from '../shared/assets'
-import { lineName, playingTake, takesOf } from '../shared/raw/plan'
+import { lineName, takesOf } from '../shared/raw/plan'
 import { renderPovs } from '../shared/pov/choose'
 import { ordinal } from '../shared/raw/takes'
 import { renderSound } from '../shared/audio/map'
@@ -194,7 +194,7 @@ Cut a part by what it is yourself, with remove or strike and its "why", and leav
 Read the whole request and do every part of it you can, in one plan. When a part could mean two different things and the wrong one would cost the person (an export, footage fetched, a lot of cutting, their time), ask about that part instead: one short question in "question" with two to four options, each a complete ask in the person's words, because an option is sent as their next message ("Make the picture warmer", "Make the music warmer"). Make no step for that part, do the parts that are clear, and leave "question" with an empty text and no options when there is nothing to ask. Never ask about something cheap to undo, and never ask twice about the same thing.
 
 ## Takes
-A <takes> block, when present, lists lines said more than once in the raw footage: each take with its word ids, whether it plays or is struck, and what went wrong in it. Cutalong keeps the last complete take unless an earlier one is clearly cleaner. To use another take ("use the second take of the intro"), use the take command with the line's id and the take's number: it plays that take where the line plays. Never strike the take that plays without bringing another one back. False starts listed there are struck already; unstrike one only when asked.
+A <takes> block, when present, lists lines said more than once in the raw footage: each take with its word ids, whether it plays (all of it, or in part), is struck, or is left out with its beat, and what went wrong in it. Cutalong keeps the last complete take unless an earlier one is clearly cleaner. To use another take ("use the second take of the intro"), use the take command with the line's id and the take's number: it plays that take where the line plays. Never strike the take that plays without bringing another one back. False starts listed there are struck already; unstrike one only when asked.
 
 ## Players' views
 A <povs> block, when present, says the edit is one gaming session several players recorded: each view by id, the person's own first (the edit's recording and sound), and the reactions heard in each, whose and when. Whose view a moment shows is the povs step's: follow whoever is talking, stay on theirs and cut to the others for reactions, everyone at once where they all react, or theirs throughout. To show one view on particular beats, use the angle op with that view's id; for everyone at once on a moment, a grid op with "" for theirs and each view's id, labelled as the block names them; a view's panel plays in step with the moment, whatever its inSec.
@@ -769,13 +769,31 @@ export function renderTranscript(doc: EditDoc): string {
 export function renderTakes(doc: EditDoc): string {
   const cut = currentCut(doc)
   const struck = new Set(cut.removed)
+  // Each take is labelled by what of it the cut plays: its words in a beat and not struck. A take whose beat was
+  // removed is left out, and two takes can both play.
+  const order = new Map(doc.words.map((w, i) => [w.id, i]))
+  const inBeat = new Set<string>()
+  for (const b of cut.beats) {
+    const i = b.from ? order.get(b.from) : undefined
+    const j = b.to ? order.get(b.to) : undefined
+    if (i !== undefined && j !== undefined) for (let k = i; k <= j; k++) inBeat.add(doc.words[k].id)
+  }
+  const stateOf = (from: string, to: string): string => {
+    const i = order.get(from)
+    const j = order.get(to)
+    if (i === undefined || j === undefined) return 'left out'
+    const ids = doc.words.slice(i, j + 1).map((w) => w.id)
+    const playing = ids.filter((id) => inBeat.has(id) && !struck.has(id)).length
+    if (playing === ids.length) return 'plays'
+    if (playing > 0) return 'plays in part'
+    return ids.some((id) => inBeat.has(id)) ? 'struck' : 'left out'
+  }
   const lines: string[] = []
   const starts: string[] = []
   for (const a of takesOf(doc)) {
     for (const g of a.groups) {
-      const playing = playingTake(g, cut)
       const takes = g.takes.map((t, i) => {
-        const state = struck.has(t.from) && struck.has(t.to) ? 'struck' : i === playing ? 'plays' : 'partly struck'
+        const state = stateOf(t.from, t.to)
         const issues: string[] = [...new Set(t.issues.filter((x) => x !== 'filler'))]
         const fillers = t.issues.filter((x) => x === 'filler').length
         if (fillers) issues.push(fillers === 1 ? 'a filler' : `${fillers} fillers`)
