@@ -6,6 +6,13 @@ Changes waiting for the next version go under "Unreleased". When the version goe
 
 ## Unreleased
 
+## 0.6.1 — 2026-12-08
+
+- The speech model's download picks up where it stopped when the connection breaks off or goes quiet, up to eight tries, instead of giving up on the first break. On a Windows PC it had stopped at 352 of 488 MB, and the footage came in with no words.
+- Footage that still can't be transcribed gets a Try again button instead of a price for an edit with nothing to cut by. What you asked for with it waits and is priced once the words are in, and "try again" typed in the chat does the same.
+- A picked kind of video on Start shows what goes at the end of its ask in pale words ("your topic" after "It's about"), so it reads as a blank to fill rather than a prompt cut off. Improve waits until you have filled it, and says so when there is nothing to add rather than seeming to do nothing.
+- A long number in a reply's facts, such as 1080×1920, comes down in size to stay on one line instead of breaking in the middle.
+
 ## 0.6.0 — 2026-12-04
 
 - Claude Code can edit your chats. In Settings, under This Mac, install Cutalong's skill for Claude Code, then ask Claude Code to tighten an edit, add captions or put a graphic in. It reads the edit as Cutalong's own editor does, makes each change as a new version you see in Cutalong and can undo, looks at stills of the result, and exports. It uses your Claude Code plan, not your Anthropic key. Cutalong keeps the skill up to date each time it updates.
