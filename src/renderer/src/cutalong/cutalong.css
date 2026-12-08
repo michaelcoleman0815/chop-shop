@@ -368,6 +368,7 @@ button:disabled {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  container-type: inline-size;
   padding: var(--space-3) var(--space-4) var(--space-4);
   border-radius: 18px;
   background: var(--block, var(--card));
@@ -375,12 +376,13 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+/* A long number (1080×1920) comes down in size to stay on one line, never broken inside it (--chars, Message.tsx). */
 .cl-fact-n {
-  font-size: 34px;
+  font-size: min(34px, calc(100cqi / (var(--chars, 1) * 0.62)));
   line-height: 38px;
   font-weight: 800;
   letter-spacing: -0.035em;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .cl-fact-label {
@@ -462,6 +464,37 @@ button:disabled {
   min-height: 40px;
   max-height: 170px;
   padding: 7px 0;
+}
+
+/* The words and, over them, a kind's blank: both in one cell, so the blank wraps where the words do. */
+.cl-composer-words {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+}
+
+.cl-composer-words > * {
+  grid-area: 1 / 1;
+}
+
+.cl-composer-words > textarea {
+  width: 100%;
+}
+
+/* The words again, unseen, then what goes in the open end, pale like the hint, just after the caret. */
+.cl-composer-blank {
+  font-size: 17px;
+  line-height: 26px;
+  padding: 7px 0;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+
+.cl-composer-blank > span {
+  color: var(--muted);
 }
 
 /* The hint stays on the one line, so the box is thin at rest at any width; a long hint trails off. */
@@ -4603,7 +4636,7 @@ a.cl-btn {
   }
 
   .cl-fact-n {
-    font-size: 27px;
+    font-size: min(27px, calc(100cqi / (var(--chars, 1) * 0.62)));
     line-height: 32px;
   }
 

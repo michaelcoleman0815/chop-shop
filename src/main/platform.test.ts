@@ -164,6 +164,92 @@ describe('the computer platform', () => {
       expect(readFileSync(dest).equals(body)).toBe(true)
     })
   })
+
+  describe('a download that breaks off', () => {
+    const body = Buffer.from(Array.from({ length: 300_000 }, (_, i) => (i * 7) % 253))
+    let server: Server
+    let base = ''
+    let asked: (string | undefined)[] = []
+    // How each request goes: breaks off after this many bytes, goes quiet after them, or is refused.
+    let next: (n: number) => { cut?: number; quiet?: number; status?: number } = () => ({})
+    beforeAll(async () => {
+      server = createServer((req, res) => {
+        asked.push(req.headers.range)
+        const how = next(asked.length)
+        if (how.status) {
+          res.writeHead(how.status)
+          res.end()
+          return
+        }
+        const m = /bytes=(\d+)-/.exec(req.headers.range ?? '')
+        const from = m ? Number(m[1]) : 0
+        res.writeHead(m ? 206 : 200, {
+          'content-length': String(body.length - from),
+          ...(m ? { 'content-range': `bytes ${from}-${body.length - 1}/${body.length}` } : {})
+        })
+        const stop = how.cut ?? how.quiet
+        if (stop === undefined) {
+          res.end(body.subarray(from))
+          return
+        }
+        res.write(body.subarray(from, from + stop))
+        if (how.cut !== undefined) setTimeout(() => res.destroy(), 20)
+      })
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+      const a = server.address()
+      base = `http://127.0.0.1:${typeof a === 'object' && a ? a.port : 0}`
+    })
+    afterAll(() => {
+      server.closeAllConnections()
+      server.close()
+    })
+    const fast = { waitMs: () => 0, stallMs: 300 }
+
+    it('picks up where the connection broke off, on its own, until all of it is there', async () => {
+      const dest = join(root, 'broken.bin')
+      asked = []
+      next = (n) => (n === 1 ? { cut: 80_000 } : n === 2 ? { cut: 100_000 } : {})
+      const seen: number[] = []
+      await downloadFile(fetch, `${base}/m.bin`, dest, (p) => seen.push(p), fast)
+      expect(asked).toEqual([undefined, 'bytes=80000-', 'bytes=180000-'])
+      expect(readFileSync(dest).equals(body)).toBe(true)
+      // The bar never goes back on a fresh connection.
+      expect(seen).toEqual([...seen].sort((a, b) => a - b))
+    })
+
+    it('drops a connection that goes quiet and picks up on a fresh one', async () => {
+      const dest = join(root, 'quiet.bin')
+      asked = []
+      next = (n) => (n === 1 ? { quiet: 120_000 } : {})
+      await downloadFile(fetch, `${base}/m.bin`, dest, () => undefined, fast)
+      expect(asked).toEqual([undefined, 'bytes=120000-'])
+      expect(readFileSync(dest).equals(body)).toBe(true)
+    })
+
+    it('says how far it got when every try breaks off, and keeps that for the next run', async () => {
+      const dest = join(root, 'never.bin')
+      asked = []
+      next = () => ({ cut: 50_000 })
+      await expect(downloadFile(fetch, `${base}/m.bin`, dest, () => undefined, { ...fast, tries: 3 })).rejects.toThrow(
+        "The model download kept breaking off: 0 of 0 MB came in 3 tries. Try again and I'll pick up from there."
+      )
+      expect(asked).toHaveLength(3)
+      expect(readFileSync(`${dest}.part`).length).toBe(150_000)
+      // The next run carries on from there.
+      next = () => ({})
+      await downloadFile(fetch, `${base}/m.bin`, dest, () => undefined, fast)
+      expect(readFileSync(dest).equals(body)).toBe(true)
+    })
+
+    it('does not ask again for a file the server refuses', async () => {
+      asked = []
+      next = () => ({ status: 404 })
+      await expect(downloadFile(fetch, `${base}/m.bin`, join(root, 'gone.bin'), () => undefined, fast)).rejects.toThrow(
+        'Model download failed: HTTP 404'
+      )
+      expect(asked).toHaveLength(1)
+    })
+  })
 })
 
 describe.skipIf(!FFMPEG)('ffmpeg through the platform', () => {

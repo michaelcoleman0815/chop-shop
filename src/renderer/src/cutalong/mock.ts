@@ -213,6 +213,27 @@ export function fakePage(host: string): { svg: string; width: number; height: nu
   return { svg, width, height }
 }
 
+/**
+ * How a computer whose speech model never came reads footage, for trying it here: set mock:transcribe-fails in
+ * localStorage to how many reads fail before one works.
+ */
+function untranscribable(): boolean {
+  try {
+    const left = Number(localStorage.getItem('mock:transcribe-fails') ?? 0)
+    if (!(left > 0)) return false
+    localStorage.setItem('mock:transcribe-fails', String(left - 1))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The same footage with nothing heard in it: one long beat. */
+function wordless(doc: EditDoc): EditDoc {
+  const source = doc.sources[0]
+  return createDoc({ id: doc.id, title: doc.title, source: { ...source, durationSec: 47.2 }, words: [] })
+}
+
 export function fakeDoc(path: string): EditDoc {
   const words = /\braw\b/i.test(path.split('/').pop() ?? '') ? rawWords() : fakeWords()
   // Footage named as wide or landscape comes out 16:9; everything else is a vertical take.
@@ -575,7 +596,17 @@ export function createMockApi(): CutalongApi {
         'Listening for the cuts',
         'Watching the speaker'
       ])
-      const made = fakeDoc(paths[0])
+      const made = untranscribable() ? wordless(fakeDoc(paths[0])) : fakeDoc(paths[0])
+      if (made.words.length === 0) {
+        const name = paths[0].split('/').pop()!.replace(/\.[^.]+$/, '')
+        return {
+          ok: true as const,
+          doc: made,
+          mediaUrl: '/sample.mp4',
+          warning: `I couldn't transcribe ${name}, so it is one long beat for now. The model download kept breaking off: 352 of 488 MB came in 8 tries. Try again and I'll pick up from there.`,
+          untranscribed: [paths[0]]
+        }
+      }
       // Made in the chat's brand, as the app makes it.
       const doc = typeof input !== 'string' && input.brand ? stampBrand(made, brandById(brands, input.brand).id) : made
       // As if the take came through a wireless microphone 0.12 s late, and was lined up.

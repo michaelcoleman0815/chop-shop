@@ -194,7 +194,8 @@
 
 /* Text fields at 16 px, so a phone does not zoom into them. */
 .cl-app.phone input,
-.cl-app.phone textarea {
+.cl-app.phone textarea,
+.cl-app.phone .cl-composer-blank {
   font-size: 16px;
 }
 

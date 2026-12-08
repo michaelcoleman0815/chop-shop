@@ -10,33 +10,43 @@ export interface StartChip {
   id: string
   label: string
   ask: string
+  /**
+   * What goes after the ask's open end, shown pale after the caret until the
+   * person writes it, so the ask reads as a blank to fill, not words cut off.
+   */
+  blank: string
 }
 
 export const START_CHIPS: StartChip[] = [
   {
     id: 'talk',
     label: 'Talking head',
-    ask: 'Take out the retakes, pauses and ums, open on my strongest line, and add captions. It’s about '
+    ask: 'Take out the retakes, pauses and ums, open on my strongest line, and add captions. It’s about ',
+    blank: 'your topic'
   },
   {
     id: 'short',
     label: 'Short',
-    ask: 'Make a vertical Short under a minute. Open on the best line and show captions one word at a time. It’s about '
+    ask: 'Make a vertical Short under a minute. Open on the best line and show captions one word at a time. It’s about ',
+    blank: 'your topic'
   },
   {
     id: 'clips',
     label: 'Clips from a long video',
-    ask: 'Find the moments that stand on their own and make each one a vertical clip with captions. The recording is '
+    ask: 'Find the moments that stand on their own and make each one a vertical clip with captions. The recording is ',
+    blank: 'a talk, a stream or an interview'
   },
   {
     id: 'podcast',
     label: 'Podcast',
-    ask: 'Make clips from this episode that follow whoever is talking, each opening on its best line. The people talking are '
+    ask: 'Make clips from this episode that follow whoever is talking, each opening on its best line. The people talking are ',
+    blank: 'their names'
   },
   {
     id: 'vlog',
     label: 'Vlog',
-    ask: 'Make a vlog of today’s clips. Leave out the shaky and repeated ones and tell the day in order. Today I '
+    ask: 'Make a vlog of today’s clips. Leave out the shaky and repeated ones and tell the day in order. Today I ',
+    blank: 'what you did'
   }
 ]
 

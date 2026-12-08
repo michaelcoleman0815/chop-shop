@@ -104,6 +104,11 @@ function Ask({ app }: { app: Cutalong }): JSX.Element {
       channel: { name: b.name, niche: b.niche, voice: b.voice },
       commands: app.presets.map((p) => ({ command: p.command, summary: p.summary }))
     })
+    if (r.ok && r.ask.trim() === ask.trim()) {
+      // Nothing to add: saying so, rather than leaving the button to seem to do nothing.
+      app.setToast({ text: 'It already says what an editor needs, so I left it as it is.' })
+      return null
+    }
     if (r.ok) return r.ask
     app.setToast({ text: r.message, error: true })
     return null

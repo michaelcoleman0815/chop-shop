@@ -470,6 +470,27 @@ const BARE_CLIP_MIN_SEC = 10 * 60
 /** What placing material asks the planner, when the person dropped it in without a word. */
 const PLACE_MATERIAL = 'Put the material I just brought in where it fits what I am saying.'
 
+/** The button on a reply whose footage could not be transcribed: it reads the footage again (transcribeAgain). */
+const TRANSCRIBE_AGAIN: Action = { kind: 'retry', label: 'Try again', payload: 'transcribe', primary: true }
+const isTranscribeAgain = (a: Action): boolean => a.kind === 'retry' && a.payload === 'transcribe'
+
+/** Said on the reply that could not transcribe the footage when something was asked with it. */
+const WAITS = 'What you asked for waits until I can.'
+
+/** Words that ask for no more than another try, said to an edit whose footage could not be transcribed. */
+const TRY_AGAIN = /\b(again|retry|re-?try|download\w*|transcrib\w*)\b/i
+
+/**
+ * Whether the chat said its footage could not be transcribed: its Try again, or, in a chat made before there was
+ * one, the note intake wrote (main/cut-work).
+ */
+function couldNotTranscribe(messages: Msg[]): boolean {
+  return messages.some((m) => m.actions?.some(isTranscribeAgain) || NOT_TRANSCRIBED.test(m.aside ?? ''))
+}
+
+/** Intake's note for a recording it could not transcribe (main/cut-work). */
+const NOT_TRANSCRIBED = /I couldn't transcribe [^,]+, so it is one long beat for now\. ?/
+
 /** The actions that change the edit or bring something into it: they wait for a working key. */
 const CHANGES: ReadonlySet<Action['kind']> = new Set(['plan', 'use-style', 'strip-never', 'add-clip', 'add-icon', 'sign-in', 'add-broll', 'broll-web'])
 
@@ -612,6 +633,14 @@ export function useCutalong() {
   keyRef.current = key
   // The message that said what the footage just read holds, until the words sent with it are planned.
   const intakeId = useRef<string | null>(null)
+  // The edit whose footage could not be transcribed (its speech model's download broke off, say), and what was asked
+  // with that footage, planned once it is: nothing is planned on a recording with no words (planWords).
+  const untranscribedDoc = useRef<string | null>(null)
+  const heldAsk = useRef<string | null>(null)
+  // Whether the footage being read is being read again after it could not be transcribed.
+  const readingAgain = useRef(false)
+  // The footage read again, a new edit from the same recordings; true once there are words. Set below, with startEdit.
+  const transcribeAgain = useRef<() => Promise<boolean>>(async () => false)
   // Whether the launch check has answered, so Start shows neither screen before it does.
   const [keySettled, setKeySettled] = useState(false)
   // Whether a key is saved at all: one turned away before saving leaves the saved one as it was.
@@ -1308,19 +1337,24 @@ export function useCutalong() {
       }
       setDoc(r.doc)
       setMediaUrl(r.mediaUrl)
+      const unheard = (r.untranscribed?.length ?? 0) > 0 && r.doc.words.length === 0
+      untranscribedDoc.current = unheard ? r.doc.id : null
       const resolved = resolveCut(currentCut(r.doc), r.doc.words, r.doc.sources)
       const beats = currentCut(r.doc).beats.length
       const one = talking.length === 1
       const what = one ? talking[0].name : `The ${talking.length} clips`
       const found = takesFound(r.doc)
       const suggested = brandNow().niche ? null : suggestProfile(r.doc.words)
-      const text =
-        r.doc.words.length > 0
+      const text = unheard
+        ? readingAgain.current
+          ? `I still couldn't transcribe ${one ? what : 'them'}.${heldAsk.current ? ` ${WAITS}` : ''}`
+          : `${what} ${one ? 'runs' : 'run'} ${clock(resolved.durationSec)}, but I couldn't transcribe ${one ? 'it' : 'them'}, so there is nothing to cut by yet.`
+        : r.doc.words.length > 0
           ? `Got it. ${what} ${one ? 'runs' : 'run'} ${clock(resolved.durationSec)}: ${r.doc.words.length} words in ${beats} beats.${found ? ` ${found}` : ''}`
           : `Got it. ${what} ${one ? 'runs' : 'run'} ${clock(resolved.durationSec)}.`
-      const actions: Action[] = [
-        { kind: 'open-editor', label: 'Open the editor', primary: !studyRef.current && !found }
-      ]
+      const actions: Action[] = unheard
+        ? [TRANSCRIBE_AGAIN, { kind: 'open-editor', label: 'Open the editor' }]
+        : [{ kind: 'open-editor', label: 'Open the editor', primary: !studyRef.current && !found }]
       if (found) {
         actions.unshift({
           kind: 'run-command',
@@ -1329,7 +1363,7 @@ export function useCutalong() {
           primary: !studyRef.current
         })
       }
-      if (studyRef.current)
+      if (studyRef.current && !unheard)
         actions.unshift({ kind: 'use-style', label: 'Cut it like the video you sent', primary: true })
       const noticed = [
         describeLined(r.lined ?? []) ?? '',
@@ -1346,7 +1380,8 @@ export function useCutalong() {
       patch(id, {
         progress: null,
         text,
-        aside: [noticed, r.warning ?? ''].filter(Boolean).join(' ') || null,
+        // Not transcribed: the reply has said so, and the note keeps only why.
+        aside: [noticed, (unheard ? r.warning?.replace(new RegExp(NOT_TRANSCRIBED.source, 'g'), '') : r.warning) ?? ''].filter(Boolean).join(' ') || null,
         chips: r.intake?.facts.length ? r.intake.facts : undefined,
         details: r.details,
         actions
@@ -4124,7 +4159,29 @@ export function useCutalong() {
 
   /** Claude plans what was said, and the plan is carried out; the version it made, or null. */
   const planWords = useCallback(
-    async (text: string, opts: { first?: boolean; agreed?: { quality: PlanQuality; most: number } } = {}): Promise<number | null> => {
+    async (said: string, opts: { first?: boolean; agreed?: { quality: PlanQuality; most: number } } = {}): Promise<number | null> => {
+      let text = said
+      let first = !!opts.first
+      const was = docRef.current
+      if (was && was.words.length === 0 && (untranscribedDoc.current === was.id || couldNotTranscribe(messagesRef.current))) {
+        // Said with footage that could not be transcribed: kept until it is, as there is nothing to plan it on yet.
+        if (first) {
+          heldAsk.current = said
+          const intake = intakeId.current
+          setMessages((ms) => ms.map((m) => (m.id === intake && !m.text.endsWith(WAITS) ? { ...m, text: `${m.text} ${WAITS}` } : m)))
+          return null
+        }
+        // Said after: transcribing again comes first. "Try again" asks for no more, so what came with the footage
+        // is planned then; anything else is planned with it.
+        if (!(await transcribeAgain.current())) return null
+        const held = heldAsk.current
+        heldAsk.current = null
+        if (TRY_AGAIN.test(said) && said.length <= 80) {
+          if (!held) return null
+          text = held
+        } else if (held) text = `${held}\n${said}`
+        first = !!held
+      }
       const d = docRef.current
       if (!d) return null
       // A price waiting on another ask is not waited on any more.
@@ -4132,7 +4189,7 @@ export function useCutalong() {
       const context = planContext(text)
       const quote = opts.agreed ? null : await api.planQuote({ doc: d, request: text, notes: [], commands: context.commands, chat: context.chat }).catch(() => null)
       if (quote?.ask) {
-        sayPrice(quote, { text, ...(opts.first ? { first: true } : {}) })
+        sayPrice(quote, { text, ...(first ? { first: true } : {}) })
         return null
       }
       const agreed = opts.agreed ?? (quote ? { quality: quote.quality, most: quote.most } : undefined)
@@ -4160,7 +4217,7 @@ export function useCutalong() {
       }
       const done = await carryPlan(r, 'thread', {
         said: text,
-        first: opts.first,
+        first,
         onWork: (p) => patch(id, { progress: p ?? thinking })
       })
       rememberVersion(docRef.current, { request: text }, done.n)
@@ -4300,6 +4357,29 @@ export function useCutalong() {
     },
     [brandCommand, brandNow, during, neverOf, prepare, runCommand]
   )
+
+  /**
+   * Footage that could not be transcribed, read again: a new edit from the same recordings and sound. A speech model
+   * whose download broke off is picked up where it stopped (main/platform-node). True once there are words.
+   */
+  transcribeAgain.current = async (): Promise<boolean> => {
+    const d = docRef.current
+    if (!d) return false
+    // Its Try again goes; the new reply says how this one went, with a Try again of its own if it fails again.
+    setMessages((ms) =>
+      ms.map((m) => (m.actions?.some(isTranscribeAgain) ? { ...m, actions: m.actions.filter((a) => !isTranscribeAgain(a)) } : m))
+    )
+    const of = (path: string): Attachment => ({ path, name: fileName(path) })
+    const talking = [...new Set(d.sources.map((x) => x.path))].map(of)
+    const sound = [...new Set(d.sources.flatMap((x) => (x.audio ? [x.audio.path] : [])))].map(of)
+    readingAgain.current = true
+    try {
+      if (!(await startEdit(talking, sound))) return false
+    } finally {
+      readingAgain.current = false
+    }
+    return (docRef.current?.words.length ?? 0) > 0
+  }
 
   /**
    * The other players' views of one session, once the edit is made from the
@@ -5201,7 +5281,15 @@ export function useCutalong() {
   exportRef.current = exportFinal
   undoRef.current = undo
   retry.current = (payload: string): void => {
-    if (payload === 'export') void exportFinal()
+    if (payload === 'transcribe') {
+      // Read again, then what was asked with the footage, priced as any first ask is.
+      void during(async () => {
+        if (!(await transcribeAgain.current())) return
+        const held = heldAsk.current
+        heldAsk.current = null
+        if (held) await planWords(held, { first: true })
+      })
+    } else if (payload === 'export') void exportFinal()
     else if (payload.startsWith('clips:')) void clipping.exportAll(payload.slice('clips:'.length).split(','))
   }
 

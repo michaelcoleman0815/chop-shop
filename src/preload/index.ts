@@ -96,6 +96,8 @@ const api = {
         notice?: string | null
         /** What whisper printed when it could not transcribe a clip, for Details. */
         details?: { label: string; value: string }[]
+        /** Recordings that could not be transcribed, which the chat offers to try again. */
+        untranscribed?: string[]
       }
     | { ok: false; message: string }
   > => ipcRenderer.invoke('cut:prepare', input),

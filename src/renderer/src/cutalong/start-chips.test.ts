@@ -31,6 +31,11 @@ describe('the kinds of video on Start', () => {
     expect(chipOf(withChip(typed, vlog))).toBe(vlog)
   })
 
+  it('says what goes in each ask’s open end, to show pale after the caret until it is written', () => {
+    for (const c of START_CHIPS) expect(c.blank).toMatch(/^[a-z]/)
+    expect(talk.blank).toBe('your topic')
+  })
+
   it('reads no kind from words that do not start with one', () => {
     expect(chipOf('tighten this up')).toBeNull()
     expect(chipOf('')).toBeNull()

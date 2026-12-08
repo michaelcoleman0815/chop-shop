@@ -52,58 +52,147 @@ export function runProgram(bin: string, args: string[], opts: RunOptions = {}): 
   })
 }
 
+/** A large download that keeps breaking off is picked up where it stopped, this many tries in all. */
+export const DOWNLOAD_TRIES = 8
+/** No bytes for this long and the try is given up, to pick up on a fresh connection. */
+const STALL_MS = 45_000
+
+export interface DownloadOptions {
+  tries?: number
+  /** How long to wait before the nth try after the first: a second, then twice as long each time, up to 15 s. */
+  waitMs?: (n: number) => number
+  stallMs?: number
+}
+
+/** A refusal asking again will not change (a 404, a 403): said at once, not tried again. */
+class Refused extends Error {}
+
+/** A try that stopped short, with how much of the file is beside it so far. */
+class Short extends Error {
+  constructor(
+    readonly have: number,
+    readonly total: number
+  ) {
+    super(`Model download incomplete: ${mb(have)} of ${mb(total)} MB.`)
+  }
+}
+
+const mb = (bytes: number): number => Math.round(bytes / 1e6)
+
 /**
  * Fetches a large file beside dest as dest.part, then renames it into place.
- * A partial file from an earlier try is resumed with a Range request; a
- * server that ignores the range sends the whole file, which replaces it.
+ * A connection that breaks off or goes quiet is picked up where it stopped
+ * with a Range request, a few seconds later, up to DOWNLOAD_TRIES tries; a
+ * partial file from an earlier run is picked up the same way. A server that
+ * ignores the range sends the whole file, which replaces it.
  */
 export async function downloadFile(
   fetcher: typeof fetch,
   url: string,
   dest: string,
-  onProgress: (percent: number) => void
+  onProgress: (percent: number) => void,
+  opts: DownloadOptions = {}
+): Promise<void> {
+  const tries = opts.tries ?? DOWNLOAD_TRIES
+  const waitMs = opts.waitMs ?? ((n: number) => Math.min(15_000, 1000 * 2 ** (n - 1)))
+  let last: unknown = null
+  for (let n = 0; n < tries; n++) {
+    if (n > 0) await new Promise((r) => setTimeout(r, waitMs(n)))
+    try {
+      await downloadOnce(fetcher, url, dest, onProgress, opts.stallMs ?? STALL_MS)
+      return
+    } catch (err) {
+      if (err instanceof Refused) throw err
+      last = err
+    }
+  }
+  // The partial stays beside it, so the next run picks up from there.
+  if (last instanceof Short) {
+    throw new Error(
+      `The model download kept breaking off: ${mb(last.have)} of ${mb(last.total)} MB came in ${tries} tries. Try again and I'll pick up from there.`
+    )
+  }
+  throw last instanceof Error ? last : new Error(String(last))
+}
+
+/** One try: from where the partial file stops to the end, or until the connection breaks off or goes quiet. */
+async function downloadOnce(
+  fetcher: typeof fetch,
+  url: string,
+  dest: string,
+  onProgress: (percent: number) => void,
+  stallMs: number
 ): Promise<void> {
   const tmp = `${dest}.part`
-  let have = 0
+  let have = (await fs.stat(tmp).catch(() => null))?.size ?? 0
+  let total = 0
+  const quiet = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  // Gone quiet: the connection is dropped, and the next try picks up on a fresh one.
+  const listen = (): void => {
+    clearTimeout(timer)
+    timer = setTimeout(() => quiet.abort(new Error('The model download went quiet.')), stallMs)
+  }
+  listen()
   try {
-    have = (await fs.stat(tmp)).size
-  } catch {
-    have = 0
-  }
+    const response = await fetcher(url, {
+      signal: quiet.signal,
+      ...(have > 0 ? { headers: { Range: `bytes=${have}-` } } : {})
+    })
+    if (response.status === 416 && have > 0) {
+      // The partial is as long as the file or longer, so it is not part of this one: started over on the next try.
+      await fs.rm(tmp, { force: true })
+      throw new Error('Model download restarted.')
+    }
+    if (!response.ok || !response.body) {
+      const err = `Model download failed: HTTP ${response.status}`
+      throw response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429
+        ? new Refused(err)
+        : new Error(err)
+    }
 
-  const response = await fetcher(url, have > 0 ? { headers: { Range: `bytes=${have}-` } } : {})
-  if (!response.ok || !response.body) {
-    throw new Error(`Model download failed: HTTP ${response.status}`)
-  }
+    // A server that ignores the range header sends 200 and the whole file, so the
+    // partial has to be discarded rather than appended to.
+    const resuming = response.status === 206
+    if (!resuming) have = 0
+    const whole = /\/(\d+)\s*$/.exec(response.headers.get('content-range') ?? '')
+    total = whole ? Number(whole[1]) : have + Number(response.headers.get('content-length') ?? 0)
+    let received = have
 
-  // A server that ignores the range header sends 200 and the whole file, so the
-  // partial has to be discarded rather than appended to.
-  const resuming = response.status === 206
-  if (!resuming) have = 0
+    const out = createWriteStream(tmp, resuming ? { flags: 'a' } : { flags: 'w' })
+    const closed = new Promise<void>((resolve, reject) => {
+      out.on('close', () => resolve())
+      out.on('error', reject)
+    })
+    try {
+      const reader = response.body.getReader()
+      for (;;) {
+        listen()
+        const { done, value } = await reader.read()
+        if (done) break
+        received += value.byteLength
+        if (!out.write(Buffer.from(value))) {
+          await new Promise<void>((resolve, reject) => {
+            out.once('drain', () => resolve())
+            out.once('error', reject)
+          })
+        }
+        if (total > 0) onProgress(Math.min(99, Math.round((received / total) * 100)))
+      }
+    } finally {
+      // What came is on disk before this try ends, however it ends, for the next to pick up from.
+      out.end()
+      await closed
+    }
 
-  const remaining = Number(response.headers.get('content-length') ?? 0)
-  const total = have + remaining
-  let received = have
-
-  const out = createWriteStream(tmp, resuming ? { flags: 'a' } : { flags: 'w' })
-  const reader = response.body.getReader()
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    received += value.byteLength
-    out.write(Buffer.from(value))
-    if (total > 0) onProgress(Math.min(99, Math.round((received / total) * 100)))
-  }
-  await new Promise<void>((resolve, reject) => {
-    out.end(() => resolve())
-    out.on('error', reject)
-  })
-
-  const finalSize = (await fs.stat(tmp)).size
-  if (total > 0 && finalSize < total) {
-    // Leave the partial in place so the next attempt can pick up where this
-    // one stopped.
-    throw new Error(`Model download incomplete: ${Math.round(finalSize / 1e6)} of ${Math.round(total / 1e6)} MB.`)
+    const finalSize = (await fs.stat(tmp)).size
+    if (total > 0 && finalSize < total) throw new Short(finalSize, total)
+  } catch (err) {
+    // A connection dropped or gone quiet is a try that stopped short, with what came so far kept.
+    if (err instanceof Refused || err instanceof Short || total === 0) throw err
+    throw new Short((await fs.stat(tmp).catch(() => null))?.size ?? 0, total)
+  } finally {
+    clearTimeout(timer)
   }
 
   await fs.rename(tmp, dest)

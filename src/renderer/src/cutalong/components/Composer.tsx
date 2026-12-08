@@ -213,7 +213,10 @@ export function Composer({
   }
 
   const canSend = !busy && !improving && (text.trim().length > 0 || attachments.length > 0)
-  const hasWords = text.trim().length > 0
+  // A kind's ask left as it is ends open ("It's about "): its blank shows pale after the caret, and Improve waits for the
+  // person's own words, since only they know what goes there.
+  const bare = chips?.find((c) => text === c.ask) ?? null
+  const hasWords = text.trim().length > 0 && !bare
 
   return (
     <>
@@ -281,22 +284,31 @@ export function Composer({
         <IconButton label="Add footage, audio or images" onClick={() => void browse()}>
           <Icon.plus />
         </IconButton>
-        <textarea
-          id="cl-ask"
-          ref={area}
-          rows={1}
-          value={text}
-          placeholder={placeholder}
-          autoFocus={autoFocus}
-          readOnly={improving}
-          aria-busy={improving || undefined}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKey}
-        />
+        <span className="cl-composer-words">
+          <textarea
+            id="cl-ask"
+            ref={area}
+            rows={1}
+            value={text}
+            placeholder={placeholder}
+            autoFocus={autoFocus}
+            readOnly={improving}
+            aria-busy={improving || undefined}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={onKey}
+          />
+          {bare && !improving && (
+            // The words again, unseen, so the blank lands just after the caret wherever they wrap.
+            <span className="cl-composer-blank" aria-hidden="true">
+              {text}
+              <span>{bare.blank}</span>
+            </span>
+          )}
+        </span>
         {onImprove && (
           // Light catches it while there are words to improve; while it works the stars twinkle and the words shimmer.
           <IconButton
-            label={improving ? 'Improving your ask' : 'Improve my ask'}
+            label={improving ? 'Improving your ask' : bare ? 'Finish the ask, then I can improve it' : 'Improve my ask'}
             className={`cl-icon-btn cl-spark${improving ? ' busy' : hasWords ? ' glint' : ''}`}
             disabled={!improving && !hasWords}
             aria-disabled={improving || undefined}

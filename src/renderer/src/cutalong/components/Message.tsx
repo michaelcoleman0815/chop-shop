@@ -117,7 +117,9 @@ export function Facts({ facts, seed }: { facts: string[]; seed: string }): JSX.E
               p.phrase
             ) : (
               <>
-                <span className="cl-fact-n">{p.big}</span> <span className="cl-fact-label">{p.label}</span>
+                <span className="cl-fact-n" style={{ '--chars': [...p.big].length } as CSSProperties}>
+                  {p.big}
+                </span> <span className="cl-fact-label">{p.label}</span>
               </>
             )}
           </span>

@@ -183,6 +183,8 @@ export async function prepareCut(
       intake: { sentence: string; facts: string[] } | undefined
       notice: string | null
       details?: Detail[]
+      /** Recordings that could not be transcribed, to try again. */
+      untranscribed?: string[]
     }
   | { ok: false; message: string }
 > {
@@ -214,7 +216,8 @@ export async function prepareCut(
       lined: read.lined,
       intake: read.intake,
       notice: read.notice,
-      ...(read.details.length ? { details: read.details } : {})
+      ...(read.details.length ? { details: read.details } : {}),
+      ...(read.untranscribed.length ? { untranscribed: read.untranscribed } : {})
     }
   } catch (err) {
     progress('Failed', 0)
@@ -641,7 +644,10 @@ export async function readFootage(
   notice: string | null
   /** What whisper printed when it could not transcribe a clip, for Details under the notes. */
   details: Detail[]
+  /** The recordings that could not be transcribed, which the chat offers to try again. */
+  untranscribed: string[]
 }> {
+  const untranscribed: string[] = []
   const sources: Source[] = []
   const words: Word[] = []
   const notes: string[] = []
@@ -783,6 +789,7 @@ export async function readFootage(
       words.push(...clip)
     } catch (err) {
       notes.push(`I couldn't transcribe ${name}, so it is one long beat for now. ${message(err)}`)
+      untranscribed.push(path)
       details.push(...saidDetails(toolSaid(err), paths.length > 1 ? name : undefined))
     }
     // What the picture measures, kept with the recording for Claude to grade by.
@@ -797,7 +804,7 @@ export async function readFootage(
   }
   const intake =
     sentences.length || facts.length ? { sentence: sentences.join(' '), facts: facts.slice(0, 3) } : undefined
-  return { sources, words, notes, lined, maps, intake, notice: mouthNotice(watched, paths.length), details }
+  return { sources, words, notes, lined, maps, intake, notice: mouthNotice(watched, paths.length), details, untranscribed }
 }
 
 /**
