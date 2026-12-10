@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'child_process'
 import { existsSync } from 'fs'
 import { describe, expect, it } from 'vitest'
 import { ease, CAMERA_SHUTTER, LOOP_END, LOOP_OPEN, loopMoves, viewAt, type CameraPlan, type Ease } from '../../shared/edit'
+import { graphInFile } from '../cut-render'
 import { blurredMove, easeExpr, frameMoveChains, perspectiveFor, PHONE_MOMENTS, planShutter } from './camera'
 
 /** An ffmpeg to evaluate the expressions with: the one asked for, the app's own, or the system's. */
@@ -140,9 +141,10 @@ describe.skipIf(!FFMPEG)("a loop's whips over the finished picture", () => {
   const at = { x: 0.5, y: 0.3 }
   const moves = loopMoves({ loop: { end: true } }, fps, TOTAL, () => at)
   /** The frames of a test picture through a chain, grey. */
-  function run(graph: (input: string) => { chains: string[]; out: string }): Uint8Array[] {
+  async function run(graph: (input: string) => { chains: string[]; out: string }): Promise<Uint8Array[]> {
     const g = graph('pic')
-    const raw = execFileSync(FFMPEG as string, [
+    // As the export hands it over: in a file where it is longer than a command line, which on Windows it is.
+    const { args, done } = await graphInFile([
       '-v',
       'error',
       '-f',
@@ -158,12 +160,14 @@ describe.skipIf(!FFMPEG)("a loop's whips over the finished picture", () => {
       '-pix_fmt',
       'gray',
       '-'
-    ], { maxBuffer: 64 << 20 })
+    ])
+    const raw = execFileSync(FFMPEG as string, args, { maxBuffer: 64 << 20 })
+    await done()
     const size = W * H
     return Array.from({ length: Math.floor(raw.byteLength / size) }, (_, i) => new Uint8Array(raw.buffer, raw.byteOffset + i * size, size))
   }
 
-  it('opens at 3.1x, out to the whole frame on the 10th frame, ends at 1.20x and 1.54x, and leaves the middle alone', () => {
+  it('opens at 3.1x, out to the whole frame on the 10th frame, ends at 1.20x and 1.54x, and leaves the middle alone', async () => {
     expect(moves.map((m) => [m.startFrame, m.endFrame])).toEqual([
       [0, 10],
       [57, 60]
@@ -182,8 +186,8 @@ describe.skipIf(!FFMPEG)("a loop's whips over the finished picture", () => {
       expect(v.x + (at.x - 0.5) / v.zoom).toBeCloseTo(at.x, 9)
       expect(v.y + (at.y - 0.5) / v.zoom).toBeCloseTo(at.y, 9)
     }
-    const plain = run((input) => ({ chains: [], out: input }))
-    const whipped = run((input) => frameMoveChains(moves, input, fps, TOTAL, { width: W, height: H }))
+    const plain = await run((input) => ({ chains: [], out: input }))
+    const whipped = await run((input) => frameMoveChains(moves, input, fps, TOTAL, { width: W, height: H }))
     expect(whipped.length).toBe(TOTAL)
     const same = (a: Uint8Array, b: Uint8Array): boolean => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0
     for (let i = 10; i < 57; i++) expect(same(whipped[i], plain[i]), `frame ${i}`).toBe(true)

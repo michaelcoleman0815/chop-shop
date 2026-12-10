@@ -5,7 +5,7 @@ import type { VideoLayer } from '../shared/motion/types'
 import { mediaOf, soundingClips, trackLayers, tracksOf } from '../shared/tracks'
 import { baseSpans, withoutSpans } from '../shared/tracks/compositing'
 import { baseFrames } from './base-frames'
-import { frameRate, frameSize, type ClipSoundOptions, type FrameRange, type OverlaySpan } from './cut-render'
+import { frameRate, frameSize, graphInFile, type ClipSoundOptions, type FrameRange, type OverlaySpan } from './cut-render'
 import { clipSounds } from './layer-sounds'
 import { overlaySpans, renderMotion, spanFrames } from './motion-render'
 import { decodeSize, videoFacts, videoFrames, type VideoFacts } from './video-frames'
@@ -112,7 +112,9 @@ export async function renderCutLayers(input: CutLayersInput): Promise<CutLayers>
     based.length > 0
       ? async (baseArgs: (frames: FrameRange[]) => string[]): Promise<OverlaySpan[]> => {
           const frames = spanFrames(based, fps)
-          const base = baseFrames(input.ffmpeg, baseArgs(frames), pixels, frames, input.signal)
+          // The whole last pass's graph, so as long as the export's own: past a command line, it goes in a file too.
+          const { args, done } = await graphInFile(baseArgs(frames))
+          const base = baseFrames(input.ffmpeg, args, pixels, frames, input.signal)
           try {
             return await renderMotion(layers, {
               ...common,
@@ -125,6 +127,7 @@ export async function renderCutLayers(input: CutLayersInput): Promise<CutLayers>
             })
           } finally {
             base.close()
+            await done()
           }
         }
       : null

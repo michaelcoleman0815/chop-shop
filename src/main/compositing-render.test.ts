@@ -99,6 +99,31 @@ describe.skipIf(!FFMPEG)('blends and adjustments over the edit in the export', (
     expect(near(frameColour(ffmpeg, out, 1.5, { x: 0.31, y: 0.1, w: 0.04, h: 0.1 }), BASE)).toBe(true)
   })
 
+  it('reads the picture under a blend from a graph too long for a command line', async () => {
+    // An edit with many blurred camera moves: the same graph, longer than Windows or a Mac starts a program with.
+    const long = (args: string[]): string[] => {
+      const i = args.indexOf('-filter_complex') + 1
+      return [...args.slice(0, i), args[i].replace(';', `;${' '.repeat(1_200_000)}`), ...args.slice(i + 1)]
+    }
+    const cut = currentCut(doc)
+    const r = applyOps(
+      cut,
+      [
+        { op: 'aspect', aspect: 'original' },
+        { op: 'captions', set: { on: false } },
+        { op: 'loudness', lufs: null },
+        { op: 'clip-add', kind: 'solid', color: hex(OVER), from: 'start+1', to: '0.5s', blend: 'multiply' }
+      ],
+      doc
+    )
+    const resolved = resolveCut(r.cut, doc.words, doc.sources)
+    const sources = doc.sources.map((s) => ({ ...s, hasAudio: true }))
+    const drawn = await renderCutLayers({ cut: r.cut, resolved, words: doc.words, sources, quality: 'final', ffmpeg, workDir: join(dir, 'layers-long'), fontsDir: null })
+    const spans = { ...drawn, overBase: drawn.overBase && ((args: Parameters<NonNullable<CutLayers['overBase']>>[0]) => drawn.overBase!((f) => long(args(f)))) }
+    const file = await renderCut(r.cut, resolved, sources, { ffmpeg, outputPath: join(dir, 'long.mp4'), workDir: join(dir, 'work-long'), quality: 'final', layers: spans })
+    expect(near(frameColour(ffmpeg, file, 1.25, at(0.5)), multiply)).toBe(true)
+  }, 120_000)
+
   it('darkens only its own span, and only inside its crop', () => {
     const graded = frameColour(ffmpeg, out, 3, at(0.25))
     expect(graded, `graded ${graded} want ${darker}`).toSatisfy((c: Rgb) => near(c, darker))

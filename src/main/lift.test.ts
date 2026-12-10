@@ -1,3 +1,4 @@
+import { dirname, basename, normalize } from 'path'
 import { describe, expect, it } from 'vitest'
 import { cutoutPathFor, keepsLift } from './lift'
 
@@ -15,7 +16,8 @@ describe('a lifted picture', () => {
 
   it('is kept in the app’s own folder under the picture’s name, never beside a picture of the person’s own', () => {
     const kept = cutoutPathFor('/Users/me/Documents/Raw/ram.jpg', '/app/cutouts')
-    expect(kept).toMatch(/^\/app\/cutouts\/ram-[0-9a-f]{8}-cutout\.png$/)
+    expect(dirname(kept)).toBe(normalize('/app/cutouts'))
+    expect(basename(kept)).toMatch(/^ram-[0-9a-f]{8}-cutout\.png$/)
     expect(cutoutPathFor('/Users/me/Desktop/ram.jpg', '/app/cutouts')).not.toBe(kept)
   })
 })
