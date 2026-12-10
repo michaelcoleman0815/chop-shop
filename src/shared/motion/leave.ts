@@ -41,7 +41,21 @@ export function leaveOf(call: Pick<MotionCall, 'kind' | 'style' | 'place'>): Lea
     case 'layers':
       return side ? { way: side } : call.place === 'foot' ? { way: 'down' } : call.place === 'full' ? { way: 'through' } : { way: 'drop' }
     case 'map':
+    case 'chart':
       return { way: 'through' }
+    case 'footage':
+    case 'opener':
+      // Gone on the cut, as the owner's grey cards and the stacked openers' titles are.
+      return null
+    case 'list':
+      // A table goes as a board does; a list beside the speaker slides off its own side; a spec card un-types itself.
+      return call.style === 'table'
+        ? { way: 'through' }
+        : call.style === 'ticks'
+          ? { way: call.place === 'right' ? 'right' : 'left', pieces: true }
+          : call.style === 'stack'
+            ? { way: 'drop' }
+            : null
     case 'headline':
     case 'clock':
     case 'dial':
@@ -53,7 +67,7 @@ export function leaveOf(call: Pick<MotionCall, 'kind' | 'style' | 'place'>): Lea
       return call.style === 'slide' ? null : { way: 'up' }
     case 'title':
       // Ali Abdaal's and the podcast's own, measured: gone on the cut, and out of a blur.
-      return call.style === 'behind' || call.style === 'stair' || call.style === 'engraved' ? null : { way: 'lift' }
+      return call.style === 'behind' || call.style === 'stair' || call.style === 'engraved' || call.style === 'tiers' ? null : { way: 'lift' }
     case 'banner':
       return { way: call.place.startsWith('top') || call.place === 'upper' ? 'lift' : 'drop' }
     case 'counter':
@@ -90,7 +104,7 @@ function staying(layer: Layer, end: number): Layer {
 }
 
 /** Whether a layer is the ground of a graphic: a wash or a fill over much of the frame; and whether it is all of it. */
-function groundOf(l: Layer, frame: Frame): 'wash' | 'all' | null {
+export function groundOf(l: Layer, frame: Frame): 'wash' | 'all' | null {
   if (l.kind !== 'shape') return null
   const s = l.shape as { type: string; w?: number; h?: number }
   if (s.type !== 'rect' || s.w === undefined || s.h === undefined) return null

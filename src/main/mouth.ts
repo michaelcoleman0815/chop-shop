@@ -187,28 +187,6 @@ export async function measureMouth(
   }
 }
 
-/**
- * The frame size as decoded, which is what the face boxes and the crops are
- * in: a phone video stored on its side with a rotation flag is turned
- * upright when decoded, so its width and height swap.
- */
-export async function displaySize(
-  ffmpeg: string,
-  path: string,
-  coded: { width: number; height: number }
-): Promise<{ width: number; height: number }> {
-  const text = await new Promise<string>((resolve) => {
-    const child = spawn(ffmpeg, ['-hide_banner', '-i', path])
-    let err = ''
-    child.stderr.on('data', (d) => (err += d.toString()))
-    child.on('close', () => resolve(err))
-    child.on('error', () => resolve(''))
-  })
-  const m = /displaymatrix: rotation of (-?[\d.]+) degrees/.exec(text) ?? /\brotate\s*:\s*(-?\d+)/.exec(text)
-  const turns = m ? Math.round(Math.abs(Number(m[1])) / 90) % 2 : 0
-  return turns === 1 ? { width: coded.height, height: coded.width } : coded
-}
-
 /** Face boxes over a stretch of a recording, like main/track.ts detectFaces: times relative to `startSec`. */
 export type FaceDetector = (
   path: string,
@@ -260,7 +238,9 @@ export async function watchMouth(opts: WatchOptions): Promise<MouthResult | null
     // No face detector here (it is a Mac helper): sound-only timing it is.
     return null
   }
-  const frame = await displaySize(opts.ffmpeg, source.path, source)
+  // The size the picture decodes at, upright, which the face boxes and the crops are in: a source's own size is
+  // already that (main/intake turns a clip stored on its side), so it is not turned again.
+  const frame = { width: source.width, height: source.height }
   const plan = planCrops(linkFaces(samples.map((s) => ({ t: s.t + startSec, faces: s.faces }))), {
     ...frame,
     fps: source.fps

@@ -5,7 +5,7 @@ import { speakerFace } from './chips'
 import { accentOf, centred, fitSize, spokenTimes, TIMING } from './kit'
 import { register, type BuildContext } from './registry'
 import { engravedTitle } from './engraved'
-import { textWidth } from './measure'
+import { lineWidth, textWidth } from './measure'
 
 /**
  * A kinetic title: a small lead-in line typed in a word at a time, then a big
@@ -16,7 +16,7 @@ import { textWidth } from './measure'
  * tracking, type with a cursor, and wipe on.
  */
 
-const STYLES = ['slide', 'rise', 'punch', 'blur', 'track', 'type', 'wipe', 'engraved', 'stair', 'behind'] as const
+const STYLES = ['slide', 'rise', 'punch', 'blur', 'track', 'type', 'wipe', 'engraved', 'stair', 'behind', 'tiers'] as const
 type Style = (typeof STYLES)[number]
 
 const shadow = (u: number): TextLayer['effects'] => ({
@@ -222,6 +222,88 @@ function stairTitle(ctx: BuildContext, lead: string, keyword: string): Layer[] {
 }
 
 /**
+ * The three-tier product title a split-screen tech Short opens on (measured frame by frame): a small line in a
+ * condensed serif in the accent ("touchscreen*", its asterisk raised), a big white grotesque line under it ("MacBook")
+ * and a huge line in very wide heavy capitals in the accent ("PRO"), stacked tight and set from one left edge, the
+ * block centred across the top. The two big lines fill the block's width (0.65 of the frame) and the lines sit a
+ * hair apart. It fades in whole over 0.75 s and is gone on the cut. Off the face: lower down when the face is up top.
+ */
+function tiersTitle(ctx: BuildContext): Layer[] {
+  const { frame, theme, item, span } = ctx
+  const { start, end } = span
+  const W = frame.width
+  const H = frame.height
+  const u = frame.u
+  const lines = item.text.map((t) => t.trim()).filter(Boolean)
+  if (lines.length === 0) return []
+  const [small, middle, big] = lines.length >= 3 ? lines : lines.length === 2 ? ['', lines[0], lines[1]] : ['', '', lines[0]]
+  const ink = item.color ? accentOf(item.color, theme) : '#FD2E00'
+  const block = W * (frame.shape === 'vertical' ? 0.65 : 0.42)
+  // The white line set close, as the reference's narrower grotesque runs; both big lines filling the block.
+  const midTrack = -0.05
+  const midSize = middle
+    ? Math.min(230 * u, block / Math.max(0.01, lineWidth(middle, 'Inter ExtraBold', 1) + midTrack * Math.max(0, [...middle].length - 1)))
+    : 0
+  const bigText = big.toUpperCase()
+  const bigSize = Math.min(300 * u, block / Math.max(0.01, lineWidth(bigText, 'Archivo Expanded Black', 1)))
+  const smallSize = small ? 112 * u : 0
+  // Cap heights, from the files: Inter's 0.727 of the size, Archivo Expanded's 0.69, Instrument Serif's ascender 0.74.
+  const midCap = midSize * 0.727
+  const bigCap = bigSize * 0.69
+  const smallUp = smallSize * 0.74
+  const height = smallUp + midCap + bigCap + (middle ? 0.115 * midCap : 0)
+  const widths = [
+    small ? lineWidth(small.replace(/\*$/, ''), 'Instrument Serif', smallSize) : 0,
+    middle ? lineWidth(middle, 'Inter ExtraBold', midSize) + midTrack * midSize * Math.max(0, [...middle].length - 1) : 0,
+    lineWidth(bigText, 'Archivo Expanded Black', bigSize)
+  ]
+  const x0 = Math.round((W - Math.max(...widths)) / 2)
+  // Across the top, its first line's tops 0.105 of the way down; under the face when the face is there at any time
+  // while it is up, since it holds still while the speaker moves (leaning in, their eyes came up under it).
+  const seen = ctx.facesDuring?.length ? ctx.facesDuring : ctx.faces
+  const across = seen.filter((f) => f.x < 0.8 && f.x + f.w > 0.2)
+  const topAt = H * 0.105
+  const clash = across.some((f) => f.y * H < topAt + height && (f.y + f.h) * H > topAt)
+  const lowest = Math.max(0, ...across.map((f) => f.y + f.h))
+  const top = clash ? Math.min(H - frame.safe.bottom - height, lowest * H + 40 * u) : topAt
+  const b1 = top + smallUp
+  const b2 = b1 + midCap + 2 * u
+  const b3 = (middle ? b2 + 0.115 * midCap : b1) + bigCap
+  const fade: Animator[] = [{ by: 'line', delay: 0, duration: 0.75, ease: 'linear', from: { opacity: 0 } }]
+  const base = { kind: 'text' as const, start, end, align: 'left' as const, valign: 'baseline' as const, animators: fade }
+  const layers: Layer[] = []
+  if (small) {
+    const plain = small.replace(/\*$/, '')
+    layers.push({ ...base, text: plain, font: { family: 'Instrument Serif', size: smallSize, lineHeight: 1 }, fill: ink, transform: { x: x0, y: b1 } })
+    // Its asterisk raised and smaller, as a footnote's mark.
+    if (plain !== small)
+      layers.push({
+        ...base,
+        text: '*',
+        font: { family: 'Instrument Serif', size: smallSize * 0.62, lineHeight: 1 },
+        fill: ink,
+        transform: { x: x0 + widths[0] + 2 * u, y: b1 - smallUp * 0.48 }
+      })
+  }
+  if (middle)
+    layers.push({
+      ...base,
+      text: middle,
+      font: { family: 'Inter ExtraBold', size: midSize, lineHeight: 1, tracking: midTrack * midSize },
+      fill: '#FFFFFF',
+      transform: { x: x0, y: b2 }
+    })
+  layers.push({
+    ...base,
+    text: bigText,
+    font: { family: 'Archivo Expanded Black', size: bigSize, lineHeight: 1 },
+    fill: ink,
+    transform: { x: x0, y: b3 }
+  })
+  return layers
+}
+
+/**
  * A title set behind the speaker, as Ali Abdaal opens a video (measured frame by frame): a line in a soft white
  * serif over a huge keyword line, both centred in the upper half and drawn under the person, so they pass behind
  * the speaker's head, with a thin white outline of the keyword line drawn over the speaker where it crosses them. Each word
@@ -301,6 +383,8 @@ function kinetic(ctx: BuildContext): Layer[] {
   const style: Style = (STYLES as readonly string[]).includes(item.style) ? (item.style as Style) : 'slide'
   // A documentary's year or place, in engraved capitals (templates/engraved.ts).
   if (style === 'engraved') return engravedTitle(ctx)
+  // The split-screen tech Short's three-tier product title, all its lines its own.
+  if (style === 'tiers') return tiersTitle(ctx)
   const { lead, keyword } = titleLines(item.text)
   if (!keyword) return []
   if (style === 'stair') return stairTitle(ctx, lead, keyword)
@@ -409,7 +493,7 @@ register({
   kind: 'title',
   title: 'Kinetic title',
   about:
-    'A title over the picture: text is a small lead-in line then the big keyword line, like ["So what is the", "FOMO & partnership?"], or the keyword line alone. The lead-in types in a word at a time and the keyword line lands; when the words are the ones said, each lands as it is said. slide comes in behind its own edge, rise lifts each word out of a slot, punch drops in from big, blur resolves out of a blur, track closes up from wide letter spacing, type types with a cursor, wipe wipes on, engraved sets a documentary year or place in big Roman capitals that settle into the frame (text is an optional small line then the big one, like ["San Bernardino, California", "1954"]); stair is the podcast cold open’s two-tier caption on a key line, a small white line over the words that matter in big red or gold steps, each word rising out of a blur as it is said, like ["I called somebody", "smarter than me."] with color #F0C116; with place left or right it sits on the speaker’s open side, and a lone short word ("ISIS.") lands twice as big. behind sets both lines in a soft white serif behind the speaker, the keyword line huge across the upper half and outlined where it passes behind them, each word sliding in from the right as it is said, as Ali Abdaal opens a video, like ["Single copy-pastable", "AI Prompt"]; box [x] moves its centre across. color sets the keyword line. place left or right sets it beside the speaker, from that edge, as sermon and podcast intros set theirs.',
+    'A title over the picture: text is a small lead-in line then the big keyword line, like ["So what is the", "FOMO & partnership?"], or the keyword line alone. The lead-in types in a word at a time and the keyword line lands; when the words are the ones said, each lands as it is said. slide comes in behind its own edge, rise lifts each word out of a slot, punch drops in from big, blur resolves out of a blur, track closes up from wide letter spacing, type types with a cursor, wipe wipes on, engraved sets a documentary year or place in big Roman capitals that settle into the frame (text is an optional small line then the big one, like ["San Bernardino, California", "1954"]); stair is the podcast cold open’s two-tier caption on a key line, a small white line over the words that matter in big red or gold steps, each word rising out of a blur as it is said, like ["I called somebody", "smarter than me."] with color #F0C116; with place left or right it sits on the speaker’s open side, and a lone short word ("ISIS.") lands twice as big. tiers is a tech Short’s three-tier product title across the top, text three lines like ["new*", "Twitch", "CEO"]: a small serif line in the color (a closing * is raised), a big white line, and a huge line of very wide heavy capitals in the color, set from one left edge and fading in together, gone on the cut; for the opening beat over a picture, with the captions off under it; behind sets both lines in a soft white serif behind the speaker, the keyword line huge across the upper half and outlined where it passes behind them, each word sliding in from the right as it is said, as Ali Abdaal opens a video, like ["Single copy-pastable", "AI Prompt"]; box [x] moves its centre across. color sets the keyword line. place left or right sets it beside the speaker, from that edge, as sermon and podcast intros set theirs.',
   styles: STYLES,
   places: ['middle', 'top', 'bottom', 'left', 'right'],
   length: 3.5,

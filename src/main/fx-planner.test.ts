@@ -46,10 +46,11 @@ describe('the planner and scene effects', () => {
     const doc = fresh()
     const plan = PlanSchema.parse({
       ops: [
-        { op: 'fx-add', kind: 'scan', from: 'w3', to: '', on: 'objects', at: [], style: '', color: 'caribbean', strength: 0, extra: ['flash-objects', 'sparkly'] },
-        { op: 'fx-add', kind: 'impact', from: 'w10', to: '', on: 'auto', at: [], style: 'ground', color: '', strength: 1.4, extra: ['second-ring'] },
-        { op: 'fx-update', id: 'x1', from: '', to: '', on: '', at: [], style: 'down', color: '', strength: 0, extra: ['none'] },
-        { op: 'fx-remove', ids: ['x2'] }
+        { op: 'fx-add', kind: 'scan', from: 'w3', to: '', on: 'objects', at: [], box: [], style: '', color: 'caribbean', strength: 0, extra: ['flash-objects', 'sparkly'] },
+        { op: 'fx-add', kind: 'impact', from: 'w10', to: '', on: 'auto', at: [], box: [], style: 'ground', color: '', strength: 1.4, extra: ['second-ring'] },
+        { op: 'fx-update', id: 'x1', from: '', to: '', on: '', at: [], box: [], style: 'down', color: '', strength: 0, extra: ['none'] },
+        { op: 'fx-remove', ids: ['x2'] },
+        { op: 'fx-add', kind: 'spot', from: 'w5', to: 'w9', on: 'auto', at: [], box: [0.6, 0.1, 0.3, 0.06], style: 'mosaic', color: '', strength: 0, extra: [] }
       ],
       summary: 'The items scan in and the landing hits.',
       reply: 'Done.',
@@ -59,10 +60,12 @@ describe('the planner and scene effects', () => {
     })
     const r = applyOps(currentCut(doc), plan.ops.map(fromPlannerOp) as Op[], context(doc))
     expect(r.rejected).toEqual([])
-    const [scan] = effectsOf(r.cut)
-    expect(effectsOf(r.cut)).toHaveLength(1)
+    const [scan, spot] = effectsOf(r.cut)
+    expect(effectsOf(r.cut)).toHaveLength(2)
     // Changed where asked, kept where the slot was empty; an extra it does not know was dropped, then all were taken away.
     expect(scan).toMatchObject({ kind: 'scan', from: 'w3', on: 'objects', style: 'down', color: 'caribbean', extra: [] })
+    // A spot blur keeps the box it was given.
+    expect(spot).toMatchObject({ kind: 'spot', from: 'w5', to: 'w9', box: [0.6, 0.1, 0.3, 0.06], style: 'mosaic' })
   })
 
   it('asks for every slot of an effect op, so the structured output allows it', () => {

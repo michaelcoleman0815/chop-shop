@@ -28,6 +28,8 @@ export interface MotionFont {
   winDescent: number
   /** For the brand page. */
   label: string
+  /** For captions only: not offered for graphics. */
+  captions?: boolean
 }
 
 export const MOTION_FONTS: MotionFont[] = [
@@ -41,6 +43,51 @@ export const MOTION_FONTS: MotionFont[] = [
     winAscent: 1.035,
     winDescent: 0.312,
     label: 'Archivo Black, heavy and wide'
+  },
+  {
+    // Heavy rounded capitals: the gaming captions, as Jelly's (docs/research/gaming-streaming.md). SIL Open Font
+    // License 1.1, resources/fonts/LilitaOne-OFL.txt, "Lilita One" a Reserved Font Name, so shipped unmodified.
+    family: 'Lilita One',
+    file: 'LilitaOne-Regular.ttf',
+    weights: [400, 400],
+    cap: 0.7,
+    ascent: 0.923,
+    descent: 0.22,
+    winAscent: 0.923,
+    winDescent: 0.22,
+    label: 'Lilita One, heavy and rounded'
+  },
+  {
+    // A bold geometric sans: the owner's own tech captions (docs/research/tech-content.md), set beside theirs at
+    // 1080p over SemiBold, ExtraBold, Figtree and Inter. SIL Open Font License 1.1, resources/fonts/Montserrat-OFL.txt;
+    // the static Bold renamed to the family "Montserrat Bold", as Inter's are, so libass never reaches for another
+    // Montserrat on the computer.
+    family: 'Montserrat Bold',
+    file: 'Montserrat-Bold.ttf',
+    weights: [400, 400],
+    cap: 0.7,
+    ascent: 0.968,
+    descent: 0.251,
+    // OS/2 usWinAscent 1109 and usWinDescent 270 of 1000 units, read from the file.
+    winAscent: 1.109,
+    winDescent: 0.27,
+    label: 'Montserrat Bold, a bold geometric sans'
+  },
+  {
+    // An open Helvetica, the owner's white one-word captions (caption-presets, split-white). GUST Font License
+    // (resources/fonts/TeXGyreHeros-GUST-FONT-LICENSE.txt), shipped unmodified, so it is named by its full name, which
+    // libass finds too and which never picks another weight of it on the computer. Its outlines are CFF, which the 3D
+    // titles cannot read (shared/three/glyphs), so it is kept to captions.
+    family: 'TeXGyreHeros-Bold',
+    file: 'TeXGyreHeros-Bold.otf',
+    weights: [400, 400],
+    cap: 0.729,
+    ascent: 1.125,
+    descent: 0.307,
+    winAscent: 1.125,
+    winDescent: 0.307,
+    label: 'TeX Gyre Heros Bold, an open Helvetica',
+    captions: true
   },
   {
     family: 'Anton',
@@ -200,6 +247,20 @@ export const MOTION_FONTS: MotionFont[] = [
     label: 'Barlow Condensed ExtraBold, heavy condensed capitals'
   },
   {
+    // Roboto Condensed at Bold, a static instance cut from the variable family (SIL Open Font License 1.1,
+    // RobotoCondensed-OFL.txt): the type of Dave2D's tables, spec cards and benchmark boards.
+    family: 'Roboto Condensed Bold',
+    file: 'RobotoCondensed-Bold.ttf',
+    weights: [400, 400],
+    // Cap height 1456, ascent 1900 and descent 500 of 2048 units; OS/2 usWinAscent 1946 and usWinDescent 512.
+    cap: 1456 / 2048,
+    ascent: 1900 / 2048,
+    descent: 500 / 2048,
+    winAscent: 1946 / 2048,
+    winDescent: 512 / 2048,
+    label: 'Roboto Condensed Bold, a condensed grotesque for data'
+  },
+  {
     // Fraunces at its softest, unwonky, weight 420, at optical size 80: static instances cut from the variable
     // family (SIL Open Font License 1.1, Fraunces-OFL.txt). A soft display serif with ball terminals, the face
     // Ali Abdaal's videos set their words in, measured to his proportions ("AI Prompt" 6.2 capitals long, at the
@@ -262,6 +323,21 @@ export const MOTION_FONTS: MotionFont[] = [
     })
   ),
   {
+    // A marker hand: the names and notes written beside the speaker, as Ali Abdaal writes a person's name over their
+    // picture in yellow and a word or two under an app's name in white. SIL Open Font License 1.1,
+    // resources/fonts/GochiHand-OFL.txt, "Gochi" and "Gochi Hand" Reserved Font Names, so shipped unmodified.
+    // Cap height 975, ascent 1579 and descent 835 of 2048 units, the same in hhea, typo and win.
+    family: 'Gochi Hand',
+    file: 'GochiHand-Regular.ttf',
+    weights: [400, 400],
+    cap: 975 / 2048,
+    ascent: 1579 / 2048,
+    descent: 835 / 2048,
+    winAscent: 1579 / 2048,
+    winDescent: 835 / 2048,
+    label: 'Gochi Hand, written with a marker'
+  },
+  {
     // Igino Marini's revival of the Fell types (SIL Open Font License): the vintage map's lettering.
     family: 'IM Fell English',
     file: 'IMFellEnglish-Regular.ttf',
@@ -275,9 +351,12 @@ export const MOTION_FONTS: MotionFont[] = [
   }
 ]
 
-export const FONT_FAMILIES = MOTION_FONTS.map((f) => f.family)
+/** The faces graphics are set in. */
+export const GRAPHICS_FONTS = MOTION_FONTS.filter((f) => !f.captions)
 
-const FALLBACK = MOTION_FONTS[2]
+export const FONT_FAMILIES = GRAPHICS_FONTS.map((f) => f.family)
+
+const FALLBACK = MOTION_FONTS.find((f) => f.family === 'Sora') ?? MOTION_FONTS[0]
 
 export function fontInfo(family: string): MotionFont {
   return MOTION_FONTS.find((f) => f.family === family) ?? FALLBACK

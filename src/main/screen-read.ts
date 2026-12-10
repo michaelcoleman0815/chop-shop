@@ -18,9 +18,14 @@ interface RawSample {
   windows: { x: number; y: number; w: number; h: number }[]
 }
 
-/** Readings far enough apart that a long recording is read in seconds: every 2 s up to 10 minutes, then sparser. */
+/**
+ * Readings far enough apart that a long recording is read in seconds: every 2 s up to 10 minutes, then sparser. A
+ * recording of two minutes or less is read every half second, for it may be a Short already cut, its framing changing
+ * at every cut a second or two apart: the owner's own cut of the news Short (8 December 2026), read every 2 s,
+ * had beats with no reading of their own, and its captions sat on the mouth under a split's seam.
+ */
 export function screenEvery(durationSec: number): number {
-  return durationSec <= 600 ? 2 : durationSec <= 1800 ? 5 : 10
+  return durationSec <= 120 ? 0.5 : durationSec <= 600 ? 2 : durationSec <= 1800 ? 5 : 10
 }
 
 const round = (v: number): number => Math.round(v * 1000) / 1000

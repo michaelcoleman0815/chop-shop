@@ -20,13 +20,13 @@ function filmed(): string {
   execFileSync(FFMPEG_PATH, ['-v', 'error', '-y', ...clip('blue', 4.1), ...clip('red', 4.05), ...clip('blue', 4), '-filter_complex', '[0][1][2]concat=n=3:v=1:a=0', '-pix_fmt', 'yuv420p', path])
   return path
 }
+const SAID: [string, number, number][] = [
+  ['One two three four.', 0.4, 3.9],
+  ['Five six seven eight.', 4.4, 7.9],
+  ['Nine ten eleven twelve.', 8.5, 11.6]
+]
 /** Three sentences over it, each starting a little before its shot does, the speaker on screen in the first and last. */
-function edited(path: string, faces = true): EditDoc {
-  const said: [string, number, number][] = [
-    ['One two three four.', 0.4, 3.9],
-    ['Five six seven eight.', 4.4, 7.9],
-    ['Nine ten eleven twelve.', 8.5, 11.6]
-  ]
+function edited(path: string, faces = true, said: [string, number, number][] = SAID): EditDoc {
   const words = said.flatMap(([text, from, to]) => text.split(' ').map((w, i, all) => ({ text: w, startSec: from + ((to - from) * i) / all.length, endSec: from + ((to - from) * (i + 1)) / all.length - 0.02 })))
   const source = {
     id: 's1', path, durationSec: 12.1, width: 320, height: 180, fps: 30,
@@ -66,5 +66,21 @@ describe('footage that was edited already', () => {
     const talk = edited(path)
     const always = { ...talk, sources: [{ ...talk.sources[0], faces: { everySec: 1, samples: Array.from({ length: 12 }, (_, t) => ({ t, faces: [[0.4, 0.2, 0.2, 0.4]] })) } }] } as unknown as EditDoc
     expect(await onItsOwnCuts(FFMPEG_PATH, always)).toBe(always)
+  })
+
+  it('keeps the cuts of a talking head cut from take to take on the recording, its beats as they were', async () => {
+    const path = filmed()
+    // Each sentence straight after the last, no breath between: the takes were joined there.
+    const joined = edited(path, true, [
+      ['One two three four.', 0.4, 4.1],
+      ['Five six seven eight.', 4.12, 8.13],
+      ['Nine ten eleven twelve.', 8.17, 11.6]
+    ])
+    const talk = { ...joined, sources: [{ ...joined.sources[0], faces: { everySec: 1, samples: Array.from({ length: 12 }, (_, t) => ({ t, faces: [[0.4, 0.2, 0.2, 0.4]] })) } }] } as unknown as EditDoc
+    const after = await onItsOwnCuts(FFMPEG_PATH, talk)
+    expect(after.sources[0].cuts).toHaveLength(2)
+    expect(after.sources[0].cuts![0]).toBeCloseTo(4.1, 1)
+    expect(after.sources[0].cuts![1]).toBeCloseTo(8.15, 1)
+    expect(currentCut(after).beats).toEqual(currentCut(talk).beats)
   })
 })

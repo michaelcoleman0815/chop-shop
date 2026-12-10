@@ -1,6 +1,7 @@
 import { app, clipboard, dialog, ipcMain, type WebContents } from 'electron'
 import { measureScopes } from './scopes'
 import { readPicture } from './screen-read'
+import { readLayout } from './stream-read'
 import { downloadSpeakerModel, findSpeakers } from './speakers'
 import { anthropicKeyIn } from '../shared/keys'
 import { promises as fs } from 'fs'
@@ -21,7 +22,7 @@ import { findFocus } from './focus'
 import { analyzeTrack, findTracks } from './music'
 import { lately, remember } from './lately'
 import { ownSounds } from './own-sounds'
-import { soundsLines, type OwnSound } from '../shared/sounds'
+import { ownSoundOps, soundsLines, type OwnSound } from '../shared/sounds'
 import type { PlanQuality } from '../shared/plan-quality'
 import { planQuote, type QuoteInput } from './plan-quote'
 import { onItsOwnCuts } from './own-cuts'
@@ -30,14 +31,15 @@ import { findPremiere, openInPremiere, writePremiere } from './premiere-cut'
 import { importPremiere, returnName, writePremiereReturn } from './premiere-import'
 import { renderCutMotion } from './motion-render'
 import { renderCutLayers } from './layers-render'
-import { matteCutoutsFor, renderEditFx } from './fx-ipc'
+import { matteCutoutsFor, popCutoutsFor, renderEditFx } from './fx-ipc'
 import { captureLink } from './page-shot'
 import { loadIcons, loadLogos } from './motion-icons'
 import { loudnessEnvelope } from './audio-envelope'
 import { estimateOffset, trustworthy, type Offset } from '../shared/audio/offset'
 import { findSession, hearViews } from './session-povs'
 import { watchClip } from './mouth'
-import { detectFaces, hasFaceFinder } from './track'
+import { detectFaces, findLayout, hasFaceFinder } from './track'
+import { CLIP_SCORE, type StreamLayout } from '../shared/stream/layout'
 import {
   extendCut,
   prepareCut,
@@ -67,7 +69,15 @@ import { accountStatus, requestCode, signOut, startAccountSync, syncAccount, ver
 import { registerVlogIpc } from './vlog'
 import { registerMakeIpc } from './make'
 import { registerShowcaseIpc } from './showcase'
-import { currentVersion, subjectFrom, type Subject, EditDocSchema, type Note } from '../shared/edit'
+import {
+  currentCut,
+  currentVersion,
+  subjectFrom,
+  type Subject,
+  EditDocSchema,
+  type Note,
+  type Op
+} from '../shared/edit'
 import {
   BUILT_IN_PRESETS,
   describeStyle,
@@ -161,6 +171,24 @@ export const macWork: WorkHost = {
   scopes: (path, durationSec) => measureScopes(FFMPEG_PATH, path, durationSec),
   // What is on screen in each recording and where the faces are, for the planner and the graphics (main/screen-read).
   picture: (path, durationSec) => readPicture(path, durationSec),
+  // Where a stream's camera sits, for a streamer's Short and a friend's camera in the corner (main/stream-read).
+  layout: (path, durationSec, faces) => readLayout(FFMPEG_PATH, path, { startSec: 0, endSec: durationSec }, faces),
+  // A cutaway filling the frame: the faces in the stretch of it shown, and a stream's camera where it has one.
+  cutaway: async (path, startSec, endSec) => {
+    if (!hasFaceFinder()) return { faces: null, layout: null }
+    // Four times a second, for the crop to follow whoever it shows (edit/cutaway-camera).
+    const found = await detectFaces(path, startSec, endSec - startSec, 4)
+    const faces = {
+      everySec: 0.25,
+      samples: found.map((s) => ({
+        t: startSec + s.t,
+        faces: s.faces.slice(0, 12).map((f): [number, number, number, number] => [f.x, f.y, f.w, f.h])
+      }))
+    }
+    const layout = await readLayout(FFMPEG_PATH, path, { startSec, endSec }, faces).catch(() => null)
+    // Read from a few seconds of it, only a box beyond doubt is a stream's camera (shared/stream/layout CLIP_SCORE).
+    return { faces, layout: layout && layout.score >= CLIP_SCORE ? layout : null }
+  },
   ownCuts: (doc) => onItsOwnCuts(FFMPEG_PATH, doc),
   speakers: async (path, words) => {
     await downloadSpeakerModel()
@@ -172,10 +200,33 @@ export const macWork: WorkHost = {
   layers: async (input) => renderCutLayers({ ...input, cutouts: await matteCutoutsFor(input) }),
   // Scene effects, from the cut-outs this Mac makes with Vision (main/fx-ipc).
   fx: (input) => renderEditFx(input),
+  // The person cut out for a speaker's head drawn over a split's seam (main/fx-ipc).
+  pops: (input) => popCutoutsFor(input),
   // Several players' views of one gaming session, lined up by ear (main/session-povs).
   session: (roles, facts, request) => findSession(roles, facts, request),
   apiKey: async () => readApiKey(),
   claudeWritesUpload: () => getSettings().claudeWritesUpload !== false
+}
+
+/** A picture with the words on it read, when it holds a page; as it was otherwise. */
+async function withPageText(asset: NewAsset): Promise<NewAsset> {
+  const { readPageText } = await import('./page-text')
+  const text = await readPageText(asset.path)
+  return text ? { ...asset, text } : asset
+}
+
+/**
+ * A picture as a graphic can use it: a page brings its words, for an article to mark; anything else its subject
+ * lifted from the background, for a pop on the chest (main/lift).
+ */
+async function withReadings(asset: NewAsset): Promise<NewAsset> {
+  const read = await withPageText(asset)
+  if (read.text) return read
+  const { cutoutPathFor, liftPicture } = await import('./lift')
+  const dir = join(app.getPath('userData'), 'cutouts')
+  await fs.mkdir(dir, { recursive: true })
+  const cutout = await liftPicture(asset.path, { out: cutoutPathFor(asset.path, dir) })
+  return cutout ? { ...read, cutout } : read
 }
 
 export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: string) => string }): void {
@@ -240,6 +291,11 @@ export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: stri
   })
   // The person's own sounds, by name, from the folders sounds are usually kept in.
   ipcMain.handle('sfx:find', async (_e, query: string) => findSounds(query, soundFolders()))
+  // Made sounds in a run of edit ops (/all's whooshes, a stop's riser) as the person's own of each kind; with
+  // onlyOwn, the ones they have none of their own for are left out.
+  ipcMain.handle('sfx:own', async (_e, ops: unknown, onlyOwn: unknown) =>
+    Array.isArray(ops) ? ownSoundOps(ops as Op[], await readSounds(), onlyOwn === true) : []
+  )
   // What one of their sounds needs to land on its moment at a known level.
   ipcMain.handle('sfx:read', async (_e, path: string) => {
     try {
@@ -348,7 +404,18 @@ export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: stri
     if (!parsed.success) return { ok: false as const, message: 'The edit could not be read.' }
     try {
       const maps = await hearViews(parsed.data, (stage, percent) => deps.send(e.sender, 'cut:progress', { stage, percent }))
-      return { ok: true as const, maps }
+      // Where each player's camera sits in their recording, for a friends' edit to put it in a corner.
+      const layouts: Record<string, StreamLayout> = {}
+      if (hasFaceFinder()) {
+        const views = new Set((currentCut(parsed.data).angles ?? []).flatMap((a) => [a.source, a.of]))
+        for (const s of parsed.data.sources) {
+          if (!views.has(s.id) || s.layout || !(s.width > 0)) continue
+          deps.send(e.sender, 'cut:progress', { stage: `Finding the camera in ${basename(s.path)}`, percent: 100 })
+          const found = await findLayout(s.path, 0, s.durationSec).catch(() => null)
+          if (found?.cam) layouts[s.id] = found
+        }
+      }
+      return { ok: true as const, maps, layouts }
     } catch (err) {
       return { ok: false as const, message: message(err) }
     }
@@ -710,6 +777,8 @@ export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: stri
           deps.send(e.sender, 'assets:progress', { stage: 'Fetching the clip', percent: p })
         )
       } else return { ok: false as const, message: 'There was nothing to add.', signIn: false }
+      // A picture of a page brings the words on it, for an article graphic to mark; any other its cut-out, for a pop.
+      if (asset.kind === 'image') asset = await withReadings(asset)
       return { ok: true as const, asset }
     } catch (err) {
       const text = message(err)
@@ -756,7 +825,7 @@ export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: stri
       const shot = await capturePage(link.href)
       const host = new URL(shot.url || link.href).hostname.replace(/^www\./, '')
       const origin = { type: 'link' as const, url: link.href, author: host, license: null, range: null }
-      const asset = await saveImage(shot.png, shot.title || host, origin, tools(req.docId))
+      const asset = await withPageText(await saveImage(shot.png, shot.title || host, origin, tools(req.docId)))
       return { ok: true as const, asset }
     } catch (err) {
       return { ok: false as const, message: message(err) }

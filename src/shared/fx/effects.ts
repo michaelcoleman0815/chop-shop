@@ -5,7 +5,9 @@ import { anchorTime, spanFor, timelineFor } from '../motion/timing'
 import type { Size } from '../motion/types'
 import { effectsOf } from './apply'
 import { gradientLut, isGradient } from './gradients'
-import { ovalMask, type CutoutView } from './masks'
+import { facesAt } from '../faces'
+import type { Follow } from '../motion/schema'
+import { assetSizes, ovalMask, spotWindow, type CutoutView } from './masks'
 import { hash, rand, turbulence, wiggle } from './noise'
 import {
   channelMix,
@@ -17,6 +19,7 @@ import {
   mask as makeMask,
   maskBox,
   maskedMerge,
+  mosaic,
   sampleMask,
   shift as makeShift,
   shrinkMask,
@@ -56,6 +59,7 @@ export type FxStep =
   | { op: 'fill'; from: string; to: string; keep: number; near: number; far: number; steps: number }
   | { op: 'merge'; base: string; over: string; mask: number; to: string }
   | { op: 'displace'; from: string; to: string; shift: number; edge: Edge }
+  | { op: 'mosaic'; from: string; to: string; block: number }
 
 /**
  * What is drawn over the picture for a frame, in order: pixels worked out
@@ -107,6 +111,8 @@ export interface FxSceneInput {
    * Left out, there are none.
    */
   cutouts?: (start: number, end: number) => { person: boolean; objects: boolean }
+  /** The edit's own files (EditDoc.assets), for where a cutaway sits in the frame; a spot on one holds to it. */
+  assets?: readonly { path: string; width: number | null; height: number | null }[]
 }
 
 export interface FxScene {
@@ -156,7 +162,8 @@ const PLANNERS: Record<FxKind, (ctx: PlanContext) => FxPlan> = {
   scan: scanPlan,
   impact: impactPlan,
   speedlines: speedLinesPlan,
-  bgblur: backgroundBlurPlan
+  bgblur: backgroundBlurPlan,
+  spot: spotPlan
 }
 
 const clamp01 = (v: number): number => (v <= 0 ? 0 : v >= 1 ? 1 : v)
@@ -922,6 +929,202 @@ function backgroundBlurPlan(ctx: PlanContext): FxPlan {
   }
 }
 
+// ---------- Spot blur ----------
+
+/**
+ * How a spot is hidden, as shares of the frame's short side at strength 1: a blur heavy enough that a face or a
+ * line of text on a screen cannot be made out, blocks big enough that a mosaic hides as much, and the soft edge
+ * past the spot that keeps it from reading as a hard box. Faces are grown to the head: Vision's box runs from the
+ * brows to the chin, so it is made half as wide again and 70% taller, a little more of it above, where the hair is.
+ * A box is padded by a tenth of its size each side, and never less than `padMin` of the short side: a box drawn tight
+ * round a line of text otherwise leaves the foot of its letters readable under the soft edge.
+ */
+export const SPOT = { sigma: 0.03, block: 0.04, feather: 0.012, faceWide: 1.5, faceTall: 1.7, faceUp: 0.12, pad: 0.1, padMin: 0.008 }
+
+/**
+ * A mask that is whole over a box with rounded corners (`radius`) and falls off outside it over `feather`
+ * pixels: what is inside is all hidden, and the edge is soft beyond it. Worked only over the box and its edge.
+ */
+export function spotBoxMask(w: number, h: number, x0: number, y0: number, x1: number, y1: number, radius: number, feather: number): Mask {
+  const m = makeMask(w, h)
+  const f = Math.max(1, feather)
+  const r = Math.max(0, Math.min(radius, (x1 - x0) / 2, (y1 - y0) / 2))
+  const left = Math.max(0, Math.floor(x0 - f))
+  const right = Math.min(w, Math.ceil(x1 + f))
+  const top = Math.max(0, Math.floor(y0 - f))
+  const bottom = Math.min(h, Math.ceil(y1 + f))
+  for (let y = top; y < bottom; y++) {
+    const py = y + 0.5
+    const dy = Math.max(y0 + r - py, 0, py - (y1 - r))
+    for (let x = left; x < right; x++) {
+      const px = x + 0.5
+      const dx = Math.max(x0 + r - px, 0, px - (x1 - r))
+      // How far outside the rounded box: none inside it.
+      const d = Math.hypot(dx, dy) - r
+      const u = d <= 0 ? 1 : Math.max(0, 1 - d / f)
+      m.data[y * w + x] = Math.round(255 * u * u * (3 - 2 * u))
+    }
+  }
+  return m
+}
+
+/** A mask whole over an oval and falling off outside it over `feather` pixels. */
+function spotOvalMask(w: number, h: number, cx: number, cy: number, rx: number, ry: number, feather: number): Mask {
+  const m = makeMask(w, h)
+  const f = Math.max(1, feather)
+  const left = Math.max(0, Math.floor(cx - rx - f))
+  const right = Math.min(w, Math.ceil(cx + rx + f))
+  const top = Math.max(0, Math.floor(cy - ry - f))
+  const bottom = Math.min(h, Math.ceil(cy + ry + f))
+  for (let y = top; y < bottom; y++) {
+    const dy = (y + 0.5 - cy) / Math.max(1, ry)
+    for (let x = left; x < right; x++) {
+      const dx = (x + 0.5 - cx) / Math.max(1, rx)
+      const d = (Math.sqrt(dx * dx + dy * dy) - 1) * Math.min(rx, ry)
+      const u = d <= 0 ? 1 : Math.max(0, 1 - d / f)
+      m.data[y * w + x] = Math.round(255 * u * u * (3 - 2 * u))
+    }
+  }
+  return m
+}
+
+/**
+ * Where a followed path has its object at `srcSec` of the recording, as shares of the recording: between the two
+ * boxes either side, or the nearest box kept within half a second where the tracker lost it; null outside the path.
+ */
+export function followedAt(follow: Follow, srcSec: number): { x: number; y: number; w: number; h: number } | null {
+  const at = (srcSec - follow.at) / follow.step
+  const n = follow.boxes.length
+  if (at < -0.5 || at > n - 0.5) return null
+  const i = Math.max(0, Math.min(n - 1, Math.floor(at)))
+  const a = follow.boxes[i]
+  const b = follow.boxes[Math.min(n - 1, i + 1)]
+  const u = Math.max(0, Math.min(1, at - i))
+  if (a && b) return { x: a[0] + (b[0] - a[0]) * u, y: a[1] + (b[1] - a[1]) * u, w: a[2] + (b[2] - a[2]) * u, h: a[3] + (b[3] - a[3]) * u }
+  // Lost here: the nearest box it was seen in, so the blur stays where the thing last was rather than letting it show.
+  const reach = Math.ceil(0.5 / follow.step)
+  for (let d = 0; d <= reach; d++)
+    for (const j of [Math.round(at) - d, Math.round(at) + d]) {
+      const c = follow.boxes[j]
+      if (c) return { x: c[0], y: c[1], w: c[2], h: c[3] }
+    }
+  return null
+}
+
+/** Every mask laid together, the most of each. */
+function spotUnion(w: number, h: number, masks: Mask[]): Mask {
+  if (masks.length === 1) return masks[0]
+  const out = makeMask(w, h)
+  for (const m of masks) for (let i = 0; i < out.data.length; i++) if (m.data[i] > out.data[i]) out.data[i] = m.data[i]
+  return out
+}
+
+/**
+ * Spot blur: hides a spot in the picture for its stretch, a face that should not be seen or a name, a number
+ * plate, an address or an email on a screen. Whole from its first frame to its last, never fading, so nothing
+ * shows through as it comes or goes.
+ *
+ * - A box, as the frame shows it at the effect's word. Where that is the recording's own picture or a cutaway filling
+ *   the frame, the box is held on that footage, so it stays on what it covers as the camera pushes, punches or
+ *   glides, and hides nothing while something else is on screen; with a followed path (main/spot-follow) it moves
+ *   with what it covers, a plate on a passing car, a phone in a hand. Where it is something else (a card, a split),
+ *   or on is frame, the box stays put in the frame.
+ * - On subject, or auto with no box: the faces, as the recording's faces were read, gliding between readings, and
+ *   grown to the whole head. With a point, only the face nearest it.
+ *
+ * blur is a heavy Gaussian blur; mosaic is ffmpeg's pixelize; bar is black.
+ */
+function spotPlan(ctx: PlanContext): FxPlan {
+  const { item, input } = ctx
+  const design = input.size
+  const L = shortSide(design)
+  const s = strengthOf(item)
+  const style = FX_INFO.spot.styles.includes(item.style) ? item.style : 'blur'
+  const hasBox = item.box.length === 4
+  const faces = item.on === 'subject' || (item.on === 'auto' && !hasBox)
+  // The box on the recording, where the recording's own picture shows at its word.
+  const [bx, by, bw, bh] = hasBox ? item.box : [0, 0, 0, 0]
+  const sizeOf = assetSizes(input.assets)
+  const lies = (t: number) => spotWindow(input.cut, input.resolved, input.sources, t, design, sizeOf)
+  const shown = hasBox && !faces && item.on !== 'frame' ? lies(ctx.at) : null
+  const held = shown
+    ? {
+        source: shown.key,
+        x: shown.window.x + bx * shown.window.w,
+        y: shown.window.y + by * shown.window.h,
+        w: bw * shown.window.w,
+        h: bh * shown.window.h
+      }
+    : null
+  const follow = item.follow && !faces && item.on !== 'frame' ? item.follow : null
+  /** The box in the frame at t, as shares of it; null while what it covers is not on screen. */
+  const boxAt = (t: number): { x: number; y: number; w: number; h: number } | null => {
+    if (!held && !follow) return { x: bx, y: by, w: bw, h: bh }
+    const win = lies(t)
+    const source = follow?.source ?? held?.source
+    if (!win || win.key !== source) return null
+    const v = win.window
+    // Followed: where the path has it at this moment of the recording or cutaway; held: where it was at its word.
+    const on = (follow && followedAt(follow, win.srcSec)) ?? held
+    if (!on) return null
+    return { x: (on.x - v.x) / v.w, y: (on.y - v.y) / v.h, w: on.w / v.w, h: on.h / v.h }
+  }
+  const point = item.at.length === 2 ? { x: item.at[0], y: item.at[1] } : null
+
+  const frame = (t: number, w: number, h: number): FxFrame => {
+    const k = w / design.width
+    const feather = L * SPOT.feather * k
+    const parts: Mask[] = []
+    if (faces) {
+      let found = facesAt(input.cut, input.resolved, input.sources, t, design, true)
+      if (point && found.length > 1) {
+        const near = found.reduce((a, b) =>
+          Math.hypot(b.x + b.w / 2 - point.x, b.y + b.h / 2 - point.y) < Math.hypot(a.x + a.w / 2 - point.x, a.y + a.h / 2 - point.y) ? b : a
+        )
+        found = [near]
+      }
+      for (const f of found) {
+        const rx = (f.w * SPOT.faceWide * w) / 2
+        const ry = (f.h * SPOT.faceTall * h) / 2
+        const cx = (f.x + f.w / 2) * w
+        const cy = (f.y + f.h / 2 - f.h * SPOT.faceUp) * h
+        parts.push(spotOvalMask(w, h, cx, cy, rx, ry, feather))
+      }
+    } else {
+      const b = boxAt(t)
+      if (b) {
+        const px = Math.max(b.w * w * SPOT.pad, L * SPOT.padMin * k)
+        const py = Math.max(b.h * h * SPOT.pad, L * SPOT.padMin * k)
+        const radius = Math.min(b.w * w, b.h * h) * 0.18
+        parts.push(spotBoxMask(w, h, b.x * w - px, b.y * h - py, (b.x + b.w) * w + px, (b.y + b.h) * h + py, radius, feather))
+      }
+    }
+    return { masks: [parts.length > 0 ? spotUnion(w, h, parts) : makeMask(w, h)], shifts: [], overlay: [] }
+  }
+
+  const hide: FxStep =
+    style === 'mosaic'
+      ? { op: 'mosaic', from: 'pic', to: 'hidden', block: L * SPOT.block * s }
+      : style === 'bar'
+        ? { op: 'dim', from: 'pic', to: 'hidden', level: 0, grey: 0 }
+        : { op: 'blur', from: 'pic', to: 'hidden', sigma: L * SPOT.sigma * s, sigmaV: L * SPOT.sigma * s, steps: 3 }
+  return {
+    id: item.id,
+    kind: 'spot',
+    item,
+    at: ctx.at,
+    start: ctx.start,
+    end: ctx.end,
+    target: faces ? 'subject' : 'region',
+    degraded: false,
+    program: [hide, { op: 'merge', base: 'pic', over: 'hidden', mask: 0, to: 'out' }],
+    masks: 1,
+    shifts: 0,
+    overlay: false,
+    frame
+  }
+}
+
 // ---------- Running a program ----------
 
 /** The name of the picture a program ends on. */
@@ -961,9 +1164,17 @@ export function runProgram(program: FxStep[], pic: Pixels, frame: FxFrame, k: nu
       case 'displace':
         named.set(s.to, displace(get(s.from), frame.shifts[s.shift], s.edge))
         break
+      case 'mosaic':
+        named.set(s.to, mosaic(get(s.from), blockAt(s.block, k)))
+        break
     }
   }
   return get(programOutput(program))
+}
+
+/** A mosaic's block at a working size, in whole pixels as the filter takes it: never under two. */
+export function blockAt(block: number, k: number): number {
+  return Math.max(2, Math.round(block * k))
 }
 
 /** A blur's sigma at a working size: never under a tenth of a pixel, and written as the filter will read it. */

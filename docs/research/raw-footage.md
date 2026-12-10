@@ -120,12 +120,12 @@ Checked in the source of the version `scripts/build-whisper.sh` builds [measured
 | `-mc N` (`--max-context`) | The prompt budget is `min(N, n_text_ctx/2)`, 224 tokens for Whisper. **`-mc 0` turns off every prompt, the initial one included** (`if (params.n_max_text_ctx > 0 ...)`). A carried prompt longer than the budget is cut to its *last* `N-1` tokens, leaving no room for rolling context. |
 | Temperature fallback | When a window fails its entropy or log-probability check it is retried hotter; above 0.5 the prompt is dropped for that retry. |
 | `--dtw small.en` | Presets exist for tiny, base, small and medium (plain and `.en`) and large v1 to v3 turbo. **Disabled with a warning when flash attention is on, and whisper-cli turns flash attention on by default**: DTW needs `-nfa`. |
-| `-ojf` | Full JSON: per token, `text`, `offsets`, `id`, `p` (probability) and `t_dtw`, the token's onset in units of 10 ms (each DTW step is 20 ms). Segment offsets do not use DTW. |
+| `-ojf` | Full JSON: per token, `text`, `offsets`, `id`, `p` (probability) and `t_dtw`, in units of 10 ms (each DTW step is 20 ms): when the token is over, not when it starts, measured on speech with known word starts on 9 December 2026 (src/main/whisper-times.fixture.json). A word starts where the token before it ends. Segment offsets do not use DTW. |
 | `-ml 1 -sow` | One word per segment, split on word boundaries rather than tokens. |
 | `-sns` | Suppresses non-speech tokens. |
 | `--vad` | Built-in VAD, but it needs a separate Silero model file, which would be a new download. |
 
-**What this means for Cutalong's call:** `--prompt` with a verbatim-style text and the vocabulary at its end, `--carry-initial-prompt`, `-mc` set so the prompt fills the budget (no rolling context), `--dtw <model>` with `-nfa`, `-ojf` for probabilities and DTW onsets, and `-ml 1 -sow` as now.
+**What this means for Cutalong's call:** `--prompt` with a verbatim-style text and the vocabulary at its end, `--carry-initial-prompt`, `-mc` set so the prompt fills the budget (no rolling context), `--dtw <model>` with `-nfa`, `-ojf` for probabilities and DTW times, and `-ml 1 -sow` as now.
 
 ### Prompts
 

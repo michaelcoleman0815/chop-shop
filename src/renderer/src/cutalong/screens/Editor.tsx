@@ -14,23 +14,40 @@ import {
   cutawayAt,
   cutawayClock,
   cutawayFit,
-  duckingKeys,
+  bedKeys,
+  bedParts,
+  CHANGE_IN_SEC,
+  CHANGE_OUT_SEC,
   frameAt,
   grainSpread,
   gridHeard,
   indexWords,
   insetFor,
   jumpZooms,
+  operatorZooms,
+  beatMove,
+  shotTransform,
+  shotPlan,
+  cameraMomentsAt,
+  cameraSmear,
+  loopMoves,
+  loopZoomAt,
   levelAt,
   lookMatrix,
   openNotes,
   panelInStep,
+  partTrackSec,
+  pictureCuts,
   pictureSpan,
+  slideAt,
+  splitSlides,
+  framedCutaways,
   pieceFraming,
   pieceRate,
   pieceTime,
   pictureFit,
   boxRect,
+  stackRects,
   noteBeats,
   pickedBeats,
   pipBox,
@@ -41,6 +58,7 @@ import {
   SFX_INFO,
   sfxGainDb,
   silenceGrids,
+  splitShare,
   svgColourMatrix,
   transitionInfo,
   viewAt,
@@ -48,17 +66,23 @@ import {
   vignetteStops,
   windowShare,
   type BeatPick,
+  type BedPart,
   type Camera,
   type Cut,
   type EditDoc,
   type Fit,
+  type LevelKey,
   type Look,
   type Music,
   type Op,
+  type Piece,
   type Resolved,
   type Source,
   type Treatment
 } from '../../../../shared/edit'
+import { assetSizes } from '../../../../shared/fx/masks'
+import type { Rect } from '../../../../shared/stream/layout'
+import { anchorOf, CAM_RIM, fillsAsIs, grownBox, ownCamera } from '../../../../shared/edit/player-cam'
 import { pageRoom } from '../../../../shared/screen'
 import { memberForNote } from '../crew'
 import { changedBeats, revisionOf } from '../revisions'
@@ -75,6 +99,7 @@ import {
 } from '../../../../shared/presets'
 import {
   buildScene,
+  splitUnder,
   designSize,
   drawsCaptions,
   graphicTitle,
@@ -87,11 +112,12 @@ import {
   type MotionTheme
 } from '../../../../shared/motion'
 import { lineName, ordinal, playingTake, takesOf, type TakeGroup } from '../../../../shared/raw'
-import { captionSits, captionStyleFor, shownWords, styleCues, subtitleAt, subtitleWords, wordSpeakers } from '../../../../shared/subtitles'
+import { captionSits, captionStyleFor, onPictureCuts, shownWords, styleCues, subtitleAt, subtitleWords, wordSpeakers } from '../../../../shared/subtitles'
 import { isImagePath } from '../../../../shared/assets'
 import { api, device, MEDIA_CORS, mediaUrlFor } from '../api'
 import { videoCostLine } from '../../../../shared/costs'
 import { Backdrop } from '../components/Backdrop'
+import { StackPicture } from '../components/StackPicture'
 import { BeatStrip, type StripBeat, type StripMark } from '../components/BeatStrip'
 import { fitHeight } from '../components/Composer'
 import { GraphicPanel } from '../components/GraphicPanel'
@@ -122,12 +148,18 @@ import { captureLayerBase, useDeckFrames } from '../layer-base'
 import { useMattes } from '../mattes-preview'
 import { grainTile } from '../grain'
 import { FilmOver, filmFps } from '../components/FilmOver'
+import { Smear, type SmearMoment } from '../components/Smear'
+import { outputRate } from '../../../../shared/fx/apply'
+import { loopPoint } from '../../../../shared/faces'
 import { weaveTransform } from '../../../../shared/edit/film'
 import { clock } from '../format'
 import { collapse } from '../motion'
 import { showFrame, usePlayer, type DeckView } from '../usePlayer'
 import type { Cutalong, PanelStatus } from '../useCutalong'
 import { Header } from './Header'
+
+/** The most moments the preview draws a smeared frame from: enough at its size, cheap enough to play. */
+const PREVIEW_MOMENTS = 15
 
 /**
  * The editor: the preview on the left, the notes on the right, the beats along
@@ -491,6 +523,16 @@ const ASPECT: Record<string, number> = { vertical: 9 / 16, square: 1, wide: 16 /
 
 /** No layer tracks, kept as one value so the clips' media are not remade each frame. */
 const NO_LAYERS: Layer[] = []
+const NO_PLACED: Placed[] = []
+
+/** Every video a graphic plays (motion/templates/footage), inside groups too: the clips to keep on the player's moment. */
+function videosIn(layers: Layer[], out: Layer[] = []): Layer[] {
+  for (const l of layers) {
+    if (l.kind === 'video') out.push(l)
+    else if (l.kind === 'group') videosIn(l.children, out)
+  }
+  return out
+}
 
 function Preview({
   doc,
@@ -543,6 +585,11 @@ function Preview({
   })
   // The layer tracks' videos and sounds, kept on the player's moment.
   const clips = useClipMedia(layers.scene?.layers ?? NO_LAYERS, layers.sounding, time, playing, mixer)
+  // What the captions stay over, drawn under the subtitles; the rest over them, as the export lays them.
+  const parts = useMemo(() => splitUnder(scene), [scene])
+  // Footage a graphic plays on a card, kept on the player's moment as the tracks' clips are, and heard not at all.
+  const cardVideos = useMemo(() => videosIn(scene.layers), [scene])
+  const cards = useClipMedia(cardVideos, NO_PLACED, time, playing)
   // The layer tracks' 3D clips, each drawn to a WebGL canvas of its own at the player's moment.
   const solid = useScene3D(layers.scene?.layers ?? NO_LAYERS, { width: box.w, height: box.h }, time, playing)
   // Scene effects, drawn as the export draws them (fx-preview): the picture's inside the decks, the rest over the look.
@@ -591,14 +638,34 @@ function Preview({
     if (!cut.captions.on || drawsCaptions(cut.captions)) return []
     const words = subtitleWords(cut, resolved, scene).words
     const seams = captionSits(cut, resolved.words, scene)
-    return styleCues(shownWords(words, cut.captions, resolved.words, seams, wordSpeakers(doc.words)), captionStyle)
-  }, [cut, resolved, scene, captionStyle, doc.words])
+    const said = shownWords(words, cut.captions, resolved.words, seams, wordSpeakers(doc.words))
+    return styleCues(onPictureCuts(said, pictureCuts(cut, resolved, doc.sources), Math.min(60, doc.sources[0]?.fps || 30)), captionStyle)
+  }, [cut, resolved, scene, captionStyle, doc.words, doc.sources])
   const cue = subtitleAt(cues, time)
   const big = treatment?.bigWord ? resolved.words.find((w) => w.id === treatment.bigWord) : undefined
   const showBig = big && time >= big.outStart - 0.1 && time <= big.outEnd + 0.7
   // The look's colour, through the same matrix the export uses; a LUT shows in the export only.
   const look = cut.look ?? null
   const grade = useMemo(() => (look && changesColour(look) ? svgColourMatrix(lookMatrix(look)) : null), [look])
+  // A Short that loops (edit/loop): the whips over the whole picture, under the captions and graphics, as the export's.
+  const rate = outputRate(doc.sources[0]?.fps ?? 30)
+  const design = designSize(cut.aspect, doc.sources[0])
+  const whips = useMemo(
+    () =>
+      cut.loop
+        ? loopMoves(cut, rate, Math.round(resolved.durationSec * rate), (t) => loopPoint(cut, resolved, seen.sources, t, design))
+        : [],
+    // The loop, the edit's length and what shows at its ends are what the whips depend on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cut.loop, rate, resolved, seen.sources, design.width, design.height]
+  )
+  const whip = loopZoomAt(whips, time, rate)
+  const whipView = whip ? viewAt(whip.move.plan, whip.at) : null
+  // Blurred along the zoom in the export, each point as far as it moves; here the picture behind a veil that blurs
+  // it, as strong at the farthest corner as the export's smear there and fading to nothing at the point it zooms
+  // about, which stays sharp as the export's does (cl-whip). A smear of L pixels reads as a blur of about L/3.5.
+  const whipBlur = whip && box.w > 0 ? (cameraSmear(whip.move.plan, whip.at, rate, design) * (box.w / design.width)) / 3.5 : 0
+  const whipZoom = whipView?.zoom ?? 1
   // Another camera beside the picture, or in a box over it, for the piece on screen now.
   const onScreen = resolved.pieces.find((p) => time >= pictureSpan(p).outStart && time < pictureSpan(p).outEnd)
   const inset = onScreen && !onScreen.reverse ? insetFor(cut, onScreen, doc.sources) : null
@@ -606,10 +673,13 @@ function Preview({
   const layerBase = useCallback((w: number, h: number) => captureLayerBase(frameBox.current, w, h, look), [look])
   const mainBox: CSSProperties | undefined =
     inset?.layout === 'side' ? (across ? { right: '50%' } : { bottom: '50%' }) : undefined
+  // The camera of the player on screen, bordered in their colour and grown on their big reaction (pov/friends), as
+  // the export draws it.
+  const facecam = onScreen && !onScreen.reverse && !inset ? playerCam(cut, onScreen, doc.sources, ratio, time) : null
 
   return (
     <div className="cl-well" ref={well}>
-      {cut.music && <Bed music={cut.music} resolved={resolved} time={time} playing={playing} mixer={mixer} />}
+      {cut.music && <Bed music={cut.music} cut={cut} resolved={resolved} time={time} playing={playing} mixer={mixer} />}
       <Effects doc={doc} resolved={resolved} time={time} playing={playing} />
       <div className="cl-frame" ref={frameBox} style={{ width: box.w, height: box.h }}>
         {grade && (
@@ -625,8 +695,15 @@ function Preview({
             ref={decksBox}
             style={{
               ...(grade ? { filter: 'url(#cl-look)' } : {}),
-              // The gate weave moves the graded picture as the export's crop does (shared/edit/film.ts).
-              transform: look?.weave ? weaveTransform(look.weave, time, filmFps(doc.sources[0]?.fps ?? 30)) : undefined
+              // The gate weave moves the graded picture as the export's crop does (shared/edit/film.ts), after a loop's whip.
+              transform:
+                [
+                  look?.weave ? weaveTransform(look.weave, time, filmFps(doc.sources[0]?.fps ?? 30)) : '',
+                  whipView && whipView.zoom > 1.0005 ? `scale(${whipView.zoom.toFixed(5)})` : ''
+                ]
+                  .join(' ')
+                  .trim() || undefined,
+              transformOrigin: whip ? `${(whip.move.at.x * 100).toFixed(3)}% ${(whip.move.at.y * 100).toFixed(3)}%` : undefined
             }}
           >
             <div className="cl-decks-main" style={mainBox}>
@@ -665,7 +742,38 @@ function Preview({
                 }
               />
             )}
+            {facecam && (
+              <div
+                className="cl-inset"
+                aria-hidden="true"
+                style={{ ...facecam.box, boxShadow: `inset 0 0 0 ${Math.max(1, CAM_RIM * box.w)}px ${facecam.color}` }}
+              />
+            )}
+            {facecam?.grown && onScreen && (
+              <CameraInset
+                url={mediaUrlFor(facecam.grown.path)}
+                at={facecam.grown.offsetSec + pieceTime(onScreen, time)}
+                rate={pieceRate(onScreen, time)}
+                playing={playing}
+                box={{ ...facecam.grown.box, padding: `${CAM_RIM * 100}%`, boxSizing: 'border-box', transformOrigin: facecam.grown.origin, animation: 'cl-cam-grow 100ms linear' }}
+                crop={facecam.grown.crop}
+                rim={facecam.color}
+              />
+            )}
             {fx.scene && <canvas ref={fxPicture} className="cl-fx-picture" aria-hidden="true" />}
+            {whip && whipBlur > 0.3 && (
+              <div
+                className="cl-whip"
+                aria-hidden="true"
+                style={{
+                  // Inside the zoomed picture: its blur is scaled with it, so it is drawn that much smaller.
+                  backdropFilter: `blur(${(whipBlur / whipZoom).toFixed(2)}px)`,
+                  WebkitBackdropFilter: `blur(${(whipBlur / whipZoom).toFixed(2)}px)`,
+                  maskImage: `radial-gradient(farthest-corner at ${(whip.move.at.x * 100).toFixed(2)}% ${(whip.move.at.y * 100).toFixed(2)}%, transparent, #000)`,
+                  WebkitMaskImage: `radial-gradient(farthest-corner at ${(whip.move.at.x * 100).toFixed(2)}% ${(whip.move.at.y * 100).toFixed(2)}%, transparent, #000)`
+                }}
+              />
+            )}
           </div>
         ) : (
           <span className="cl-frame-empty" />
@@ -696,6 +804,20 @@ function Preview({
             shutter={shutterFor(filmFps(doc.sources[0]?.fps ?? 30))}
           />
         )}
+        {/* Pages and chest pops go under the captions, as the export lays them (MotionScene.under). */}
+        {parts.under && (
+          <MotionCanvas
+            scene={parts.under}
+            assets={doc.assets}
+            time={time}
+            width={box.w}
+            height={box.h}
+            video={cards.frame}
+            redraw={cards.version}
+            mattes={mattes}
+            shutter={shutterFor(filmFps(doc.sources[0]?.fps ?? 30))}
+          />
+        )}
         <Subtitles
           cue={showBig ? null : cue}
           style={captionStyle}
@@ -705,11 +827,13 @@ function Preview({
           height={box.h}
         />
         <MotionCanvas
-          scene={scene}
+          scene={parts.over}
           assets={doc.assets}
           time={time}
           width={box.w}
           height={box.h}
+          video={cards.frame}
+          redraw={cards.version}
           mattes={mattes}
           shutter={shutterFor(filmFps(doc.sources[0]?.fps ?? 30))}
         />
@@ -753,6 +877,49 @@ function pipStyle(ratio: number, camera: { width: number; height: number }): CSS
 }
 
 /**
+ * The camera of the player whose view is on screen (Treatment.player): its box in the frame, bordered in their colour,
+ * and, once their big reaction has started, the camera grown from the frame's corner nearest it, with where it plays
+ * against the piece; null where none shows, as the export decides (main/cut-render facecamFor, edit/player-cam). The
+ * export grows it over 6 frames, blurred and tipping; here it grows over the same tenth of a second.
+ */
+function playerCam(
+  cut: Cut,
+  piece: Piece,
+  sources: Source[],
+  ratio: number,
+  time: number
+): {
+  color: string
+  box: CSSProperties
+  grown: { path: string; offsetSec: number; box: CSSProperties; crop: Rect; origin: string } | null
+} | null {
+  const beat = cut.beats.find((b) => b.id === piece.beat)
+  const t = beat?.treatment
+  const player = t?.player
+  if (!beat || !t || !player?.cam || t.frame !== 'speaker' || t.grid || t.camera || (t.zoom ?? 1) > 1.001) return null
+  if (t.angle?.layout === 'pip' || t.angle?.layout === 'side') return null
+  // Only the camera of the recording on screen, the player's own.
+  const shown = t.angle?.layout === 'full' ? t.angle.source : piece.source
+  if (shown !== player.cam) return null
+  const cam = sources.find((s) => s.id === player.cam)
+  const own = ownCamera(cam?.layout)
+  const frame = ratio >= 1 ? { width: 1920, height: Math.round(1920 / ratio) } : { width: Math.round(1920 * ratio), height: 1920 }
+  if (!cam || !own || !fillsAsIs(cam, frame)) return null
+  const place = (r: Rect): CSSProperties => ({ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` })
+  const offsetSec = player.cam === piece.source ? 0 : cut.angles?.find((a) => a.source === player.cam && a.of === piece.source)?.offsetSec
+  const grow = player.grow ?? null
+  const grown = grow !== null && offsetSec !== undefined && pieceTime(piece, time) >= grow
+  const a = anchorOf(own)
+  return {
+    color: player.color,
+    box: place(own),
+    grown: grown
+      ? { path: cam.path, offsetSec, box: place(grownBox(own)), crop: own, origin: `${a.bottom ? 'bottom' : 'top'} ${a.right ? 'right' : 'left'}` }
+      : null
+  }
+}
+
+/**
  * Another camera of the same moment, beside the picture or in a box over it:
  * muted, kept on the moment the recording plays at the camera's offset, moved
  * only when it drifts, as the music and sounds are.
@@ -762,13 +929,19 @@ function CameraInset({
   at,
   rate,
   playing,
-  box
+  box,
+  crop,
+  rim
 }: {
   url: string
   at: number
   rate: number
   playing: boolean
   box: CSSProperties
+  /** Only this part of the camera's frame, as shares of it, filling the box. */
+  crop?: Rect
+  /** A solid border in this colour round it (a friend's camera). */
+  rim?: string
 }): JSX.Element {
   const ref = useRef<HTMLVideoElement>(null)
   // Where it should be and whether it plays, for a frame that arrives after this render.
@@ -789,8 +962,20 @@ function CameraInset({
     if (playing && !still && v.paused) void v.play().catch(() => undefined)
     if ((!playing || still) && !v.paused) v.pause()
   }, [at, rate, playing])
+  const cropped: CSSProperties | undefined = crop
+    ? {
+        position: 'absolute',
+        width: `${100 / crop.w}%`,
+        height: `${100 / crop.h}%`,
+        left: `${(-crop.x / crop.w) * 100}%`,
+        top: `${(-crop.y / crop.h) * 100}%`,
+        maxWidth: 'none',
+        objectFit: 'fill'
+      }
+    : undefined
   return (
-    <div className="cl-inset" style={box}>
+    <div className="cl-inset" style={rim ? { ...box, background: rim } : box}>
+      <div style={crop ? { position: 'relative', width: '100%', height: '100%', overflow: 'hidden' } : { display: 'contents' }}>
       <video
         ref={ref}
         src={url}
@@ -803,7 +988,9 @@ function CameraInset({
         onSuspend={(e) => {
           if (!wanted.current.runs && e.currentTarget.readyState < 2) showAt(e.currentTarget)
         }}
+        style={cropped}
       />
+      </div>
     </div>
   )
 }
@@ -895,7 +1082,7 @@ function Effects({
             url={mediaUrlFor(path)}
             startSec={p.startSec}
             trimSec={p.trimSec}
-            lengthSec={p.sfx.kind ? SFX_INFO[p.sfx.kind].sec : null}
+            lengthSec={p.sfx.kind ? SFX_INFO[p.sfx.kind].sec : p.playSec ? p.trimSec + p.playSec : null}
             gainDb={sfxGainDb(p.sfx) + offsetDb}
             time={time}
             playing={playing}
@@ -948,35 +1135,90 @@ function Effect({
  */
 function Bed({
   music,
+  cut,
   resolved,
   time,
   playing,
   mixer
 }: {
   music: Music
+  /** Where the cold open is, for the opening lift. */
+  cut: Pick<Cut, 'beats'>
   resolved: Resolved
   time: number
   playing: boolean
   /** Through the music's strip, or at its fader where the mixer cannot hear it. */
   mixer: MixGraph
 }): JSX.Element {
+  const keys = useMemo(() => bedKeys(music, resolved, cut), [music, resolved, cut])
+  // Its tracks in turn, when it changes track at a section (edit/bed): each plays across its own stretch.
+  const parts = useMemo(() => bedParts(music, resolved), [music, resolved])
+  return (
+    <>
+      {parts.map((part, i) => (
+        <BedPartAudio
+          key={`${i}:${part.track.path}:${part.startSec}`}
+          part={part}
+          first={i === 0}
+          last={i === parts.length - 1}
+          music={music}
+          keys={keys}
+          durationSec={resolved.durationSec}
+          time={time}
+          playing={playing}
+          mixer={mixer}
+        />
+      ))}
+    </>
+  )
+}
+
+/** One track of the bed, heard from where it comes in until the next one has taken over. */
+function BedPartAudio({
+  part,
+  first,
+  last,
+  music,
+  keys,
+  durationSec,
+  time,
+  playing,
+  mixer
+}: {
+  part: BedPart
+  first: boolean
+  last: boolean
+  music: Music
+  keys: LevelKey[]
+  durationSec: number
+  time: number
+  playing: boolean
+  mixer: MixGraph
+}): JSX.Element {
   const ref = useRef<HTMLAudioElement>(null)
-  const keys = useMemo(() => duckingKeys(resolved.words, music.duckDb, resolved.durationSec), [resolved, music.duckDb])
   useEffect(() => {
     const a = ref.current
     if (!a) return
-    const length = music.durationSec ?? (Number.isFinite(a.duration) ? a.duration : Infinity)
-    const at = (music.inSec + time) % length
+    // The old track goes over CHANGE_OUT_SEC as the next comes in on the cut, as the export changes them.
+    const until = last ? durationSec : part.endSec + CHANGE_OUT_SEC
+    if (time < part.startSec - 0.05 || time >= until) {
+      if (!a.paused) a.pause()
+      return
+    }
+    const length = part.track.durationSec ?? (Number.isFinite(a.duration) ? a.duration : Infinity)
+    const at = partTrackSec(part, time, length)
     if (Math.abs(a.currentTime - at) > (playing ? 0.3 : 0.05)) a.currentTime = at
-    const db = RECORDED_VOICE_LUFS + music.levelDb + levelAt(keys, time) - (music.lufs ?? -14)
+    const db = RECORDED_VOICE_LUFS + music.levelDb + levelAt(keys, time) - (part.track.lufs ?? -14)
     const fadeIn = music.fadeInSec > 0 ? Math.min(1, time / music.fadeInSec) : 1
-    const fadeOut = music.fadeOutSec > 0 ? Math.min(1, Math.max(0, resolved.durationSec - time) / music.fadeOutSec) : 1
+    const fadeOut = music.fadeOutSec > 0 ? Math.min(1, Math.max(0, durationSec - time) / music.fadeOutSec) : 1
+    const comeIn = first ? 1 : Math.min(1, Math.max(0, (time - part.startSec) / CHANGE_IN_SEC))
+    const goOut = last ? 1 : Math.min(1, Math.max(0, 1 - (time - part.endSec) / CHANGE_OUT_SEC))
     const strip = mixer.route(a, 'music') ? 1 : mixer.fallback('music', time)
-    a.volume = Math.min(1, Math.max(0, 10 ** (db / 20) * fadeIn * fadeOut * strip))
+    a.volume = Math.min(1, Math.max(0, 10 ** (db / 20) * fadeIn * fadeOut * comeIn * goOut * strip))
     if (playing && a.paused) void a.play().catch(() => undefined)
     if (!playing && !a.paused) a.pause()
-  }, [music, keys, time, playing, resolved.durationSec, mixer])
-  return <audio ref={ref} src={mediaUrlFor(music.path)} crossOrigin={MEDIA_CORS} preload="auto" />
+  }, [part, first, last, music, keys, durationSec, time, playing, mixer])
+  return <audio ref={ref} src={mediaUrlFor(part.track.path)} crossOrigin={MEDIA_CORS} preload="auto" />
 }
 
 /**
@@ -1013,9 +1255,32 @@ function Deck({
   const cut = currentCut(doc)
   const piece = view.piece !== null ? resolved.pieces[view.piece] : undefined
   const rb = piece ? resolved.beats.find((b) => b.id === piece.beat) : undefined
-  const t = rb ? cut.beats[rb.index]?.treatment : undefined
+  // Its cutaways with their slow zooms, as the export has them (edit/cutaway-camera): about the middle here, where the
+  // export, which reads the faces in them, keeps the person there.
+  const framed = useMemo(
+    () => framedCutaways(cut, resolved, { size: assetSizes(doc.assets), faces: () => null }, { width: 1080, height: 1080 / frameWhole }),
+    [cut, resolved, doc.assets, frameWhole]
+  )
+  const t = rb ? framed.beats[rb.index]?.treatment : undefined
+  // A split sliding in over the speaker or out (edit/slide): how far its cutaway has come down, as the export moves it.
+  const slides = useMemo(() => splitSlides(cut, resolved, doc.sources), [cut, resolved, doc.sources])
+  const span = piece ? pictureSpan(piece) : null
+  const slide = view.piece !== null ? slides[view.piece] : undefined
+  const slid = span && slide ? slideAt(slide, time - span.outStart, span.outEnd - span.outStart) : 1
   // The speaker as a box on black (edit/box), as the export sets it: the picture is the box, its shape the box's.
-  const boxed = cut.box && t && t.frame === 'speaker' && !t.camera && !t.broll && !t.grid && !t.angle ? cut.box : null
+  // A punch-in the edit's camera runs is part of the shot (edit/operator): the beat moves nothing of its own.
+  const own = beatMove(cut, t)
+  const plainSpeaker = !!t && t.frame === 'speaker' && !own && !t.broll && !t.grid && !t.angle
+  const boxed = cut.box && plainSpeaker ? cut.box : null
+  // A streamer's Short (edit/stack): the camera's crop over the game's, drawn from this deck's playing picture.
+  const deckSource = piece ? sources.find((s) => s.id === piece.source) : undefined
+  const stack = useMemo(
+    () =>
+      cut.stack && plainSpeaker && deckSource && deckSource.id === cut.stack.source && deckSource.width > 0 && deckSource.height > 0
+        ? { top: cut.stack.top, ...stackRects(cut.stack, deckSource, { width: 1080, height: Math.round(1080 / frameWhole) }) }
+        : null,
+    [cut.stack, plainSpeaker, deckSource, frameWhole]
+  )
   const frameAspect = boxed ? boxed.aspect : frameWhole
   const boxAt = useMemo(() => {
     if (!boxed) return null
@@ -1025,6 +1290,8 @@ function Deck({
   }, [boxed, frameWhole])
   // Jump cuts hidden with a punch-in, wide and close in turn, as the export has them (edit/jumps).
   const jumps = useMemo(() => jumpZooms(cut, resolved, sources), [cut, resolved, sources])
+  // The edit's camera over the speaker's shots, as the export has it (edit/operator).
+  const shots = useMemo(() => operatorZooms(cut, resolved, sources), [cut, resolved, sources])
   const zoom = (t?.zoom ?? 1) * (view.piece !== null ? (jumps[view.piece] ?? 1) : 1)
   const style = deckStyle(view.layer)
   // A beat shown as a grid (edit/grid): this deck's picture in its own box, the others and the ground over it.
@@ -1054,22 +1321,39 @@ function Deck({
   // A punch-in from the top or the foot of the picture, where the beat says (zoomAt), as the export crops it.
   let transformOrigin = transform && t?.zoomAt !== undefined ? `50% ${t.zoomAt * 100}%` : undefined
   // Cropped to the frame, the picture looks where the speaker is, or where it was framed by hand (edit/reframe).
-  const framing = piece && t && !t.camera ? pieceFraming(cut, t, piece, source?.subject) : null
+  const framing = piece && t && !own ? pieceFraming(cut, t, piece, source?.subject) : null
   const objectPosition =
     framing && piece && source
       ? `${windowShare(frameAt(framing, time - pictureSpan(piece).outStart), source, frameAspect) * 100}% 50%`
       : undefined
-  if (rb && t?.camera && source && source.height > 0) {
-    const clock = cameraClock(resolved, rb.id, time, t.camera.word)
+  const shot = view.piece !== null ? shots[view.piece] : null
+  // A fast move blurs as the export's does (edit/shutter): the frame drawn at each moment of its shutter.
+  let moments: SmearMoment[] | null = null
+  const rate = outputRate(doc.sources[0]?.fps ?? 30)
+  if (shot && piece && !own) {
+    const at = time - pictureSpan(piece).outStart
+    const moved = shotTransform(shot, at, zoom)
+    if (moved) {
+      transform = moved.transform
+      transformOrigin = moved.transformOrigin
+    }
+    const offsets = cameraMomentsAt(shotPlan(shot), at + shot.offset, rate, design, PREVIEW_MOMENTS)
+    if (offsets) moments = offsets.map((d) => shotTransform(shot, at + d, zoom) ?? {})
+  }
+  if (rb && t && own && source && source.height > 0) {
+    const clock = cameraClock(resolved, rb.id, time, own.word)
     if (clock) {
       // On a screen recording with the speaker in a window, a focus fits the room beside it, as the export's does.
       const cutaway = (t.frame === 'broll' || t.frame === 'split' || t.frame === 'card') && t.broll !== null
       const room = source.screen && piece && !cutaway ? pageRoom(source.screen, piece.srcStart, piece.srcEnd) : null
-      const plan = cameraPlan(t.camera, clock.length, clock.wordAt, source.width / source.height, frameAspect, room)
+      const plan = cameraPlan(own, clock.length, clock.wordAt, source.width / source.height, frameAspect, room)
       transform = cameraTransform(viewAt(plan, clock.t), plan.fw, plan.fh, zoom)
       transformOrigin = undefined
+      const offsets = cameraMomentsAt(plan, clock.t, rate, design, PREVIEW_MOMENTS)
+      if (offsets) moments = offsets.map((d) => ({ transform: cameraTransform(viewAt(plan, clock.t + d), plan.fw, plan.fh, zoom) }))
     }
   }
+
   const cutawayCamera =
     rb && t?.broll?.camera && t.frame !== 'card' ? cameraClock(resolved, rb.id, time, t.broll.camera.word) : null
   // A picture of another shape shows whole, on a blurred copy of itself or between bars, as the export has it (edit/fill).
@@ -1088,6 +1372,8 @@ function Deck({
           box
         )
       : 'cover'
+  // Only the speaker's own picture filling its box smears; a grid, a stack or a picture shown whole keeps it sharp.
+  const smear = moments && !ownBox && !stack && fit === 'cover' ? moments : null
   return (
     <div
       className="cl-deck"
@@ -1107,9 +1393,12 @@ function Deck({
           preload="auto"
           style={{
             filter: t?.bw ? 'grayscale(1)' : undefined,
-            ...(ownBox ?? { transform, transformOrigin, objectPosition, objectFit: fit === 'cover' ? undefined : 'contain' })
+            ...(ownBox ?? { transform, transformOrigin, objectPosition, objectFit: fit === 'cover' ? undefined : 'contain' }),
+            ...(stack || smear ? { opacity: 0 } : {})
           }}
         />
+        {smear && <Smear of={videoRef} moments={smear} objectPosition={objectPosition} bw={!!t?.bw} />}
+        {stack && <StackPicture of={videoRef} top={stack.top} cam={stack.cam} game={stack.game} bw={t?.bw} />}
         <audio ref={soundRef} preload="auto" aria-hidden="true" />
         {view.layer && grid && gridView && (
           <GridPanels
@@ -1136,6 +1425,8 @@ function Deck({
           <Cutaway
             frame={t.frame === 'split' && t.broll.below ? 'split below' : t.frame}
             seam={t.frame === 'split' ? t.broll.seam : undefined}
+            share={t.frame === 'split' ? t.broll.share : undefined}
+            slid={t.frame === 'split' && slid < 1 ? slid : undefined}
             path={t.broll.path}
             srcSec={at.srcSec}
             rate={at.rate}
@@ -1179,11 +1470,17 @@ function Cutaway({
   camera,
   fitFor,
   aspect,
-  seam
+  seam,
+  share,
+  slid
 }: {
   frame: string
   /** A split's seam line, in its colour. */
   seam?: string
+  /** A split's share of the height for the cutaway (Broll.share), when it is not half. */
+  share?: number
+  /** A split sliding in or out (edit/slide): how far down it has come, 0 to 1. */
+  slid?: number
   path: string
   /** Where the cutaway is in its footage now. */
   srcSec: number
@@ -1236,7 +1533,13 @@ function Cutaway({
   }
   const style = { filter: bw ? 'grayscale(1)' : undefined, transform, objectFit: fit === 'cover' ? undefined : 'contain' } as const
   return (
-    <div className={`cl-cutaway ${frame}${fit === 'black' ? ' bars' : ''}`}>
+    <div
+      className={`cl-cutaway ${frame}${fit === 'black' ? ' bars' : ''}`}
+      style={{
+        ...(share === undefined ? {} : { [frame === 'split below' ? 'top' : 'bottom']: `${(1 - splitShare({ share })) * 100}%` }),
+        ...(slid === undefined ? {} : { transform: `translateY(${((slid - 1) * 100).toFixed(2)}%)` })
+      }}
+    >
       {seam && <div className="cl-seam" style={{ background: seam }} />}
       {fit === 'blur' && <Backdrop of={still ? image : ref} aspect={aspect} bw={bw} />}
       {still ? (
@@ -1752,7 +2055,7 @@ function TakesPanel({
         {groups.length > 0 && (
           <ol className="cl-note-list">
             {groups.map((g, k) => {
-              const playing = playingTake(g, cut)
+              const playing = playingTake(doc, g, cut)
               const about =
                 playing < 0
                   ? 'None of its takes plays.'

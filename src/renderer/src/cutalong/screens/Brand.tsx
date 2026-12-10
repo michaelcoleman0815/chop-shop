@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties, type DragEvent, type KeyboardE
 import { CORNERS, describeLearned, LOGO_NAME_MAX, MAX_LOGOS, type Brand } from '../../../../shared/brand'
 import { brandName } from '../../../../shared/brands'
 import { describeHabits } from '../../../../shared/channel-habits'
-import { MOTION_FONTS } from '../../../../shared/motion/fonts'
+import { GRAPHICS_FONTS } from '../../../../shared/motion/fonts'
 import { describeStyle } from '../../../../shared/presets'
 import { PROFILES, profileById } from '../../../../shared/raw/profiles'
 import { api, device, mediaUrlFor } from '../api'
@@ -48,12 +48,16 @@ const POSITIONS = [
   ['bottom', 'Low']
 ] as const
 
-/** Subtitles, or captions the graphics draw: two lines with the key words big, the word being said in a box, or each word popping up lit. */
+/**
+ * Subtitles, or captions the graphics draw: two lines with the key words big, the word being said in a box, or each
+ * word popping up lit; or tech captions as the owner's own videos set them, which turn captions on in long-form too.
+ */
 const LOOKS = [
   ['clean', 'Subtitles'],
   ['hierarchy', 'Hierarchy'],
   ['boxed', 'Boxed'],
-  ['pop', 'Pop']
+  ['pop', 'Pop'],
+  ['tech', 'Tech']
 ] as const
 
 /**
@@ -531,7 +535,7 @@ export function BrandPage({ app }: { app: Cutalong }): JSX.Element {
                     {label}
                   </span>
                   <div className="cl-segments" role="radiogroup" aria-label={`${label} in graphics`}>
-                    {MOTION_FONTS.map((f) => {
+                    {GRAPHICS_FONTS.map((f) => {
                       const on = (brand.fonts[part] ?? fallback) === f.family
                       return (
                         <button
@@ -566,7 +570,7 @@ export function BrandPage({ app }: { app: Cutalong }): JSX.Element {
                       role="radio"
                       aria-checked={on}
                       className={on ? 'on' : ''}
-                      onClick={() => set({ captions: { ...caption, preset: value } })}
+                      onClick={() => set({ captions: { ...caption, preset: value, ...(value === 'tech' ? { on: true } : {}) } })}
                     >
                       {label}
                     </button>

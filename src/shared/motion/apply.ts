@@ -23,6 +23,8 @@ export interface MotionOpContext {
   hasBeat(id: string): boolean
   /** Whether the edit has a picture by this asset id. Unknown (every id passes) when left out. */
   hasPicture?(id: string): boolean
+  /** Whether the edit has footage or a picture by this asset id. Unknown (every id passes) when left out. */
+  hasMaterial?(id: string): boolean
 }
 
 export type MotionResult = { ok: true; cut: Cut } | { ok: false; reason: string }
@@ -67,14 +69,17 @@ export function checkCall(call: MotionCall, ctx: MotionOpContext): string | null
   const problem = tpl.check(call)
   if (problem) return problem
   const missing = (tpl.pictures?.(call) ?? []).find((id) => ctx.hasPicture && !ctx.hasPicture(id))
-  return missing ? `There is no picture ${missing} in this edit.` : null
+  if (missing) return `There is no picture ${missing} in this edit.`
+  const gone = (tpl.footage?.(call) ?? []).find((id) => ctx.hasMaterial && !ctx.hasMaterial(id))
+  return gone ? `There is no footage ${gone} in this edit.` : null
 }
 
 /** The asset ids of the pictures a cut's graphics show, in the order they come. */
 export function picturesIn(cut: Cut): string[] {
   const ids: string[] = []
   for (const m of cut.motion ?? [])
-    for (const id of template(m.kind)?.pictures?.(m) ?? []) if (!ids.includes(id)) ids.push(id)
+    for (const id of [...(template(m.kind)?.pictures?.(m) ?? []), ...(template(m.kind)?.footage?.(m) ?? [])])
+      if (!ids.includes(id)) ids.push(id)
   return ids
 }
 

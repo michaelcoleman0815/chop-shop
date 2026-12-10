@@ -1555,6 +1555,14 @@ button:disabled {
   isolation: isolate;
 }
 
+/* A loop's whip in the preview (edit/loop): a veil over the zoomed picture that blurs what is behind it, strongest
+   at the corners and clear at the point it zooms about, as the export's blur along the zoom is. */
+.cl-whip {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 /* Inside a dip the outgoing picture fades through the dip's own colour. These
    are picture colours, as in the export, not interface colours. */
 .cl-deck[data-dip='black'] {
@@ -3465,6 +3473,26 @@ a.cl-btn {
 .cl-inset {
   position: absolute;
   overflow: hidden;
+}
+
+/*
+ * A player's camera growing on their big reaction, as the export grows it (shared/edit/player-cam): from its own size
+ * (1/1.3) over a tenth of a second, from the frame's corner it sits in. Part of the picture, so its timing is the
+ * export's, not a token's; held still under reduced motion.
+ */
+@keyframes cl-cam-grow {
+  from {
+    transform: scale(0.769);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cl-inset {
+    animation: none !important;
+  }
 }
 
 /* A beat shown as a grid (GridPanels): each panel in its box, the ground and labels drawn over them. */

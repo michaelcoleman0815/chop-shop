@@ -1,9 +1,13 @@
 import { addMotion, removeMotion, updateMotion, type MotionOpContext, type MotionResult } from '../motion/apply'
+import { CAPTION_PRESETS } from '../caption-presets'
 import { addFx, removeFx, updateFx, type FxResult } from '../fx/apply'
 import { applyTrackOp, type TrackResult } from '../tracks/apply'
 import { applyMixOp } from '../mix/apply'
+import type { MotionItem } from '../motion/schema'
 import { timelineFor } from '../motion/timing'
-import { DEFAULT_MUSIC, MusicSchema, type Music } from './audio'
+import { DEFAULT_MUSIC, MAX_STOP_WORDS_SEC, MusicSchema, type BedStop, type Music } from './audio'
+import type { Camera } from './camera'
+import { punchAim } from './operator'
 import { fillMode } from './fill'
 import { mergeLook } from './look'
 import type { Sfx } from './sfx'
@@ -116,6 +120,8 @@ const COLD_PAD_IN = DEFAULT_PAD_IN
 const COLD_PAD_OUT = DEFAULT_PAD_OUT
 /** Out of a cold open and into the conversation: a short dip to black, the one transition it makes itself. */
 const COLD_DIP_SEC = 0.3
+/** How long a stacked opener holds before the Short goes full frame: theirs, 2.4 to 2.6 s. */
+const OPENER_SEC = 2.5
 
 function step(cut: Cut, op: Op, ctx: Ctx): Cut {
   switch (op.op) {
@@ -346,8 +352,13 @@ function step(cut: Cut, op: Op, ctx: Ctx): Cut {
       return withBeats(cut, beats)
     }
 
-    case 'captions':
-      return { ...cut, captions: { ...cut.captions, ...op.set } }
+    case 'captions': {
+      // A burned-in look comes with its own words a page (tech-split's one at a time as said), as it comes with its
+      // own size and colour, unless the op names how many; a drawn look (pop, hierarchy) keeps the cut's.
+      const look = op.set.preset !== cut.captions.preset && op.set.wordsPerScreen === undefined
+      const own = look ? CAPTION_PRESETS.find((p) => p.id === op.set.preset)?.style.wordsPerGroup : undefined
+      return { ...cut, captions: { ...cut.captions, ...op.set, ...(own ? { wordsPerScreen: own } : {}) } }
+    }
 
     case 'tighten':
       return { ...cut, tighten: op.set }
@@ -463,7 +474,7 @@ function step(cut: Cut, op: Op, ctx: Ctx): Cut {
           beats[i] = { ...beat, treatment: { ...t, broll: op.move ? { ...broll, camera: op.move } : broll } }
         } else {
           const { camera: _c, ...rest } = t
-          beats[i] = { ...beat, treatment: op.move ? { ...rest, camera: op.move } : rest }
+          beats[i] = { ...beat, treatment: op.move ? { ...rest, camera: ownPunch(op.move, cut, beat, ctx) } : rest }
         }
       }
       return { ...cut, beats }
@@ -503,11 +514,13 @@ function step(cut: Cut, op: Op, ctx: Ctx): Cut {
       for (const t of targets) {
         const { sfx: was, ...rest } = beats[t]
         if (add === null) {
-          beats[t] = rest
+          const kept = op.graphics ? (was ?? []).filter((e) => !e.motion) : []
+          beats[t] = kept.length ? { ...rest, sfx: kept } : rest
           continue
         }
         // The same sound on the same moment is replaced, so adding it again changes it.
-        const same = (e: Sfx): boolean => e.word === add.word && (e.kind ?? e.path) === (add.kind ?? add.path)
+        const at = (e: Sfx): string => `${e.word ?? ''}@${e.offsetSec ?? 0}`
+        const same = (e: Sfx): boolean => at(e) === at(add) && (e.kind ?? e.path) === (add.kind ?? add.path)
         const next = [...(was ?? []).filter((e) => !same(e)), add]
         if (next.length > 12) throw new OpError(`${beats[t].id} has as many sounds as a beat can hold.`)
         beats[t] = { ...rest, sfx: next }
@@ -558,12 +571,58 @@ function step(cut: Cut, op: Op, ctx: Ctx): Cut {
       return { ...cut, punchJumps: op.on }
     }
 
+    case 'operator': {
+      const { operator: _was, ...rest } = cut
+      return op.set ? { ...rest, operator: op.set } : rest
+    }
+
+    case 'loop': {
+      // A loop plays round on a phone; a wide video does not (edit/loop).
+      if (op.set && cut.aspect !== 'vertical') throw new OpError('A loop is for a Short: a wide video does not play round.')
+      const { loop: _was, ...rest } = cut
+      return op.set ? { ...rest, loop: op.set } : rest
+    }
+
+    case 'opener': {
+      const first = cut.beats[0]
+      if (!first) throw new OpError('There is nothing to open on.')
+      const t = first.treatment
+      if (t.frame !== 'speaker' || t.grid || (t.angle && t.angle.source))
+        throw new OpError(`${first.id} is not the speaker's own picture, so it cannot open stacked.`)
+      // About the first 2.5 s, split off at the word that starts nearest then (theirs go full frame at 2.4 to 2.6 s),
+      // keeping at least 1.2 s stacked and leaving the rest of the beat more than a beat's worth.
+      const want = op.sec ?? OPENER_SEC
+      let made = cut
+      if (first.from !== null && first.to !== null) {
+        const r = resolveCut(cut, ctx.index.words, [...ctx.sources.values()])
+        const own = r.words.filter((w) => w.beat === first.id)
+        const ends = r.beats.find((b) => b.id === first.id)?.outEnd ?? 0
+        // The cut lands the padding before the word.
+        const cutAt = (w: (typeof own)[number]): number => w.outStart - first.padIn
+        let at: (typeof own)[number] | null = null
+        for (const w of own.slice(1))
+          if (cutAt(w) >= 1.2 && (!at || Math.abs(cutAt(w) - want) < Math.abs(cutAt(at) - want))) at = w
+        if (at && ends - at.outStart > 0.6) made = step(made, { op: 'split', beat: first.id, at: at.id }, ctx)
+      }
+      const head = made.beats[0]
+      const beats = [...made.beats]
+      beats[0] = { ...head, treatment: { ...head.treatment, frame: 'split', broll: op.picture, captions: false } }
+      const stacked = withBeats(made, beats)
+      const call = { kind: 'opener', from: head.id, to: `${head.id}.end`, text: op.title, style: op.look ?? 'block' }
+      return motionCut(addMotion(stacked, call, motionContext(stacked, ctx)))
+    }
+
     case 'brand':
       return { ...cut, brand: op.id }
 
     case 'box': {
       const { box: _was, ...rest } = cut
       return op.set ? { ...rest, box: op.set } : rest
+    }
+
+    case 'stack': {
+      const { stack: _was, ...rest } = cut
+      return op.set ? { ...rest, stack: op.set } : rest
     }
 
     case 'fill':
@@ -637,6 +696,42 @@ function step(cut: Cut, op: Op, ctx: Ctx): Cut {
       return { ...cut, music: MusicSchema.parse({ ...base, ...op.set }) }
     }
 
+    case 'music-stop': {
+      const music = cut.music
+      if (!music) throw new OpError('There is no music to stop. Put a bed in first.')
+      const a = ctx.index.pos.get(op.from)
+      const b = ctx.index.pos.get(op.to)
+      if (a === undefined) throw new OpError(`${op.from} is not a word.`)
+      if (b === undefined) throw new OpError(`${op.to} is not a word.`)
+      const [lo, hi] = a <= b ? [a, b] : [b, a]
+      const touches = (s: BedStop): boolean => {
+        const x = ctx.index.pos.get(s.from) ?? -1
+        const y = ctx.index.pos.get(s.to) ?? -1
+        return Math.min(x, y) <= hi && Math.max(x, y) >= lo
+      }
+      const kept = (music.stops ?? []).filter((s) => !touches(s))
+      const { stops: _was, ...rest } = music
+      if (op.off) return { ...cut, music: kept.length ? { ...rest, stops: kept } : rest }
+      const first = ctx.index.words[lo]
+      const last = ctx.index.words[hi]
+      if (first.source !== last.source || last.endSec - first.startSec > MAX_STOP_WORDS_SEC)
+        throw new OpError('A dead stop holds the music for a line: name its first and last word.')
+      if (kept.length >= 60) throw new OpError('The music has as many stops as it can hold.')
+      return { ...cut, music: { ...rest, stops: [...kept, { from: first.id, to: last.id }] } }
+    }
+
+    case 'music-section': {
+      const music = cut.music
+      if (!music) throw new OpError('There is no music to change. Put a bed in first.')
+      findBeat(cut, op.beat)
+      const kept = (music.sections ?? []).filter((s) => s.beat !== op.beat)
+      const { sections: _was, ...rest } = music
+      if (op.off) return { ...cut, music: kept.length ? { ...rest, sections: kept } : rest }
+      if (kept.length >= 40) throw new OpError('The music has as many sections as it can hold.')
+      const section = { beat: op.beat, ...(op.db ? { db: op.db } : {}), ...(op.track ? { track: op.track } : {}) }
+      return { ...cut, music: { ...rest, sections: [...kept, section] } }
+    }
+
     case 'fade': {
       const was = cut.fade ?? { inSec: 0, outSec: 0, color: 'black' as const }
       const blur = op.blurInSec ?? was.blurInSec ?? 0
@@ -656,10 +751,13 @@ function step(cut: Cut, op: Op, ctx: Ctx): Cut {
     }
     case 'motion-update': {
       const { op: _op, id, ...change } = op
-      return motionCut(updateMotion(cut, id, change, motionContext(cut, ctx)))
+      const next = motionCut(updateMotion(cut, id, change, motionContext(cut, ctx)))
+      // A change to when its parts land leaves its sounds off the picture: they go, for /sfx graphics to place again.
+      const was = (cut.motion ?? []).find((m) => m.id === id)
+      return was && retimes(was, change) ? withoutSoundsFor(next, [id]) : next
     }
     case 'motion-remove':
-      return motionCut(removeMotion(cut, op.ids))
+      return withoutSoundsFor(motionCut(removeMotion(cut, op.ids)), op.ids)
     // Scene effects on the picture. The checks live in shared/fx.
     case 'fx-add': {
       const { op: _op, ...call } = op
@@ -712,10 +810,12 @@ function fxCut(result: FxResult): Cut {
 
 function motionContext(cut: Cut, ctx: Ctx): MotionOpContext {
   const pictures = ctx.pictures
+  const material = ctx.material
   return {
     hasWord: (id) => ctx.index.pos.has(id),
     hasBeat: (id) => cut.beats.some((b) => b.id === id),
-    ...(pictures ? { hasPicture: (id: string) => pictures.has(id) } : {})
+    ...(pictures ? { hasPicture: (id: string) => pictures.has(id) } : {}),
+    ...(material ? { hasMaterial: (id: string) => material.has(id) } : {})
   }
 }
 
@@ -743,9 +843,70 @@ function motionCut(result: MotionResult): Cut {
   return result.cut
 }
 
-/** How a bed was set to sit, kept when its track is swapped for another. */
-function pickLevels(m: Music): Pick<Music, 'levelDb' | 'duckDb' | 'fadeInSec' | 'fadeOutSec'> {
-  return { levelDb: m.levelDb, duckDb: m.duckDb, fadeInSec: m.fadeInSec, fadeOutSec: m.fadeOutSec }
+/**
+ * Whether a change to a graphic moves when its parts land: a new start, end, style or layers, rows that come at other
+ * words or are more or fewer, or more or fewer lines. New words in the same rows and lines land as the old ones did.
+ */
+function retimes(was: MotionItem, change: Partial<MotionItem>): boolean {
+  if ([change.from, change.to, change.style, change.layers].some((v) => v !== undefined)) return true
+  const items = change.items
+  if (items && (items.length !== was.items.length || items.some((r, i) => r.at !== was.items[i].at))) return true
+  return !!change.text && change.text.length !== was.text.length
+}
+
+/** The cut without the sounds that were placed for these graphics (Sfx.motion). */
+function withoutSoundsFor(cut: Cut, ids: string[]): Cut {
+  const gone = new Set(ids)
+  if (!cut.beats.some((b) => b.sfx?.some((s) => s.motion && gone.has(s.motion)))) return cut
+  const beats = cut.beats.map((b) => {
+    if (!b.sfx?.some((s) => s.motion && gone.has(s.motion))) return b
+    const { sfx, ...rest } = b
+    const kept = sfx.filter((s) => !(s.motion && gone.has(s.motion)))
+    return kept.length ? { ...rest, sfx: kept } : rest
+  })
+  return { ...cut, beats }
+}
+
+/**
+ * How a bed was set to sit, kept when its track is swapped for another: its levels, fades, lifts, where it plays,
+ * its sections and its stops.
+ */
+function pickLevels(
+  m: Music
+): Pick<
+  Music,
+  'levelDb' | 'duckDb' | 'fadeInSec' | 'fadeOutSec' | 'openDb' | 'endDb' | 'coldOpenOnly' | 'sections' | 'stops'
+> {
+  return {
+    levelDb: m.levelDb,
+    duckDb: m.duckDb,
+    fadeInSec: m.fadeInSec,
+    fadeOutSec: m.fadeOutSec,
+    ...(m.openDb !== undefined ? { openDb: m.openDb } : {}),
+    ...(m.endDb !== undefined ? { endDb: m.endDb } : {}),
+    ...(m.coldOpenOnly !== undefined ? { coldOpenOnly: m.coldOpenOnly } : {}),
+    // Its sections and stops belong to the edit's lines and beats, not to the track: a new track keeps them.
+    ...(m.sections?.length ? { sections: m.sections } : {}),
+    ...(m.stops?.length ? { stops: m.stops } : {})
+  }
+}
+
+/**
+ * A punch-in under the edit's camera (edit/operator) takes its punch: how close and how long, on the punch curve,
+ * unless the move says so itself. Any other move is kept as it is.
+ */
+function ownPunch(move: Camera, cut: Cut, beat: Beat, ctx: Ctx): Camera {
+  const punch = cut.operator?.punch
+  if (move.kind !== 'punch-in' || !punch) return move
+  const own: Camera = { ...move, zoom: move.zoom ?? punch.zoom, sec: move.sec ?? punch.sec, ease: move.ease ?? 'punch' }
+  if (move.to || move.from) return own
+  // About the top of the speaker's face, as on the word it lands on (or where the beat starts).
+  const source = ctx.sources.get(beat.source)
+  const at = move.word ? ctx.index.pos.get(move.word) : beat.from ? ctx.index.pos.get(beat.from) : undefined
+  const word = at !== undefined ? ctx.index.words[at] : undefined
+  const srcSec = word ? word.startSec : (beat.inSec ?? 0)
+  const aim = source ? punchAim(cut, source, srcSec, own.zoom ?? punch.zoom) : null
+  return aim ? { ...own, ...aim } : own
 }
 
 function findBeat(cut: Cut, id: string): number {

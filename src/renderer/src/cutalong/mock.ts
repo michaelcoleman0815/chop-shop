@@ -700,7 +700,8 @@ export function createMockApi(): CutalongApi {
           durationSec: 120,
           lufs: -10,
           bpm: 120,
-          beats: Array.from({ length: 239 }, (_, i) => Number((0.25 + i * 0.5).toFixed(4)))
+          beats: Array.from({ length: 239 }, (_, i) => Number((0.25 + i * 0.5).toFixed(4))),
+          bodySec: 2.25
         }
       }
     },
@@ -727,6 +728,8 @@ export function createMockApi(): CutalongApi {
         ])
       )
     }),
+    // The browser has none of the person's own sounds: the made ones stay.
+    ownSounds: async (ops) => ops,
     findSounds: async (query) => {
       const sounds = ['Big boom', 'Soft swoosh', 'Typewriter', 'Camera shutter']
       const words = query.toLowerCase().split(/\s+/).filter(Boolean)

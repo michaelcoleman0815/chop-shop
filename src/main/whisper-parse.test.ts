@@ -6,6 +6,7 @@ import { scoreLab, type LabPiece } from '../shared/raw/eval'
 import { planTakes } from '../shared/raw/plan'
 import lab from '../shared/raw/lab-transcripts.json'
 import fixture from './whisper-lab.fixture.json'
+import spoken from './whisper-times.fixture.json'
 import {
   mergeSecondPass,
   parseWhisperJson,
@@ -66,12 +67,24 @@ describe("reading whisper-cli's JSON", () => {
     expect(swallowed.every((w) => !w.text.includes('[_'))).toBe(true)
   })
 
-  it('starts words at the aligned onsets and keeps them in order', () => {
+  it('starts words where the token before ended, not back over a pause, and keeps them in order', () => {
     const expected = lab.transcripts['today, with a swallowed take']
-    let worst = 0
-    swallowed.forEach((w, i) => (worst = Math.max(worst, Math.abs(w.startSec - expected[i].start))))
-    // The decoder's own segment times run 60 ms early in this recording; the alignment is to 10 ms.
-    expect(worst).toBeLessThanOrEqual(0.011)
+    const later = swallowed.filter((w, i) => Math.abs(w.startSec - expected[i].start) > 0.011)
+    // The rest of the words are to 10 ms. These were stretched back over the quiet before them, so start later, and
+    // "graphics" over the take Whisper swallowed, which the second listen puts right.
+    expect(later.length).toBeLessThan(swallowed.length / 10)
+    swallowed.forEach((w, i) => expect(w.startSec).toBeGreaterThan(expected[i].start - 0.011))
+    // On the sound, the lines Whisper wrote down start where they were spoken.
+    const onSound = snapWords(wordsFromTranscript(swallowed, 's1'), fixture.envelope)
+    const bare = (t: string): string => t.toLowerCase().replace(/[^a-z]/g, '')
+    const starts = (lab.pieces as LabPiece[]).flatMap((p) => {
+      const first = bare(p.text.split(' ')[0])
+      const off = onSound.filter((w) => bare(w.text) === first).map((w) => Math.abs(w.startSec - p.start))
+      return off.length && Math.min(...off) < 0.3 ? [Math.min(...off)] : []
+    })
+    console.log('line starts off by', starts.map((v) => v.toFixed(2)).join(' '))
+    expect(starts.length).toBeGreaterThan(14)
+    expect(Math.max(...starts)).toBeLessThan(0.05)
     for (let i = 1; i < swallowed.length; i++) {
       expect(swallowed[i].startSec).toBeGreaterThan(swallowed[i - 1].startSec)
       expect(swallowed[i - 1].endSec).toBeLessThanOrEqual(swallowed[i].startSec + 1e-9)
@@ -79,8 +92,26 @@ describe("reading whisper-cli's JSON", () => {
     }
   })
 
+  it('starts and ends words where they are said, as whisper.cpp really times them', () => {
+    const heard = tokensToWords(parseWhisperJson(asText(spoken)).transcription)
+    const bare = (t: string): string => t.toLowerCase().replace(/[^a-z]/g, '')
+    expect(heard.map((w) => bare(w.text))).toEqual(spoken.said.map(([t]) => bare(String(t))))
+    const onSound = snapWords(wordsFromTranscript(heard, 's1'), { ...spoken.envelope, db: Float32Array.from(spoken.envelope.db) })
+    const median = (v: number[]): number => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)]
+    const starts = onSound.map((w, i) => w.startSec - Number(spoken.said[i][1]))
+    const ends = onSound.map((w, i) => w.endSec - Number(spoken.said[i][2]))
+    console.log(
+      `words on their sound: starts ${(median(starts) * 1000).toFixed(0)} ms, ends ${(median(ends) * 1000).toFixed(0)} ms;` +
+        ` furthest start ${(Math.max(...starts.map(Math.abs)) * 1000).toFixed(0)} ms`
+    )
+    // Read as onsets, whisper.cpp's times put these words 370 ms late.
+    expect(Math.abs(median(starts))).toBeLessThan(0.03)
+    expect(median(starts.map(Math.abs))).toBeLessThan(0.03)
+    expect(Math.max(...starts)).toBeLessThan(0.1)
+  })
+
   it('keeps the least sure token of each word', () => {
-    const graphics = swallowed.find((w) => w.text === 'graphics' && w.startSec > 34 && w.startSec < 35)
+    const graphics = swallowed.find((w) => w.text === 'graphics' && w.startSec > 34 && w.startSec < 39)
     expect(graphics?.p).toBeCloseTo(0.146, 3)
   })
 })

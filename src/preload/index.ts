@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { StreamLayout } from '../shared/stream/layout'
 import type { MapDownloadResult, MapStatus, PlatesFile } from '../shared/maps'
 import type { CutoutKind, CutoutTrack } from '../shared/fx/masks'
 import type {
@@ -172,13 +173,17 @@ const api = {
   analyzeMusic: (
     path: string
   ): Promise<
-    | { ok: true; facts: { durationSec: number; lufs: number | null; bpm: number | null; beats: number[] } }
+    | {
+        ok: true
+        facts: { durationSec: number; lufs: number | null; bpm: number | null; beats: number[]; bodySec: number | null }
+      }
     | { ok: false; message: string }
   > => ipcRenderer.invoke('music:analyze', path),
   findMusic: (query: string): Promise<{ path: string; name: string }[]> => ipcRenderer.invoke('music:find', query),
   sfxFiles: (): Promise<{ ok: true; files: Record<string, string> } | { ok: false; message: string }> =>
     ipcRenderer.invoke('sfx:built'),
   findSounds: (query: string): Promise<{ path: string; name: string }[]> => ipcRenderer.invoke('sfx:find', query),
+  ownSounds: (ops: Op[], onlyOwn = false): Promise<Op[]> => ipcRenderer.invoke('sfx:own', ops, onlyOwn),
   readSound: (
     path: string
   ): Promise<{ ok: true; leadSec: number; peakDb: number; durationSec: number } | { ok: false; message: string }> =>
@@ -206,10 +211,15 @@ const api = {
       }
     | { ok: false; message: string }
   > => ipcRenderer.invoke('angle:line', req),
-  /** Each other player's view of a session, heard on the person's own clock (main: pov:listen), as audio maps under home@view. */
+  /**
+   * Each other player's view of a session, heard on the person's own clock (main: pov:listen), as audio maps under
+   * home@view; and where each player's camera sits in their recording, by source id, where one was found.
+   */
   listenPovs: (req: {
     doc: EditDoc
-  }): Promise<{ ok: true; maps: Record<string, AudioMap> } | { ok: false; message: string }> =>
+  }): Promise<
+    { ok: true; maps: Record<string, AudioMap>; layouts?: Record<string, StreamLayout> } | { ok: false; message: string }
+  > =>
     ipcRenderer.invoke('pov:listen', req),
   openPremiere: (req: {
     doc: EditDoc

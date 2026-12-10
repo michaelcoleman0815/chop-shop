@@ -107,3 +107,27 @@ describe('captions coloured by voice', () => {
     expect(ass).not.toContain('{\\c&H00FFFFFF}I')
   })
 })
+
+describe('a look set tight', () => {
+  it('closes its letters up by its tracking, a key word by its own size’s', () => {
+    const style = captionStyleFor({ ...DEFAULT_CAPTIONS, preset: 'tech-split', position: 'bottom' }, 1080)
+    expect(style.tracking).toBe(-0.06)
+    const ass = buildAss(
+      [
+        { text: 'huge', startSec: 0, endSec: 0.4 },
+        { text: 'Pro', startSec: 0.4, endSec: 0.8, key: true }
+      ],
+      1080,
+      1920,
+      style
+    )
+    // Each line closes up by the look's tracking at its own size, -0.06 em of 87 px: libass takes a style's Spacing
+    // below zero as zero, which left every tight look loose in the export.
+    const fields = (ass.split('\n').find((l) => l.startsWith('Style: Chop,')) as string).split(',')
+    expect(fields[2]).toBe('87')
+    expect(fields[13]).toBe('0')
+    expect(ass).toContain(',,{\\fsp-5.2}huge')
+    // The key word, half as big again in lemon, closes up by its own size: -0.06 em of 131 px.
+    expect(ass).toContain('\\fs131\\fsp-7.9}Pro')
+  })
+})

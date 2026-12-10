@@ -13,9 +13,9 @@ import {
   subtitleCues,
   subtitleWords,
   type SubtitleCue,
-  type TextMeasurer, fitFontPx, plainWords, buildGroups, BUILD_HOLD_SEC, shownWords, landedGroups, styleCues, landsLine, CAPTION_HOLD_SEC,
+  type TextMeasurer, fitFontPx, plainWords, buildGroups, BUILD_HOLD_SEC, shownWords, onPictureCuts, landedGroups, styleCues, landsLine, CAPTION_HOLD_SEC,
   captionSeams, SEAM_FRAC, subtitleBand, WIDE_POSITION_FRAC, captionSits, sentenceStarts } from './subtitles'
-import type { TranscriptWord } from './types'
+import type { CaptionStyle, TranscriptWord } from './types'
 import { groupWords } from './words'
 
 /**
@@ -68,6 +68,19 @@ const cueOf = (texts: string[], active = 0): SubtitleCue => ({
 })
 
 describe('subtitle cues', () => {
+  it('never has two captions up at once, a word said in a blink held and the next one waiting', () => {
+    // "just a second", as said on the owner's news Short: "a" is 25 ms long.
+    const said = [
+      { id: 'a', text: 'just', startSec: 16.845, endSec: 17.075 },
+      { id: 'b', text: 'a', startSec: 17.075, endSec: 17.1 },
+      { id: 'c', text: 'second.', startSec: 17.1, endSec: 17.417 }
+    ]
+    const cues = subtitleCues(said, 1)
+    expect(cues[1].end - cues[1].start).toBeGreaterThan(0.06)
+    for (let i = 1; i < cues.length; i++) expect(cues[i].start).toBeGreaterThanOrEqual(cues[i - 1].end)
+    expect(cues[2].start - 17.1).toBeLessThan(0.06)
+  })
+
   it('has the first caption up on the first frame when the first word is said within a moment of it', () => {
     const podcast = CAPTION_PRESETS.find((p) => p.id === 'podcast')!.style
     // "I saw you at the roast." from 0.1 s: the first frame is the video's face in the feed, never bare.
@@ -98,6 +111,49 @@ describe('subtitle cues', () => {
     expect(captionStyleFor({ ...DEFAULT_CAPTIONS, preset: 'podcast', position: 'chest' }, 1080).positionFrac).toBe(0.66)
     // A sentence within two words of the group's size stays whole; a comma inside a phrase goes too.
     expect(pages).toEqual(['Even at 120 million views', 'Is it India?', 'No but yes'])
+  })
+
+  it('leaves a broken-off word’s dash, a quote mark on its own and an "uh" off in a bare look', () => {
+    const white: CaptionStyle = { ...presetStyle('split-white'), stops: false }
+    const shown = (words: string[], style = white): string[] => [
+      ...new Set(styleCues(said(words), style).map((c) => c.words.map((w) => w.text).join(' ')))
+    ]
+    expect(shown(['Twitch-', 'finally', 'wants,', 'uh,', 'the', 'gamers."', 'Right?"'])).toEqual([
+      'twitch', 'finally', 'wants', 'the', 'gamers', 'right?'
+    ])
+    // Both marks on one page say something, and stay; so does a hyphen inside a word.
+    const note = { ...CAPTION_PRESETS.find((p) => p.id === 'note')!.style, wordsPerGroup: 3 }
+    expect(shown(['the', '"small', 'streamers"'], note)).toEqual(['the "small streamers"'])
+    expect(shown(['long-time', 'gamer'])).toEqual(['long-time', 'gamer'])
+    // One that keeps its stops still leaves those off.
+    expect(shown(['Twitch-', 'wants,', 'uh,', 'gamers."'], { ...white, stops: true })).toEqual(['twitch', 'wants,', 'gamers.'])
+    // A look that writes what was said keeps it all.
+    expect(shown(['wants,', 'uh,'], { ...white, bare: false })).toEqual(['wants,', 'uh,'])
+  })
+
+  it('sets the owner’s white split look a word a page in lower case, as punctuated', () => {
+    const white = CAPTION_PRESETS.find((p) => p.id === 'split-white')!.style
+    const cues = styleCues(said(['Twitch', 'has', 'a', 'new', 'CEO.', 'Who', 'cares,', 'genuinely?']), white)
+    expect([...new Set(cues.map((c) => c.words.map((w) => w.text).join(' ')))]).toEqual([
+      'twitch', 'has', 'a', 'new', 'ceo.', 'who', 'cares,', 'genuinely?'
+    ])
+    // All of it white, none picked out, with a soft shadow and no edge, in a tight Helvetica the app ships.
+    expect(white).toMatchObject({ textColor: '#FFFFFF', activeColor: '#FFFFFF', outlinePx: 0 })
+    expect(white.keyColor).toBeUndefined()
+    const face = fontInfo(white.fontFamily)
+    expect(face.family).toBe(white.fontFamily)
+    expect(GlobalFonts.has(face.family)).toBe(true)
+    // Its letters as close as theirs, as a share of the letters' size rather than of the cell libass sizes by.
+    expect((white.tracking ?? 0) * (face.winAscent + face.winDescent)).toBeCloseTo(-0.083, 3)
+    // A usual word is at full size, and a long one is still inside the margins as the face really draws it.
+    expect(fitFontPx(['community'], white, 1080)).toBe(white.fontSizePx)
+    const ctx = createCanvas(10, 10).getContext('2d')
+    for (const word of ['recommendations', 'commencement', 'misunderstandings', 'telecommunications']) {
+      const size = fitFontPx([word], white, 1080)
+      ctx.font = `${size / (face.winAscent + face.winDescent)}px "${face.family}"`
+      const wide = ctx.measureText(word).width + (word.length - 1) * (white.tracking ?? 0) * size
+      expect(wide, word).toBeLessThanOrEqual(1080 * 0.84)
+    }
   })
 
   it('ends each caption where a phrase does', () => {
@@ -150,6 +206,22 @@ describe('subtitle cues', () => {
     // A word too short to show still shows for a twentieth of a second, and stays its moment after.
     const blink = subtitleCues([{ text: 'a', startSec: 1, endSec: 1.01 }], 3)
     expect(blink[0].end).toBeCloseTo(1.01 + CAPTION_HOLD_SEC)
+  })
+
+  it('comes up with the new shot where a word starts within a blink of a cut, not a few frames into it', () => {
+    const line = [
+      { text: 'ceo.', startSec: 1, endSec: 2.5 },
+      { text: 'for', startSec: 2.54, endSec: 2.7 },
+      { text: 'some', startSec: 2.7, endSec: 3 },
+      { text: 'reason', startSec: 3.3, endSec: 3.6 }
+    ]
+    const cues = subtitleCues(onPictureCuts(line, [2.503, 3.1], 60), 1)
+    // On the frame the cut falls on (the 150th, at 2.5 s), and not on the one before it.
+    expect(subtitleAt(cues, 150 / 60)?.words[0].text).toBe('for')
+    expect(subtitleAt(cues, 149 / 60)?.words[0].text).toBe('ceo.')
+    // A word said well after a cut waits for its sound.
+    expect(cues[3].start).toBe(3.3)
+    expect(onPictureCuts(line, [], 60)).toBe(line)
   })
 
   it('picks the cue on screen as libass does, to the hundredth: from its start, up to its end', () => {
@@ -286,6 +358,24 @@ describe('long-form captions', () => {
     expect(long.activeColor).toBe(long.textColor)
     expect(long.outlinePx).toBeLessThan(short.outlinePx)
   })
+  it('sets a look measured from a channel’s long-form as it stands there, not by the long-form defaults', () => {
+    // The owner's tech captions (docs/research/tech-content.md): Montserrat Bold capitals 5.3% of the height, the
+    // baseline 0.90 down, a black edge a quarter of the capitals.
+    const spec = { ...DEFAULT_CAPTIONS, preset: 'tech', position: 'bottom' as const }
+    const long = captionStyleFor(spec, 1920, null, 1080)
+    const cap = 0.053 * 1080
+    expect(long.fontSizePx).toBe(Math.round((cap * (1.109 + 0.27)) / 0.7))
+    expect(long.outlinePx).toBe(Math.round(cap / 4))
+    // libass stands the line's box on the margin: the box's foot is the baseline plus the face's descent.
+    expect(long.positionFrac).toBeCloseTo(0.9 + (long.fontSizePx * 0.27) / 1.379 / 1080, 6)
+    expect(long.positionFrac).toBeGreaterThan(WIDE_POSITION_FRAC.bottom)
+    // Still, as every long-form look.
+    expect(long.activeColor).toBe(long.textColor)
+    // At the top it takes the long-form's own place.
+    expect(captionStyleFor({ ...spec, position: 'top' }, 1920, null, 1080).positionFrac).toBe(WIDE_POSITION_FRAC.top)
+    // A Short sets it by its width, as any look.
+    expect(captionStyleFor(spec, 1080, null, 1920).fontSizePx).toBe(113)
+  })
 })
 
 describe('subtitle layout', () => {
@@ -357,6 +447,71 @@ describe('subtitle layout', () => {
     expect(foot(over)).toBeLessThan(tall.height * 0.5)
     expect(foot(over)).toBeGreaterThan(tall.height * 0.45)
     expect(foot(before)).toBeGreaterThan(tall.height * 0.75)
+  })
+
+  it('sets the split look on the speaker under a strip of picture, under their chin where their face reaches past it', () => {
+    const doc = createDoc({
+      id: 'd',
+      title: 't',
+      source: { id: 's1', path: '/x.mp4', durationSec: 10, width: 1080, height: 1920, fps: 30 },
+      words: wordsFromTranscript(
+        [
+          { text: 'Twitch', startSec: 0.5, endSec: 0.9 },
+          { text: 'needs', startSec: 0.9, endSec: 1.3 },
+          { text: 'one.', startSec: 1.3, endSec: 1.6 },
+          { text: 'Discord', startSec: 3, endSec: 3.5 }
+        ],
+        's1'
+      )
+    })
+    const [first, second] = currentCut(doc).beats
+    const cut = applyOps(
+      currentCut(doc),
+      [
+        { op: 'captions', set: { on: true, preset: 'tech-split' } },
+        { op: 'treat', beats: [first.id], set: { frame: 'split', broll: { path: '/b.mp4', inSec: 0, muted: true, share: 0.33 } } },
+        { op: 'treat', beats: [second.id], set: { frame: 'broll', broll: { path: '/b.mp4', inSec: 0, muted: true } } }
+      ],
+      doc
+    ).cut
+    const resolved = resolveCut(cut, doc.words, doc.sources)
+    const said = (sits: Map<string, number>, text: string): number | undefined =>
+      sits.get(resolved.words.find((w) => w.text === text)!.id)
+    // The look's own height under the seam, a third of the way down: 0.33 + 0.67 x 0.4; over the picture filling the
+    // frame, high, as the reference has it.
+    const plain = captionSeams(cut, resolved.words)
+    expect(said(plain, 'needs')).toBeCloseTo(0.598, 3)
+    expect(said(plain, 'Discord')).toBe(0.34)
+    // A big face in a portrait take reaches to 0.7: the caption goes under it, a line and a little air lower.
+    const faces = [{ t: 1, faces: [{ x: 0.3, y: 0.5, w: 0.4, h: 0.2 }] }]
+    const low = captionSeams(cut, resolved.words, faces)
+    const line = (87 * 1.5 * 1.25) / 1920 + 0.012
+    expect(said(low, 'needs')).toBeCloseTo(0.7 + line, 3)
+    expect(said(low, 'Discord')).toBe(0.34)
+    // A face that ends over the look's own height leaves it there.
+    expect(said(captionSeams(cut, resolved.words, [{ t: 1, faces: [{ x: 0.3, y: 0.36, w: 0.4, h: 0.12 }] }]), 'needs')).toBeCloseTo(0.598, 3)
+    // Over the picture filling the frame, someone on a stage with their chin at 0.32: under it, as on a split.
+    const at = resolved.words.find((w) => w.text === 'Discord')!.outStart + 0.2
+    const stage = [{ t: at, faces: [{ x: 0.42, y: 0.16, w: 0.16, h: 0.16 }] }]
+    expect(said(captionSeams(cut, resolved.words, stage), 'Discord')).toBeCloseTo(0.32 + line, 3)
+    // A face clear of the caption's line, under it or off to the side, leaves it high.
+    expect(said(captionSeams(cut, resolved.words, [{ t: at, faces: [{ x: 0.4, y: 0.5, w: 0.2, h: 0.2 }] }]), 'Discord')).toBe(0.34)
+    expect(said(captionSeams(cut, resolved.words, [{ t: at, faces: [{ x: 0.85, y: 0.2, w: 0.1, h: 0.15 }] }]), 'Discord')).toBe(0.34)
+    // And a face seen only before the words are said does not move it.
+    expect(said(captionSeams(cut, resolved.words, [{ t: 0.5, faces: stage[0].faces }]), 'Discord')).toBe(0.34)
+  })
+
+  it('sets a tight look closer, its key word at its own size', () => {
+    const style = captionStyleFor({ ...DEFAULT_CAPTIONS, preset: 'tech-split', position: 'chest' }, tall.width)
+    const loose = layoutSubtitle(cueOf(['Twitch']), { ...style, tracking: undefined }, tall, fakeMeasurer())
+    const tight = layoutSubtitle(cueOf(['Twitch']), style, tall, fakeMeasurer())
+    const run = (l: typeof tight) => l.blocks[0].lines[0].runs[0]
+    // Six letters, each 0.06 of the size closer, as libass's Spacing sets them.
+    const spacing = Math.round(-0.06 * style.fontSizePx * 10) / 10
+    expect(run(tight).spacing).toBe(spacing)
+    expect(run(tight).width).toBeCloseTo(run(loose).width + 6 * spacing)
+    const key = layoutSubtitle({ ...cueOf(['Twitch']), words: [{ ...cueOf(['Twitch']).words[0], key: true }] }, style, tall, fakeMeasurer())
+    expect(run(key).spacing).toBe(Math.round(-0.06 * Math.round(style.fontSizePx * 1.5) * 10) / 10)
   })
 
   it('scales the word being said from its pen, which makes its line a taller cell', () => {
@@ -521,6 +676,11 @@ describe('plain one-word captions', () => {
     const said = ['So', 'religion', 'kills', 'people,', 'and', 'God', 'saves', 'people.', 'Religion', 'never', 'says?"', 'I', 'know.', '"And', 'Jesus', 'wept."']
     const shown = plainWords(said.map((text) => ({ text, startSec: 0, endSec: 0 }))).map((w) => w.text)
     expect(shown).toEqual(['so', 'religion', 'kills', 'people', 'and', 'God', 'saves', 'people', 'religion', 'never', 'says', 'I', 'know', 'and', 'Jesus', 'wept'])
+  })
+  it('keeps the capital of a name that starts a sentence, when it is written with one elsewhere', () => {
+    const said = ['I', 'tried', 'a', 'Pixel.', 'Pixel', 'phones', 'are', 'good.', 'The', 'Googlebook', 'is', 'not.']
+    const shown = plainWords(said.map((text) => ({ text, startSec: 0, endSec: 0 }))).map((w) => w.text)
+    expect(shown).toEqual(['I', 'tried', 'a', 'Pixel', 'Pixel', 'phones', 'are', 'good', 'the', 'Googlebook', 'is', 'not'])
   })
 })
 

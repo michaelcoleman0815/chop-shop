@@ -43,6 +43,7 @@ export type CutalongApi = Pick<
   | 'chooseLut'
   | 'sfxFiles'
   | 'findSounds'
+  | 'ownSounds'
   | 'readSound'
   | 'onCutProgress'
   | 'findClips'

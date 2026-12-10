@@ -376,7 +376,7 @@ export function mosaic(p: Pixels, block: number): Pixels {
       for (let c = 0; c < 4; c++) {
         let sum = 0
         for (let y = by; y < by + bh; y++) for (let x = bx; x < bx + bw; x++) sum += p.data[(y * w + x) * 4 + c]
-        const v = c === 3 ? 255 : Math.floor((sum + (n >> 1)) / n)
+        const v = c === 3 ? 255 : Math.floor(sum / n)
         for (let y = by; y < by + bh; y++) for (let x = bx; x < bx + bw; x++) out.data[(y * w + x) * 4 + c] = v
       }
     }
@@ -385,6 +385,28 @@ export function mosaic(p: Pixels, block: number): Pixels {
 }
 
 // ---------- Masks into place ----------
+
+/** Where the head over a split's seam fades in and is solid, in the cut-out's own 0 to 255 (firmEdge). */
+export const HEAD_EDGE = [120, 180] as const
+/** Where a graphic in the strip behind that head is cut away (firmEdge): only where the head is already solid. */
+export const BEHIND_EDGE = [180, 245] as const
+
+/**
+ * The cut-out's edge drawn in and firmed: a mask made small and brought up to the frame is soft for some pixels round
+ * the hair, and over a dark picture its outer part shows the wall behind as a pale rim. What is under `lo` is dropped
+ * and what is over `hi` is solid, the rest spread between. The head over a split's seam is drawn through it at
+ * HEAD_EDGE (main/pop-render); a graphic in the strip behind the head, drawn over the finished picture, is cut by it at
+ * BEHIND_EDGE (cutoutView), which opens only where the head under it is solid, so at the edge the graphic meets the
+ * hair alone and none of the strip's footage under the graphic shows through between them.
+ */
+export function firmEdge(mask: Mask, [lo, hi]: readonly [number, number] = HEAD_EDGE): Mask {
+  const data = new Uint8Array(mask.data.length)
+  for (let i = 0; i < data.length; i++) {
+    const v = mask.data[i]
+    data[i] = v <= lo ? 0 : v >= hi ? 255 : Math.round(((v - lo) * 255) / (hi - lo))
+  }
+  return { ...mask, data }
+}
 
 /**
  * A mask drawn into a frame: the window `src` of the mask (in its own

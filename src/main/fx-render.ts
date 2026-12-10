@@ -42,6 +42,8 @@ export interface CutFxInput {
   workDir: string
   /** The cut-outs Vision made of the recordings (main/cutout); none off a Mac. */
   tracks?: CutoutTrack[]
+  /** The edit's own files, for where a cutaway sits in the frame (a spot blur on one). */
+  assets?: { path: string; width: number | null; height: number | null }[]
   onProgress?: (fraction: number) => void
   signal?: AbortSignal
 }
@@ -79,7 +81,7 @@ export async function loadMasks(tracks: CutoutTrack[]): Promise<LoadedMasks> {
 
 /** The scene a cut's effects make, with whatever cut-outs there are. */
 export function fxSceneFor(
-  input: Pick<CutFxInput, 'cut' | 'resolved' | 'words' | 'sources' | 'tracks'>,
+  input: Pick<CutFxInput, 'cut' | 'resolved' | 'words' | 'sources' | 'tracks' | 'assets'>,
   size: { width: number; height: number },
   fps: number
 ): FxScene {
@@ -91,7 +93,8 @@ export function fxSceneFor(
     sources: input.sources,
     size,
     fps,
-    cutouts: (start, end) => cutoutsDuring(input.cut, input.resolved, input.sources, tracks, start, end)
+    cutouts: (start, end) => cutoutsDuring(input.cut, input.resolved, input.sources, tracks, start, end),
+    assets: input.assets
   })
 }
 
@@ -238,7 +241,7 @@ export function shiftFrame(s: { dx: Int16Array; dy: Int16Array } | undefined, w:
   return out
 }
 
-interface Encoder {
+export interface Encoder {
   path: string
   write(frame: Buffer): Promise<void>
   end(): Promise<void>
@@ -246,7 +249,7 @@ interface Encoder {
 }
 
 /** An ffmpeg encode fed raw RGBA frames: lossless FFV1 in gbrp, or QuickTime Animation with straight alpha. */
-function encoder(
+export function encoder(
   ffmpeg: string,
   path: string,
   width: number,

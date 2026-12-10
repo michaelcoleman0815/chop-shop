@@ -5,22 +5,27 @@ import {
   currentCut,
   frameAt,
   jumpZooms,
+  operatorZooms,
+  beatMove,
+  shotTransform,
   lookMatrix,
   pictureSpan,
   pieceFraming,
   pieceTime,
   resolveCut,
+  stackRects,
   svgColourMatrix,
   windowShare,
   type EditDoc
 } from '../../../../shared/edit'
-import { buildScene, designSize, shutterFor, themeFrom } from '../../../../shared/motion'
+import { buildScene, designSize, shutterFor, splitUnder, themeFrom } from '../../../../shared/motion'
 import { outputRate } from '../../../../shared/fx/apply'
 import { captionSits, captionStyleFor, shownWords, styleCues, subtitleAt, subtitleWords, wordSpeakers } from '../../../../shared/subtitles'
 import type { Brand } from '../../../../shared/brand'
 import { api } from '../api'
 import { MotionCanvas } from './MotionCanvas'
 import { Subtitles } from './Subtitles'
+import { cropBackground } from './StackPicture'
 
 /**
  * A clip as its edit shows it at one moment, for its card: the recording's frame
@@ -67,6 +72,8 @@ export function ClipStill({
       }),
     [cut, resolved, doc.words, doc.sources, doc.assets, brand]
   )
+  // What the captions stay over, under the subtitles; the rest over them, as the export lays them.
+  const parts = useMemo(() => splitUnder(scene), [scene])
   const captionStyle = useMemo(
     () => captionStyleFor(cut.captions, scene.size.width, brand.autoApply ? brand.colors : null, scene.size.height),
     [cut.captions, scene.size.width, brand]
@@ -93,18 +100,34 @@ export function ClipStill({
 
   // Framed as the editor's deck frames it (screens/Editor Deck): the box, the punch-in and the follow.
   const frameWhole = ASPECT[cut.aspect] ?? 9 / 16
-  const boxed = cut.box && t && t.frame === 'speaker' && !t.camera && !t.broll && !t.grid && !t.angle ? cut.box : null
+  // A punch-in the edit's camera runs is part of the shot (edit/operator): the beat moves nothing of its own.
+  const own = beatMove(cut, t)
+  const plainSpeaker = !!t && t.frame === 'speaker' && !own && !t.broll && !t.grid && !t.angle
+  // A streamer's Short (edit/stack): the camera's crop over the game's, as the export stacks them.
+  const stack =
+    cut.stack && plainSpeaker && source && source.id === cut.stack.source && source.width > 0 && source.height > 0
+      ? { top: cut.stack.top, ...stackRects(cut.stack, source, { width: 1080, height: Math.round(1080 / (ASPECT[cut.aspect] ?? 9 / 16)) }) }
+      : null
+  const boxed = !stack && cut.box && plainSpeaker ? cut.box : null
   const frameAspect = boxed ? boxed.aspect : frameWhole
   const jumps = useMemo(() => jumpZooms(cut, resolved, doc.sources), [cut, resolved, doc.sources])
+  const shots = useMemo(() => operatorZooms(cut, resolved, doc.sources), [cut, resolved, doc.sources])
   const zoom = (t?.zoom ?? 1) * (at >= 0 ? (jumps[at] ?? 1) : 1)
-  const framing = piece && t && !t.camera ? pieceFraming(cut, t, piece, source?.subject) : null
+  const framing = piece && t && !own ? pieceFraming(cut, t, piece, source?.subject) : null
+  // The edit's camera over the speaker's shot at this moment, as the editor's deck shows it (edit/operator).
+  const shot = at >= 0 && piece && !own ? shots[at] : null
+  const moved = shot && piece ? shotTransform(shot, time - pictureSpan(piece).outStart, zoom) : null
   const picture: CSSProperties = {
     objectPosition:
       framing && piece && source
         ? `${windowShare(frameAt(framing, time - pictureSpan(piece).outStart), source, frameAspect) * 100}% 50%`
         : undefined,
-    transform: zoom > 1.001 ? `scale(${zoom})` : undefined,
-    transformOrigin: zoom > 1.001 && t?.zoomAt !== undefined ? `50% ${t.zoomAt * 100}%` : undefined
+    transform: moved ? moved.transform : zoom > 1.001 ? `scale(${zoom})` : undefined,
+    transformOrigin: moved
+      ? moved.transformOrigin
+      : zoom > 1.001 && t?.zoomAt !== undefined
+        ? `50% ${t.zoomAt * 100}%`
+        : undefined
   }
   let area: CSSProperties = { inset: 0 }
   if (boxed) {
@@ -151,13 +174,30 @@ export function ClipStill({
         className="cl-still-picture"
         style={{ position: 'absolute', overflow: 'hidden', ...area, ...(matrix ? { filter: `url(#${grade})` } : {}) }}
       >
-        {src && <img src={src} alt="" draggable={false} style={picture} onLoad={onReady} />}
+        {src && !stack && <img src={src} alt="" draggable={false} style={picture} onLoad={onReady} />}
+        {src && stack && (
+          <>
+            <img src={src} alt="" draggable={false} style={{ display: 'none' }} onLoad={onReady} />
+            <span style={{ position: 'absolute', left: 0, right: 0, top: 0, height: `${stack.top * 100}%`, ...cropBackground(src, stack.cam) }} />
+            <span style={{ position: 'absolute', left: 0, right: 0, bottom: 0, top: `${stack.top * 100}%`, ...cropBackground(src, stack.game) }} />
+          </>
+        )}
       </span>
       {size.w > 0 && (
         <>
+          {parts.under && (
+            <MotionCanvas
+              scene={parts.under}
+              assets={doc.assets}
+              time={time}
+              width={size.w}
+              height={size.h}
+              shutter={shutterFor(outputRate(doc.sources[0]?.fps ?? 30))}
+            />
+          )}
           <Subtitles cue={cue} style={captionStyle} frame={scene.size} time={time} width={size.w} height={size.h} />
           <MotionCanvas
-            scene={scene}
+            scene={parts.over}
             assets={doc.assets}
             time={time}
             width={size.w}

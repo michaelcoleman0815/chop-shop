@@ -187,6 +187,21 @@ describe.skipIf(!FFMPEG)('sound effects', () => {
     expect(Math.abs(peak + 7)).toBeLessThan(0.8)
   })
 
+  it('plays one stroke of a long recording: from where it starts to where it stops, and nothing after', async () => {
+    // A tone that never stops, as a page of writing or an engine does, and half a second of it wanted.
+    const own = join(dir, 'writing.wav')
+    ffmpegRun(ffmpeg, ['-f', 'lavfi', '-i', "aevalsrc=exprs='0.5*sin(2*PI*900*t)':s=48000:d=12", own])
+    const { peakDb } = await readSound(ffmpeg, own)
+    const word = doc.words[6]
+    const add = { path: own, name: 'writing', word: word.id, leadSec: 10, playSec: 0.5, peakDb, gainDb: -13 }
+    const { out, cut } = await render([{ op: 'sfx', beats: ['b2'], add }], 'part')
+    const at = resolveCut(cut, doc.words, doc.sources).words.find((w) => w.id === word.id)!.outStart
+    // At the level asked for, 20 dB under full scale at its loudest (a sine's mean is 3 dB under its peak).
+    expect(Math.abs(meanLevel(ffmpeg, out, at + 0.1, 0.25) + 23)).toBeLessThan(0.8)
+    expect(meanLevel(ffmpeg, out, at - 0.12, 0.1)).toBeLessThan(-60)
+    expect(meanLevel(ffmpeg, out, at + 0.53, 0.3)).toBeLessThan(-60)
+  })
+
   it('peaks one of their whooshes on the cut, and ends one of their risers on it, as the planner picks them', async () => {
     // A library as a person keeps it: a whoosh with silence before it and its loudest a third of the way in, and
     // a riser swelling to its end. Each is read, chosen and planned as a real one is.
@@ -215,6 +230,14 @@ describe.skipIf(!FFMPEG)('sound effects', () => {
     // Loud right up to the cut, and gone after it.
     expect(Math.abs(loudestAt(ffmpeg, out, b4 - 1.4, b4 + 0.4) - b4)).toBeLessThan(0.06)
     expect(meanLevel(ffmpeg, out, b4 + 0.1, 0.2)).toBeLessThan(-60)
+    // Each peaks 20 dB down in the export itself, whatever the file's own level: these are one-channel files, which
+    // come out 3 dB quieter in each side, and are measured so.
+    for (const b of [b2, b4]) {
+      const part = join(dir, `peak-${b === b2 ? 'whoosh' : 'riser'}.wav`)
+      ffmpegRun(ffmpeg, ['-ss', String(b - 0.5), '-t', '0.9', '-i', out, '-vn', part])
+      const facts = await readSound(ffmpeg, part)
+      expect(Math.abs(facts.peakDb + 20)).toBeLessThan(0.7)
+    }
   })
 
   it('keeps a word’s sound where graphics hold the word out of the subtitles', async () => {

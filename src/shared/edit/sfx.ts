@@ -41,6 +41,10 @@ export const SfxSchema = z
     name: z.string().max(80).optional(),
     /** On this word of the beat; absent, on the beat's own moment: where its picture comes in. */
     word: z.string().optional(),
+    /** How far after that moment it lands, in seconds: where a graphic's part lands between two words. */
+    offsetSec: z.number().min(-3).max(3).optional(),
+    /** The graphic it sounds for (a motion id), so it goes when the graphic does (presets/appear). */
+    motion: z.string().max(16).optional(),
     /** Louder or quieter than the sound's usual level, in dB. */
     gainDb: z.number().min(-30).max(12).optional(),
     /** A file's silence before the sound starts, skipped so it lands on its moment. */
@@ -49,6 +53,8 @@ export const SfxSchema = z
     peakDb: z.number().min(-120).max(0).optional(),
     /** How far into a file's sound (past its silence) the moment falls: a whoosh's loudest point, a riser's end. */
     landSec: z.number().min(0).max(30).optional(),
+    /** How much of a file plays, from past its silence: one pen stroke of a page of writing. Absent, all of it. */
+    playSec: z.number().min(0.02).max(60).optional(),
     /** Which made sound a file stands in for, so "never use whooshes" covers their own whooshes as well. */
     as: z.enum(SFX_KINDS).optional()
   })
@@ -63,7 +69,12 @@ export interface PlacedSfx {
   atSec: number
   startSec: number
   trimSec: number
+  /** How much of the file plays from there; absent, the rest of it. */
+  playSec?: number
 }
+
+/** How a part of a file comes in and goes out, in seconds, so it never clicks where it was taken from. */
+export const EXCERPT_FADES = { in: 0.004, out: 0.06 } as const
 
 /** A sound in a few words: "a whoosh", "Boom". */
 export const sfxName = (s: Sfx): string => (s.kind ? SFX_INFO[s.kind].label : (s.name ?? 'your sound'))
@@ -73,7 +84,8 @@ export const sfxName = (s: Sfx): string => (s.kind ? SFX_INFO[s.kind].label : (s
  * transition it comes in with, or where its picture starts; a word's is
  * where it starts. A sound that would start before the video does starts
  * with it, its beginning trimmed, so a riser into the first beat still ends
- * on time. Sounds on beats or words that are gone drop out.
+ * on time. Sounds on beats or words that are gone drop out, and so does a
+ * part of a file that would be over before the video starts.
  */
 export function placeSfx(
   beats: { id: string; sfx?: Sfx[] }[],
@@ -91,14 +103,20 @@ export function placeSfx(
   const out: PlacedSfx[] = []
   for (const beat of beats) {
     for (const sfx of beat.sfx ?? []) {
-      const moment = sfx.word ? words.get(sfx.word) : (into.get(beat.id) ?? at.get(beat.id))
-      if (moment === undefined) continue
+      const on = sfx.word ? words.get(sfx.word) : (into.get(beat.id) ?? at.get(beat.id))
+      if (on === undefined) continue
+      const moment = Math.max(0, on + (sfx.offsetSec ?? 0))
       const len = sfx.kind ? SFX_INFO[sfx.kind].sec : lengthOf(sfx)
       const lands = sfx.kind ? SFX_INFO[sfx.kind].lands : 'start'
       const lead = sfx.kind ? (lands === 'peak' ? len / 2 : lands === 'end' ? len : 0) : (sfx.landSec ?? 0)
       const start = moment - lead
       const trimSec = Math.max(0, -start) + (sfx.leadSec ?? 0)
-      out.push({ sfx, beat: beat.id, atSec: moment, startSec: Math.max(0, start), trimSec })
+      const playSec = sfx.kind || sfx.playSec === undefined ? undefined : sfx.playSec - Math.max(0, -start)
+      if (playSec !== undefined && playSec <= 0) continue
+      out.push({
+        ...{ sfx, beat: beat.id, atSec: moment, startSec: Math.max(0, start), trimSec },
+        ...(playSec === undefined ? {} : { playSec })
+      })
     }
   }
   return out.sort((a, b) => a.startSec - b.startSec)

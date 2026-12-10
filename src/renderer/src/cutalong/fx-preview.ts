@@ -107,7 +107,8 @@ export function useFxScene(doc: EditDoc, resolved: Resolved): { scene: FxScene |
       sources: doc.sources,
       size: design,
       fps: outputRate(first.fps ?? 30),
-      cutouts: (a, b) => cutoutsDuring(cut, resolved, doc.sources, tracks ?? [], a, b)
+      cutouts: (a, b) => cutoutsDuring(cut, resolved, doc.sources, tracks ?? [], a, b),
+      assets: doc.assets
     })
     // The cut's effects, the cut-outs and the timing are what the scene is made of.
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -84,10 +84,33 @@ describe('graphics glide', () => {
           if (share === null) continue
           checked++
           // A card sliding in from off the frame may cover what Ali Abdaal's do; everything else stays near Jordan Welch's.
-          const offFrame = (tpl.kind === 'screenshot' && style === 'slide') || (tpl.kind === 'video-cards' && style === 'list')
+          // So may the owner's article page coming up from below (docs/research/tech-content.md: 0.145 of the height in
+          // a 60th, under heavy motion blur).
+          // So may a name card's own room coming down from over the frame's top, as a split's strip slides (edit/slide):
+          // 0.124 of a vertical frame's width in a 30th, at the middle of its 0.4 s.
+          const offFrame =
+            (tpl.kind === 'named' && style !== 'person') ||
+            (tpl.kind === 'screenshot' && style === 'slide') ||
+            (tpl.kind === 'video-cards' && style === 'list') ||
+            (tpl.kind === 'article' && style === 'slide')
+          // A pop on the chest grows from nothing under motion blur, as the owner's do: their RAM reaches 0.6 of its
+          // size in a 30th and their CapCut icon 0.64. On a vertical frame the same thing is a bigger share of the
+          // narrower width.
+          // So do the "+$X" on Linus's running total (0.26 of its width to 1.0 in two 60ths, to 1.16 in four) and Matt
+          // Wolfe's big number opening out of a flat streak (to full height in four 30ths, 0.66 to 1.08 wide in six).
+          // Dave2D's benchmark tracks open across 0.65 of the frame in under half a second, their ends up to 117 px a
+          // frame at 60 fps on a 1080p board (0.061 of its width, 0.12 a 30 fps frame).
+          const fromNothing =
+            tpl.kind === 'pop' ||
+            tpl.kind === 'subscribe' ||
+            tpl.kind === 'chart' ||
+            (tpl.kind === 'badge' && (style === 'total' || style === 'number'))
           // Stop-motion collage moves in big poses on purpose: Deep End's guest rises 55% of the way in one pose.
           const stopMotion = tpl.kind === 'end-card' && style === 'collage'
-          const most = stopMotion ? 0.3 : offFrame ? 0.15 : 0.09
+          // The owner's grey card comes up from the foot of a wide frame 0.31 of the way in its first 30th, under heavy
+          // motion blur (Googlebook 0:32): about 0.153 of the width.
+          const greyCard = tpl.kind === 'footage'
+          const most = stopMotion ? 0.3 : greyCard ? 0.16 : offFrame || fromNothing ? 0.15 : 0.09
           if (share > most) over.push(`${tpl.kind}${style ? `:${style}` : ''} ${(share * 100).toFixed(1)}%`)
         }
       }

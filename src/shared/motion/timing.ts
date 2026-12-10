@@ -1,4 +1,4 @@
-import { indexWords, type Resolved, type ResolvedBeat, type ResolvedWord, type WordIndex } from '../edit/resolve'
+import { indexWords, pictureSpan, type Resolved, type ResolvedBeat, type ResolvedWord, type WordIndex } from '../edit/resolve'
 import type { Cut, Word } from '../edit/schema'
 import { parseAnchor, parseLength } from './schema'
 
@@ -17,6 +17,13 @@ export interface Timeline {
   index: WordIndex
   /** Source positions each cut beat covers, for finding a struck word's beat. */
   ranges: { id: string; a: number; b: number }[]
+  /**
+   * Where the picture cuts from one beat to the next, in output seconds: each beat's start, or where a J or L cut
+   * moved its picture's (edit/resolve). Without it, the beats' starts.
+   */
+  cuts?: number[]
+  /** The export's frame rate, when drawn for one (SceneInput.fps). */
+  fps?: number
 }
 
 export function timelineFor(cut: Cut, resolved: Resolved, words: Word[]): Timeline {
@@ -33,7 +40,11 @@ export function timelineFor(cut: Cut, resolved: Resolved, words: Word[]): Timeli
     words: new Map(resolved.words.map((w) => [w.id, w])),
     beats: new Map(resolved.beats.map((b) => [b.id, b])),
     index,
-    ranges
+    ranges,
+    cuts: resolved.beats.map((b) => {
+      const first = resolved.pieces.find((p) => p.beat === b.id)
+      return first ? pictureSpan(first).outStart : b.outStart
+    })
   }
 }
 

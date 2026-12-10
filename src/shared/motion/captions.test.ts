@@ -1,6 +1,8 @@
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas'
 import { fileURLToPath } from 'url'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { splitSits } from './captions'
+import { textWidth } from './templates/measure'
 import { commit, createDoc, currentCut, resolveCut, wordsFromTranscript, type EditDoc } from '../edit'
 import { describePlan, CAPTION_STYLE_PRESETS, planStyle } from '../presets'
 import {
@@ -10,6 +12,8 @@ import {
   designSize,
   drawsCaptions,
   frameFor,
+  GAMING_COLOUR,
+  GAMING_POP,
   hierarchyPages,
   MOTION_FONTS,
   OTHER_VOICE,
@@ -62,6 +66,18 @@ function docWith(aspect: 'vertical' | 'wide', ops: unknown[] = [], script = SCRI
   )
   expect(r.rejected).toEqual([])
   return r.doc
+}
+
+/** "So it looks like the ... worst player is ... Luke": a line with two pauses in it, as a streamer says it. */
+function createPausedDoc(): EditDoc {
+  const said: [string, number][] = [
+    ['So', 0.5], ['it', 0.7], ['looks', 0.9], ['like', 1.15], ['the', 1.35],
+    ['worst', 2.3], ['player', 2.55], ['is', 2.85], ['Luke.', 3.9]
+  ]
+  const words = said.map(([text, t]) => ({ text, startSec: t, endSec: t + 0.18 }))
+  const source = { id: 's1', path: '/take.mov', durationSec: 5, width: 1920, height: 1080, fps: 30 }
+  const doc = createDoc({ id: 'd', title: 't', source, words: wordsFromTranscript(words, 's1') })
+  return commit(doc, [{ op: 'aspect', aspect: 'wide' }, { op: 'captions', set: { on: true, preset: 'gaming', position: 'bottom', wordsPerScreen: 2 } }], 'x').doc
 }
 
 function sceneOf(doc: EditDoc, faces?: FaceSample[], emphasis?: Record<string, number>): MotionScene {
@@ -285,6 +301,92 @@ describe('hierarchy captions', () => {
     }
   })
 
+  it('draws the gaming look big at the foot of a wide frame, filled in each beat’s player’s colour, popping in', () => {
+    const plain = docWith('wide', [{ op: 'captions', set: { on: true, preset: 'gaming', position: 'bottom', wordsPerScreen: 2 } }])
+    const first = currentCut(plain).beats[0].id
+    const doc = commit(plain, [{ op: 'treat', beats: [first], set: { player: { color: '#E5484D', cam: null } } }], 'x').doc
+    const scene = sceneOf(doc)
+    const pages = scene.layers.filter((l): l is TextLayer => l.kind === 'text')
+    expect(pages.length).toBeGreaterThan(2)
+    const { height } = scene.size
+    for (const page of pages) {
+      // A word or two (three where two would leave it hanging), centred 89% down, big: gaming edits are the
+      // owner's exception to small wide captions.
+      expect(page.text.split(' ').length).toBeLessThanOrEqual(3)
+      // Its middle, where it is anchored.
+      // Jelly's: its middle 85.1% down, capitals 7.0% of the height, filled in the colour, outlined in white over a
+      // hard grey drop.
+      expect(page.transform?.y as number).toBeCloseTo(height * 0.851, -1)
+      // In heavy rounded Lilita One, the nearest open face to his; its capitals 0.7 of its size.
+      expect(page.font.family).toBe('Lilita One')
+      expect(page.font.size * 0.7).toBeCloseTo(height * 0.0704, 0)
+      expect(page.stroke?.color).toBe('#FFFFFF')
+      expect(page.stroke?.width).toBeCloseTo(height * 0.0704 * 0.112, 1)
+      expect(page.effects?.shadow).toEqual({ color: '#B7B7B7', blur: 0, y: expect.closeTo(height * 0.0704 * 0.105, 1) })
+      expect(page.effects?.glow).toBeUndefined()
+      // Jelly's pop, frame by frame at 60: on at 80% for two frames, 120% by the 8th, its size by the 16th.
+      const keys = (page.transform?.scale as { keys: { t: number; v: number }[] }).keys
+      expect(keys.map((k) => Math.round(k.t * 60))).toEqual(GAMING_POP.map((_, i) => i))
+      expect(keys[0].v).toBe(0.8)
+      expect(keys[1].v).toBe(0.8)
+      expect(Math.max(...keys.map((k) => k.v))).toBeCloseTo(1.2, 2)
+      expect(keys.findIndex((k) => k.v === Math.max(...keys.map((x) => x.v)))).toBe(8)
+      expect(keys[keys.length - 1]).toEqual({ t: 16 / 60, v: 1 })
+      // Held a 60th each, so a page starting part-way through a frame still shows his frames in turn.
+      expect(keys.slice(0, -1).every((k) => (k as { ease?: string }).ease === 'hold')).toBe(true)
+    }
+    // The first beat's player's colour on its pages; the default elsewhere.
+    const resolved = resolveCut(currentCut(doc), doc.words, doc.sources)
+    const firstEnds = Math.max(...resolved.words.filter((w) => w.beat === first).map((w) => w.outEnd))
+    expect(pages[0].fill).toBe('#E5484D')
+    expect(pages.filter((p) => p.start > firstEnds).every((p) => p.fill === GAMING_COLOUR)).toBe(true)
+  })
+
+  it('sets gaming pages at the line’s joints: no fillers or stammers, and none left hanging on “the” or “is”', () => {
+    const script =
+      'So it looks like the worst player is is um Luke. He’s the only one with a neutral KD. And then we should get a free kill.'
+    const doc = docWith('wide', [{ op: 'captions', set: { on: true, preset: 'gaming', position: 'bottom', wordsPerScreen: 2 } }], script)
+    const pages = sceneOf(doc).layers.filter((l): l is TextLayer => l.kind === 'text').map((l) => l.text)
+    const all = pages.join(' ')
+    expect(all).not.toMatch(/\bum\b/i)
+    expect(all.match(/\bis\b/gi)?.length).toBe(1)
+    const hanging = /\b(the|a|is|of|and|to|he’s|i’m|with)$/i
+    for (const page of pages) expect(page, pages.join(' | ')).not.toMatch(hanging)
+    for (const page of pages) expect(page.split(' ').length).toBeLessThanOrEqual(3)
+    // A pause inside a line ("like the ... worst player") does not leave "the" hanging either.
+    const paused = createPausedDoc()
+    const pausedPages = sceneOf(paused).layers.filter((l): l is TextLayer => l.kind === 'text').map((l) => l.text)
+    for (const page of pausedPages.slice(0, -1)) expect(page, pausedPages.join(' | ')).not.toMatch(hanging)
+  })
+
+  it('moves a gaming page off a face at the foot, beside it, or to the top when the foot has no room', () => {
+    const doc = docWith('wide', [{ op: 'captions', set: { on: true, preset: 'gaming', position: 'bottom', wordsPerScreen: 2 } }])
+    const through = (face: { x: number; y: number; w: number; h: number }): FaceSample[] =>
+      Array.from({ length: 40 }, (_, i) => ({ t: i * 0.5, faces: [face] }))
+    // A streamer's camera low and left of the middle, as in a stream's own view.
+    const low = { x: 0.3, y: 0.62, w: 0.2, h: 0.36 }
+    const beside = sceneOf(doc, through(low))
+    const { width, height } = beside.size
+    const placed = beside.layers.filter((l): l is TextLayer => l.kind === 'text')
+    let besideIt = 0
+    for (const page of placed) {
+      const x = page.transform?.x as number
+      const y = page.transform?.y as number
+      const half = (textWidth(page.text, page.font.family, page.font.size, page.font.uppercase ?? false) * 1.1) / 2
+      const clear = x - half >= (low.x + low.w) * width || x + half <= low.x * width
+      // Beside the face at the foot where the page fits there; at the top where it does not.
+      if (Math.abs(y - height * 0.851) < 2) {
+        expect(clear, page.text).toBe(true)
+        besideIt++
+      } else expect(y).toBeCloseTo(height * 0.149, -1)
+    }
+    expect(besideIt).toBeGreaterThan(0)
+    // A face snapped in on, filling the foot.
+    const filled = sceneOf(doc, through({ x: 0.05, y: 0.45, w: 0.9, h: 0.55 }))
+    for (const page of filled.layers.filter((l): l is TextLayer => l.kind === 'text'))
+      expect(page.transform?.y as number).toBeCloseTo(height * 0.149, -1)
+  })
+
   it('never stands higher than the foot of a wide frame, whatever look it wears or place it is asked for', () => {
     const faces: FaceSample[] = [{ t: 0, faces: [{ x: 0.4, y: 0.18, w: 0.18, h: 0.34 }] }]
     for (const preset of ['hierarchy', 'boxed', 'pop'])
@@ -447,6 +549,23 @@ describe('hierarchy captions', () => {
     // Pages elsewhere stay on the chest.
     const rest = pages.filter((p) => !onSplit.includes(p))
     for (const p of rest) expect(p.transform?.y as number).toBeGreaterThan(0.55 * scene.size.height)
+  })
+
+  it('holds one line over cutaways in an edit with no splits, lower only off a chin, and gives way where there are splits', () => {
+    const beat = (id: string, frame: string): { id: string; treatment: { frame: string; broll: { share?: number } | null } } => ({
+      id,
+      treatment: { frame, broll: frame === 'speaker' ? null : {} }
+    })
+    const captions = { preset: 'split-white', position: 'chest' as const }
+    const words = ['b1', 'b2', 'b3'].map((b, i) => ({ id: `w${i}`, beat: b, outStart: i, outEnd: i + 0.8 }))
+    const face = (t: number, y: number, h: number): { t: number; faces: { x: number; y: number; w: number; h: number }[] } => ({ t, faces: [{ x: 0.35, y, w: 0.3, h }] })
+    const plain = { captions, beats: [beat('b1', 'speaker'), beat('b2', 'broll'), beat('b3', 'broll')] }
+    // The letters' tops are 0.58 down. A chin at 0.57 is clear of them; one at 0.63 is across them.
+    const sits = splitSits(plain, words, [face(1.4, 0.3, 0.27), face(2.4, 0.3, 0.33)])
+    expect(sits.has('w1')).toBe(false)
+    expect(sits.get('w2')).toBeGreaterThan(0.66)
+    const split = { captions, beats: [beat('b1', 'split'), beat('b2', 'broll'), beat('b3', 'broll')] }
+    expect(splitSits(split, words).get('w1')).toBe(0.3455)
   })
 
   it('waits while a card holds the screen, and comes back over a backdrop in the middle', () => {

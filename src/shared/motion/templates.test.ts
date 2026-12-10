@@ -535,6 +535,53 @@ describe('kinetic title', () => {
     expect(smarter.slice(1).map((l) => l.spans!.map((sp) => sp.text).join(''))).toEqual(['smarter', 'than me.'])
   })
 
+  it('sets the tiers as one block centred in a Short, fading in together and cut out', () => {
+    const op = { op: 'motion-add', kind: 'title', from: 'w1', to: '3s', style: 'tiers', text: ['touchscreen*', 'MacBook', 'Pro'] }
+    const scene = sceneOf(docWith('vertical', [op], QUOTE))
+    const item = scene.items[0]
+    const [small, mark, middle, big] = item.layers as TextLayer[]
+    expect(item.layers).toHaveLength(4)
+    // A small red serif line, its asterisk raised; the white grotesque; the huge red caps.
+    expect([small.text, mark.text, middle.text, big.text]).toEqual(['touchscreen', '*', 'MacBook', 'PRO'])
+    expect([small.fill, middle.fill, big.fill]).toEqual(['#FD2E00', '#FFFFFF', '#FD2E00'])
+    expect((mark.transform!.y as number) < (small.transform!.y as number)).toBe(true)
+    // One left edge, the block across 0.65 of the width and centred on it: as the reference's 190 to 889.
+    const x0 = small.transform!.x as number
+    expect(middle.transform!.x).toBe(x0)
+    expect(big.transform!.x).toBe(x0)
+    expect(x0).toBeGreaterThan(160)
+    expect(x0).toBeLessThan(220)
+    // Each line under the last, the big one the biggest.
+    const ys = [small, middle, big].map((l) => l.transform!.y as number)
+    expect(ys[0] < ys[1] && ys[1] < ys[2]).toBe(true)
+    expect(big.font.size).toBeGreaterThan(middle.font.size)
+    expect(middle.font.size).toBeGreaterThan(small.font.size)
+    // All of it fading in over 0.75 s, linear, with no way out but the cut.
+    for (const l of item.layers as TextLayer[]) expect(l.animators).toEqual([{ by: 'line', delay: 0, duration: 0.75, ease: 'linear', from: { opacity: 0 } }])
+    const settled = draw(scene, item.start + 1.2)
+    expect(settled.lit(0, ys[2] - 200, 1080, 200)).toBeGreaterThan(8000)
+    expect(edgeInk(scene, item.start + 1.2)).toBe(0)
+    expect(draw(scene, item.end).lit(0, 0, 1080, 1920)).toBe(0)
+  })
+
+  it('sets the tiers under the face when the speaker leans up into them while they are up', () => {
+    // The Twitch Short, 8 December 2026: clear of the face as it landed, then on the eyes once they leaned in.
+    const op = { op: 'motion-add', kind: 'title', from: 'w1', to: '3s', style: 'tiers', text: ['new*', 'Twitch', 'CEO'] }
+    const doc = docWith('vertical', [op], QUOTE)
+    const low = { x: 0.43, y: 0.42, w: 0.26, h: 0.145 }
+    const leaning = { x: 0.26, y: 0.288, w: 0.43, h: 0.24 }
+    const topOf = (faces: { t: number; faces: (typeof low)[] }[]): number => {
+      const [small] = sceneOf(doc, faces as never).items[0].layers as TextLayer[]
+      return small.transform!.y as number
+    }
+    const still = Array.from({ length: 8 }, (_, i) => ({ t: i / 2, faces: [low] }))
+    const leans = still.map((s) => (s.t >= 1 ? { ...s, faces: [leaning] } : s))
+    // Sat back the whole time, the face stays under the block at the top.
+    expect(topOf(still)).toBeLessThan(1920 * 0.2)
+    // Leaning in a second after it lands, it goes under the lowest the face came, from the start.
+    expect(topOf(leans)).toBeGreaterThan((0.42 + 0.145) * 1920)
+  })
+
   it('keeps a long keyword wholly hidden until it slides out from behind its own edge', () => {
     // One long word in a Short: started less than its own width back, its tail showed before it moved.
     const said = 'The one setting that matters most is EXPOSURE and nothing else at all.'
@@ -1545,6 +1592,14 @@ describe('graphics on paper, as Ali Abdaal explains an idea', () => {
     // The keyword line is huge, the lead-in line smaller, both centred.
     expect(texts[1].font.size).toBeGreaterThan(texts[0].font.size * 1.8)
     expect(texts.every((t) => t.align === 'center')).toBe(true)
+  })
+
+  it('has the objects cut out over a spec card, for its wash to leave the product', () => {
+    const doc = docWith('wide', [{ op: 'motion-add', kind: 'list', style: 'spec', from: 'w1', to: '4s', text: ['Phone'], items: [{ label: '120Hz' }] }])
+    const scene = sceneOf(doc)
+    const cut = currentCut(doc)
+    const wants = matteWants(cut, timelineFor(cut, resolveCut(cut, doc.words, doc.sources), doc.words))
+    expect(wants).toEqual([{ kind: 'objects', start: scene.items[0].start, end: scene.items[0].end }])
   })
 
   it('raises a shelf of glass along the foot of the frame and pops its tiles on left to right', () => {

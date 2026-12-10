@@ -16,11 +16,14 @@ import {
 } from '../shared/edit'
 import {
   AS_BT709,
+  slideExpr,
   buildRenderArgs,
   captionStyleFor,
   chunkSegments,
   frameRate,
   frameSize,
+  inputsFor,
+  pictureStopFor,
   renderCut,
   segmentsFor,
   type RenderSource,
@@ -94,6 +97,27 @@ describe('render arguments', () => {
     expect(graph).toContain('anullsrc=r=48000:cl=stereo')
   })
 
+  it('cuts the voice from where its read really starts, to the sample, when the picture starts off the millisecond', () => {
+    // The news Short: a cutaway's picture brought in two of the recording's frames (59.94 a second) before the
+    // speaker's own cut at 2.47 s, its sound still from 2.47. The read starts on a millisecond before the picture.
+    const picStart = 2.47 - 2 / 59.94
+    const args = buildRenderArgs(
+      [seg({ startSec: 2.47, durationSec: 2, picture: { startSec: picStart, durationSec: 2 + 2 / 59.94, outStart: 0 } })],
+      opts
+    )
+    const at = args.indexOf('-ss')
+    const seek = Number(args[at + 1])
+    expect(seek).toBeLessThanOrEqual(picStart)
+    // Never short of the sound's end.
+    expect(seek + Number(args[at + 3])).toBeGreaterThanOrEqual(2.47 + 2 - 1e-9)
+    const graph = args[args.indexOf('-filter_complex') + 1]
+    const trim = /\[0:a\]atrim=start=([\d.]+):duration=([\d.]+)/.exec(graph)
+    expect(trim).not.toBeNull()
+    // 2.47 s of the recording, measured from the seek as written, not from where the picture asked to start.
+    expect(seek + Number(trim![1])).toBeCloseTo(2.47, 6)
+    expect(Number(trim![2])).toBeCloseTo(2, 6)
+  })
+
   it('burns captions straight onto the picture tagged BT.709, or in RGB for a colour that needs it', () => {
     const direct = buildRenderArgs([seg()], { ...opts, assPath: '/w/captions.ass' })
     const graph = direct[direct.indexOf('-filter_complex') + 1]
@@ -103,6 +127,23 @@ describe('render arguments', () => {
     expect(rgb[rgb.indexOf('-filter_complex') + 1]).toContain(
       `[vcat]${TO_RGB},format=rgb24,subtitles='/w/captions.ass',${TO_YUV}[vsub]`
     )
+  })
+
+  it('lays the graphics the captions stay over (a page, a pop on the chest) on before the captions, the rest after', () => {
+    const args = buildRenderArgs([seg()], {
+      ...opts,
+      assPath: '/w/captions.ass',
+      under: [{ path: '/w/under/0.mov', startSec: 1 }],
+      overlays: [{ path: '/w/motion/0.mov', startSec: 2 }]
+    } as never)
+    const graph = args[args.indexOf('-filter_complex') + 1]
+    const under = graph.indexOf('[vmu0]')
+    const captions = graph.indexOf('subtitles=')
+    const over = graph.indexOf('[vmo0]')
+    expect(under).toBeGreaterThan(-1)
+    expect(under).toBeLessThan(captions)
+    expect(captions).toBeLessThan(over)
+    expect(args).toContain('/w/under/0.mov')
   })
 
   it('seeks each piece as its own input and joins them in order', () => {
@@ -161,6 +202,18 @@ describe('render arguments', () => {
       at += n
       expect(Math.abs(at - (i + 1) * 0.2345 * 30)).toBeLessThanOrEqual(0.5)
     })
+  })
+
+  it('eases the sound in and out over 5 ms where it jumps, and not where one stretch carries on', () => {
+    // 1 to 3 s, then 3 to 4 s (the same stretch, split for a graphic), then a cut to 10 s.
+    const args = buildRenderArgs(
+      [seg(), seg({ startSec: 3, durationSec: 1 }), seg({ startSec: 10, durationSec: 1 })],
+      opts
+    )
+    const graph = args[args.indexOf('-filter_complex') + 1]
+    expect(graph).toContain('asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.005000[a0]')
+    expect(graph).toContain('asetpts=PTS-STARTPTS,afade=t=out:st=0.995000:d=0.005000[a1]')
+    expect(graph).toContain('asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.005000,afade=t=out:st=0.995000:d=0.005000[a2]')
   })
 
   it('joins across a transition with xfade and a matching crossfade', () => {
@@ -257,6 +310,48 @@ describe('render arguments', () => {
     )
     expect(under).toMatch(/\[v0b\]\[v0t\]vstack,drawbox=x=0:y=\d+:w=\d+:h=6:color=0x36E05A:t=fill/)
     expect(split).not.toContain('drawbox')
+    // A portrait take under the picture, cropped top and foot: below its head, on even rows, never past its foot.
+    const head = graph(
+      seg({ treatment: { ...DEFAULT_TREATMENT, frame: 'split' }, broll: { path: '/b.mov', startSec: 3 }, headTop: 0.1312 })
+    )
+    expect(head).toMatch(/crop=\d+:\d+:x=\(iw-\d+\)\/2:y='trunc\(min\(0\.1312\*ih,ih-\d+\)\/2\)\*2'/)
+    expect(split).not.toContain('min(')
+    // The head over the seam (Broll.pop): the speaker read 60 rows taller, the 644 under the seam as always, the
+    // top 60 laid over the picture through the cut-out of them, from the seam at 316 up.
+    const popTreatment = {
+      ...DEFAULT_TREATMENT,
+      frame: 'split' as const,
+      broll: { path: '/b.mov', inSec: 0, muted: true, share: 0.33, pop: true }
+    }
+    const popSeg = (over: Partial<Segment> = {}): Segment =>
+      seg({
+        treatment: popTreatment,
+        broll: { path: '/b.mov', startSec: 3 },
+        headTop: 0.2,
+        pop: { band: 60, from: 0.15, mask: '/w/pops/pop-00.mkv' },
+        ...over
+      })
+    const popArgs = buildRenderArgs([popSeg()], opts)
+    const popped = popArgs[popArgs.indexOf('-filter_complex') + 1]
+    expect(popped).toContain("crop=540:704:x=(iw-540)/2:y='trunc(min(0.1500*ih,ih-704)/2)*2'")
+    expect(popped).toContain('[v0tall]crop=540:644:0:60[v0b]')
+    expect(popped).toContain('[v0top]crop=540:60:0:0,format=yuva420p[v0hb]')
+    expect(popped).toContain('[2:v]format=gbrp,extractplanes=r,setpts=PTS-STARTPTS[v0hm]')
+    expect(popped).toContain('[v0hb][v0hm]alphamerge[v0h]')
+    expect(popped).toContain('[v0t][v0b]vstack[v0s]')
+    expect(popped).toContain('[v0s][v0h]overlay=x=0:y=256:eof_action=pass')
+    expect(popArgs).toContain('/w/pops/pop-00.mkv')
+    expect(inputsFor(popSeg())).toBe(3)
+    // Without its cut-out, under a punch-in, or with the speaker over the picture: under the seam, as before.
+    const plain = [
+      popSeg({ pop: { band: 60, from: 0.15 } }),
+      popSeg({ treatment: { ...popTreatment, zoom: 1.1 } }),
+      popSeg({ treatment: { ...popTreatment, broll: { ...popTreatment.broll, below: true } } })
+    ]
+    for (const s of plain) {
+      expect(graph(s)).not.toContain('alphamerge')
+      expect(inputsFor(s)).toBe(2)
+    }
   })
 
   it('keeps a logo in its corner and captions in the brand colours', () => {
@@ -291,6 +386,17 @@ describe('render arguments', () => {
     expect(frameRate(29.97)).toBe(30)
     expect(frameRate(59.94)).toBe(60)
     expect(frameRate(23.976)).toBe(24)
+  })
+})
+
+describe('a picture ending on a cut', () => {
+  const piece = { srcStart: 29.75, srcEnd: 33.499, outStart: 29.75, outEnd: 33.499 } as Parameters<typeof pictureStopFor>[0]
+
+  it('stops short of a cut the speaker made before the recording came here, as of a camera cut', () => {
+    expect(pictureStopFor(piece, { fps: 59.94, cuts: [10.277, 33.5] })).toBeCloseTo(33.4994, 6)
+    expect(pictureStopFor(piece, { fps: 59.94, subject: { cuts: [33.5] } })).toBeCloseTo(33.4994, 6)
+    expect(pictureStopFor(piece, { fps: 59.94, cuts: [10.277, 34] })).toBeUndefined()
+    expect(pictureStopFor(piece, { fps: 59.94 })).toBeUndefined()
   })
 })
 
@@ -760,5 +866,16 @@ describe.skipIf(!FFMPEG)('rendering a cut', () => {
     })
     expect(existsSync(join(dir, 'work-3', 'captions.ass'))).toBe(true)
     expect((await probeMedia(ffmpeg, out)).durationSec).toBeGreaterThan(1.5)
+  })
+})
+
+describe('a split sliding over the speaker', () => {
+  it('slides on the output’s clock, where the segment’s first frame falls in its piece, as its strip’s card does', () => {
+    // Started 3.3 ms into its piece on a 60 fps grid: 0.4 s before the end of a 2 s piece is t = 1.6 - 0.0033.
+    const late = slideExpr({ in: 0, out: 0.4 }, 2, 0.003333)
+    expect(late).toContain('if(gt((t+0.003333),1.600000)')
+    expect(late).toContain('(2.000000-(t+0.003333))/0.400000')
+    expect(slideExpr({ in: 0.4, out: 0 }, 2, -0.002)).toContain('if(lt((t-0.002000),0.400000)')
+    expect(slideExpr({ in: 0.4, out: 0 }, 2)).toContain('if(lt(t,0.400000)')
   })
 })

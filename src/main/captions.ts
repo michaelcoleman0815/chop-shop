@@ -131,6 +131,8 @@ export function buildAss(
       '0',
       '100',
       '100',
+      // Letter spacing: none here. libass takes a style's spacing below zero as zero, so a tight look came out loose
+      // until December 2026; each line sets its own with \fsp, which it does follow.
       '0',
       '0',
       style.boxColor ? '3' : '1',
@@ -227,11 +229,14 @@ export function buildAss(
       style,
       width
     )
-    const fs = size < style.fontSizePx ? `\\fs${size}` : ''
+    // Letter spacing is in pixels, from the look's tracking in ems (CaptionStyle.tracking), so a word set at another
+    // size takes its own.
+    const fsp = (px: number): string => (style.tracking ? `\\fsp${Math.round(style.tracking * px * 10) / 10}` : '')
+    const fs = `${size < style.fontSizePx ? `\\fs${size}` : ''}${fsp(size)}`
     const fit = fs ? `{${fs}}` : ''
     const reset = `{\\r${fs}}`
     // A key word in the editorial look is set in its own face, bigger, where it is said (keyFace).
-    const keyFace = style.keyFace ? `\\fn${style.keyFace}\\fs${keyFacePx(style, size)}` : ''
+    const keyFace = style.keyFace ? `\\fn${style.keyFace}\\fs${keyFacePx(style, size)}${fsp(keyFacePx(style, size))}` : ''
     const line = cue.words
       .map((w, j) => {
         const text = escapeAss(style.uppercase ? w.text.toUpperCase() : w.text)

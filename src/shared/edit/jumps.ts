@@ -104,7 +104,8 @@ export function jumpZooms(
   sources: Pick<Source, 'id' | 'width' | 'height' | 'subject' | 'screen'>[]
 ): number[] {
   const out = resolved.pieces.map(() => 1)
-  if (cut.punchJumps !== true) return out
+  // The edit's camera frames the speaker's shots itself, jumps and all (edit/operator).
+  if (cut.punchJumps !== true || cut.operator) return out
   const joins = jumpJoins(cut, resolved, sources)
   if (joins.length === 0) return out
   // Each jump changes the framing, unless what follows it lasts too little before the next jump or the end.

@@ -27,9 +27,14 @@ export function numberIn(text: string): Omit<Count, 'from' | 'progress'> | null 
   }
 }
 
-/** Counting up suits a figure, not a year or a single digit. */
-const counts = (n: Omit<Count, 'from' | 'progress'>): boolean =>
-  n.to >= 10 && !(n.prefix === '' && n.suffix === '' && n.decimals === 0 && n.to >= 1900 && n.to <= 2099)
+/**
+ * Counting up suits a figure, not a year, a single digit or a name: 4K, 1080p and 5G are what a thing is called, and
+ * counted up they read 3K on the way (the plan's critic, 2 December 2026).
+ */
+export const counts = (n: Omit<Count, 'from' | 'progress'>): boolean =>
+  n.to >= 10 &&
+  !(n.prefix === '' && n.suffix === '' && n.decimals === 0 && n.to >= 1900 && n.to <= 2099) &&
+  !(!n.prefix && /^(?:K|p|P|G|i)$/.test(n.suffix ?? ''))
 
 /**
  * Chrome lettering for a keyword: the metal it is asked in (gold, or a

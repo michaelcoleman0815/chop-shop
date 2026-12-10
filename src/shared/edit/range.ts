@@ -76,6 +76,8 @@ const WHOLE = new Set<Op['op']>([
   'sync',
   'reframe',
   'punch-jumps',
+  'operator',
+  'loop',
   'fill'
 ])
 
@@ -99,6 +101,7 @@ function beatsOf(op: Op): string[] | null {
     case 'join':
     case 'pad':
     case 'freeze':
+    case 'music-section':
       return [op.beat]
     default:
       return null
@@ -242,6 +245,14 @@ export function opsInside(
       if (a === undefined || z === undefined) return 'It cuts words outside the stretch.'
       for (let i = Math.min(a, z); i <= Math.max(a, z); i++)
         if (!words.has(i)) return 'It cuts words outside the stretch.'
+    }
+    if (op.op === 'music-stop') {
+      const words = wordsInRange()
+      const a = index.pos.get(op.from)
+      const z = index.pos.get(op.to)
+      if (a === undefined || z === undefined) return 'It stops the music under words outside the stretch.'
+      for (let i = Math.min(a, z); i <= Math.max(a, z); i++)
+        if (!words.has(i)) return 'It stops the music under words outside the stretch.'
     }
     if (op.op === 'freeze') {
       const p = index.pos.get(op.word)

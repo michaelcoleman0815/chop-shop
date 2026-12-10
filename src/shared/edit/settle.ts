@@ -1,6 +1,7 @@
 import { cameraPlan, viewAt, type Camera } from './camera'
 import { cameraClock } from './playback'
 import type { Resolved } from './resolve'
+import { beatMove } from './operator'
 import { followsOn } from './room'
 import type { Cut, Op, Source } from './schema'
 
@@ -21,7 +22,8 @@ export function settleOps(cut: Cut, resolved: Resolved, sources: Source[], frame
     const next = resolved.beats[i + 1]
     const beat = cut.beats.find((x) => x.id === b.id)
     const after = next && cut.beats.find((x) => x.id === next.id)
-    const move = beat?.treatment.camera
+    // A punch-in the edit's camera runs holds to the cut as part of its shot (edit/operator): nothing to let out.
+    const move = beat ? beatMove(cut, beat.treatment) : undefined
     if (!beat || !next || !after || !move || !ENDS_CLOSE.has(move.kind)) return
     const t = after.treatment
     if (t.camera || t.frame !== 'speaker' || t.grid || t.angle || t.broll || !followsOn(b, next, resolved)) return

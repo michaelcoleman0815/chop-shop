@@ -72,7 +72,7 @@ export function piecesOf(doc: EditDoc, made: MadeOp[]): Piece[] {
     if (m.op.op === 'motion-add') for (const i of cut.motion ?? []) if (!had.has(i.id)) graphics.push({ id: i.id, from: m.from })
   }
   const resolved = resolveCut(cut, doc.words, doc.sources)
-  const scene = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand: null })
+  const scene = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand: null, assets: doc.assets })
   const said = (from: number, to: number): string =>
     resolved.words
       .filter((w) => w.outEnd > from && w.outStart < to)

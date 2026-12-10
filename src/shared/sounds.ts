@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { Op } from './edit/schema'
 import { SFX_INFO, SFX_KINDS, type Sfx, type SfxKind } from './edit/sfx'
 
 /**
@@ -152,6 +153,9 @@ const NOT_UNASKED =
 /** Whether an edit may pick a sound on its own, by its name and the folders it is in. */
 export const pickable = (words: string): boolean => !NOT_UNASKED.test(plain(words))
 
+/** What a library calls a sound made on a computer rather than recorded. */
+const MADE = /\b(sci fi|synth(etic|esi[sz]ed)?|electronic|digital|dig|cyber|computer|robot(ic)?|8 bit|retro|ui)\b/
+
 /** The same take numbered over: "Hollow Pop 08" and "Hollow Pop 09". */
 const family = (name: string): string => plain(name).replace(/[\s\d]+$/, '')
 
@@ -166,8 +170,9 @@ const OF_FAMILY = 3
 export function bestSounds(all: (OwnSound & { fit: number; theirs: boolean })[]): OwnSound[] {
   return SOUND_KINDS.flatMap((kind) => {
     const families = new Map<string, number>()
-    // A science-fiction take of an everyday sound only where there is no plain one as good.
-    const rank = (s: { fit: number; name: string }): number => s.fit - (/\bsci fi\b/.test(plain(s.name)) ? 0.15 : 0)
+    // One made on a computer, or a science-fiction take, only where there is no recording anywhere near as good:
+    // a synthesized pop is what gives an edit's sounds away.
+    const rank = (s: { fit: number; name: string }): number => s.fit - (MADE.test(plain(s.name)) ? 0.4 : 0)
     return all
       .filter((s) => s.kind === kind && (s.theirs || s.fit > 0.55))
       .sort((a, b) => Number(b.theirs) - Number(a.theirs) || rank(b) - rank(a) || a.name.localeCompare(b.name))
@@ -198,15 +203,30 @@ function nearest(kind: SoundKind): SfxKind | null {
   return (SFX_KINDS as readonly string[]).includes(kind) ? (kind as SfxKind) : (NEAREST[kind] ?? null)
 }
 
-/** How loud a kind sits against the voice, as a made one of it does: in dB on top of an own sound's usual level. */
+/**
+ * Where an own sound peaks when an edit picks it, in dBFS: 20 dB down, heard under the voice and never over it, as
+ * the owner asked for theirs. A hit or a boom is the moment itself rather than a detail under it, and all of it is low
+ * down where a phone plays little, so those stay as loud as a made hit. One asked for by name (/sfx) is not turned down.
+ */
+export const UNDER_VOICE_DB = -20
+const LOUD: ReadonlySet<SoundKind> = new Set(['hit', 'boom', 'other'])
+
+/** How loud a kind sits against the voice: in dB on top of an own sound's usual level, which is -7 dBFS (sfxGainDb). */
 function usualGain(kind: SoundKind): number {
+  if (!LOUD.has(kind)) return UNDER_VOICE_DB + 7
   const as = nearest(kind)
-  // An own sound is brought to -7 dBFS at its loudest (sfxGainDb); a made one peaks a decibel under its level.
+  // A made one peaks a decibel under its level.
   return as ? SFX_INFO[as].gainDb + 6 : 0
 }
 
-/** An own sound as an edit keeps it: on a word or a beat's moment, a little louder or quieter. */
-export function placedSound(s: OwnSound, on: { word?: string; gainDb?: number } = {}): Sfx {
+/**
+ * An own sound as an edit keeps it: on a word or a beat's moment, or a fraction after it, a little louder or quieter,
+ * and for a graphic when it is placed on one.
+ */
+export function placedSound(
+  s: OwnSound,
+  on: { word?: string; gainDb?: number; offsetSec?: number; motion?: string } = {}
+): Sfx {
   const gainDb = Math.min(12, Math.max(-30, usualGain(s.kind) + (on.gainDb ?? 0)))
   const as = nearest(s.kind)
   return {
@@ -216,6 +236,8 @@ export function placedSound(s: OwnSound, on: { word?: string; gainDb?: number } 
     peakDb: s.peakDb,
     ...(s.landSec > 0 ? { landSec: s.landSec } : {}),
     ...(on.word ? { word: on.word } : {}),
+    ...(on.offsetSec ? { offsetSec: on.offsetSec } : {}),
+    ...(on.motion ? { motion: on.motion } : {}),
     ...(gainDb ? { gainDb } : {}),
     ...(as ? { as } : {})
   }
@@ -234,6 +256,12 @@ function standIns(library: OwnSound[], kind: SfxKind): OwnSound[] {
 export function ownFor(library: OwnSound[], kind: SfxKind, n: number): OwnSound | null {
   const all = standIns(library, kind)
   return all.length ? all[n % all.length] : null
+}
+
+/** The takes of one sound: "Mouth Pop 2" with "Mouth Pop 3", itself first, as long as they can stand in for the kind. */
+function takesOf(library: OwnSound[], kind: SfxKind, own: OwnSound): OwnSound[] {
+  const of = standIns(library, kind).filter((s) => s.kind === own.kind && family(s.name) === family(own.name))
+  return [own, ...of.filter((s) => s !== own)]
 }
 
 /** Ids for the planner: s1, s2, ... in the order the library lists them. */
@@ -277,5 +305,41 @@ export function withOwnSounds<T>(ops: T[], library: OwnSound[]): T[] {
     if (!own) return o
     if (!named) asked.set(o.kind, n + 1)
     return { ...o, own: placedSound(own, { ...(o.word ? { word: o.word } : {}), ...(o.gainDb ? { gainDb: o.gainDb } : {}) }) }
+  })
+}
+
+/**
+ * Edit ops with each made sound one of the person's own, as the planner's are (withOwnSounds): /all's whooshes and
+ * a stop's riser, the next of theirs of that kind each time. The sounds on one graphic's parts are one sound of
+ * theirs, a different take of it each time where they have several, since the same file again and again is what a
+ * machine does. A sound already a file of theirs, and a kind they have none of, stay as they are; with `onlyOwn`, a
+ * kind they have none of is left out instead, for sounds nobody asked for.
+ */
+export function ownSoundOps(ops: Op[], library: OwnSound[], onlyOwn = false): Op[] {
+  if (library.length === 0 && !onlyOwn) return ops
+  const asked = new Map<SfxKind, number>()
+  const runs = new Map<string, { takes: OwnSound[]; n: number }>()
+  return ops.flatMap((o) => {
+    if (o.op !== 'sfx' || !o.add?.kind) return [o]
+    const add = o.add
+    const kind = add.kind as SfxKind
+    const key = add.motion ? `${add.motion}|${kind}` : null
+    const run = key ? runs.get(key) : undefined
+    let own = run ? run.takes[run.n++ % run.takes.length] : null
+    if (!own) {
+      const n = asked.get(kind) ?? 0
+      own = ownFor(library, kind, n)
+      if (!own) return onlyOwn ? [] : [o]
+      asked.set(kind, n + 1)
+      if (key) runs.set(key, { takes: takesOf(library, kind, own), n: 1 })
+    }
+    const on = {
+      ...(add.word ? { word: add.word } : {}),
+      // A run is turned down because a made sound sits loud; theirs is under the voice already.
+      ...(add.gainDb && !(add.motion && !LOUD.has(own.kind)) ? { gainDb: add.gainDb } : {}),
+      ...(add.offsetSec ? { offsetSec: add.offsetSec } : {}),
+      ...(add.motion ? { motion: add.motion } : {})
+    }
+    return [{ ...o, add: placedSound(own, on) }]
   })
 }

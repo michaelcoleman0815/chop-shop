@@ -209,16 +209,20 @@ describe('planning through the SDK', () => {
         { status: 200, headers: { 'content-type': 'application/json' } }
       )
     }
-    // 55,000 tokens of answer is $1.10: the check is still made, and the redo it asks for is not begun.
+    // 55,000 tokens of answer is $1.10, of the $1.30 agreed to: the check is still made (up to $0.15), and the redo it
+    // asks for is not begun (up to $0.46 with its check). The most is the one agreed to, so the test holds however
+    // long the planner's instructions grow (the quote's own ceiling rises with them).
+    const agreed = { quality: 'best' as const, most: 1.3 }
     const dear = inTurn([took(called({ ...PLAN, ops: [pop('A')] }), 55000), judged({ 1: 5 }), called({ ...PLAN, ops: [pop('B')] }), judged({ 1: 9 })])
-    const r = await planEdit({ doc: filmed(), request: 'x', notes: [] }, { fetch: dear.fetch, prefs: { planQuality: 'best' } })
+    const r = await planEdit({ doc: filmed(), request: 'x', notes: [], agreed }, { fetch: dear.fetch, prefs: { planQuality: 'best' } })
     expect(dear.sent.map((s) => s.tools[0].name)).toEqual(['plan', 'verdict'])
     expect(r.ok && (r.ops[0] as { text: string[] }).text).toEqual(['A'])
     // With that much spent, a design asked for is left out rather than drawn.
     forgetSent()
     const design = { op: 'design', from: 'w1', to: 'w5.end', room: 'left', brief: 'A door opening.' }
     const spent = inTurn([took(called({ ...PLAN, ops: [pop('A'), design] }), 55000), judged({ 1: 9 })])
-    const left = await planEdit({ doc: filmed(), request: 'x', notes: [] }, { fetch: spent.fetch, prefs: { planQuality: 'best' } })
+    // A design could come to $0.27, more than is left.
+    const left = await planEdit({ doc: filmed(), request: 'x', notes: [], agreed }, { fetch: spent.fetch, prefs: { planQuality: 'best' } })
     expect(spent.sent.map((s) => s.tools[0].name)).toEqual(['plan', 'verdict'])
     expect(left.ok && left.ops).toHaveLength(1)
   }, 60000)

@@ -52,9 +52,10 @@ keeps every version so nothing is lost. It runs on your own Mac or PC: your foot
   Mac, and you can see, edit or forget anything it learned on the Brand page.
 - **Edits the way Premiere does.** Transitions (`/transition dissolve`, whip, push, wipe, dip), J and L cuts, speed,
   ramps, freeze frames and reverse, camera moves (`/pushin`, `/kenburns`, `/punchin`, `/pan`, `/shake`) and `/focus`
-  for screen recordings. A music bed that dips under speech and cuts on its beat, voice polish, sound effects made on
-  your Mac, looks and LUTs (`/warm`, `/cinematic`, `/look contrast 0.2`), chapters for YouTube, a second camera
-  (`/angle`), and following the speaker when a wide shot is cropped to vertical (`/reframe`). `/all` puts on every
+  for screen recordings. A music bed that dips under speech and cuts on its beat, voice polish, sound effects of your
+  own (recordings first, quiet under the voice) or made on your computer, looks and LUTs (`/warm`, `/cinematic`,
+  `/look contrast 0.2`), chapters for YouTube, a second camera (`/angle`), and following the speaker when a wide shot
+  is cropped to vertical (`/reframe`). `/all` puts on every
   finishing touch a video of its kind gets in one version: voice polish, a music bed, transitions where the sections
   change, a look, whooshes and chapters. Each one plays in the preview the moment it exists, exactly as it exports. Where something does not fit, such as a dissolve between
   words with no pause between them, it says so instead of pretending.

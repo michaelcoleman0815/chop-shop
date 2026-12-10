@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { applyOps, commit, currentCut, EditDocSchema, OpSchema, resolveCut } from '../edit'
+import { applyOps, commit, currentCut, EditDocSchema, OpSchema, resolveCut, type EditDoc, type Op } from '../edit'
 import { docFor, evaluate, evaluateVariants, evalTable } from './eval'
 import { FIXTURES } from './fixtures'
 import { analyzeTakes, choose, ordinal, type Take } from './takes'
-import { planTakes, playingTake, switchTakeOps } from './plan'
+import { planTakes, playingTake, switchTakeOps, takeState } from './plan'
 import { isCue, meantRepeat, normWord, sameWord } from './text'
 
 const fixture = (name: string): ReturnType<typeof docFor> => {
@@ -103,6 +103,25 @@ describe('finding takes', () => {
       /^I kept the 2nd take of the intro, the last complete one, and removed 1 other take/
     )
     expect(spoken(doc)).toBe('Okay so this is the new iPhone. It has a titanium frame. Now the cameras.')
+  })
+
+  it("keeps a take's last word that came after a pause with the take", () => {
+    // "…run Android |pause| now.": the "now." goes with the take it ends,
+    // whichever take is kept, so it never plays on its own.
+    const line = 'And, to be fair, it does run Android now. So you get all of your phone apps.'
+    const { doc } = fixture("the later take's last word after a pause")
+    expect(spoken(doc)).toBe(line)
+    const better = docFor({
+      name: 'the earlier take better',
+      script:
+        'And, to be fair, it does run Android now. |3.0| And, um, to be fair, uh, it does, um, run Android |0.56| now. |2.0| So you get all of your phone apps.'
+    })
+    expect(spoken(better.doc)).toBe(line)
+    const plan = planTakes(doc)
+    const [group] = plan.analyses[0].groups
+    expect(group.takes.map((t) => doc.words.find((w) => w.id === t.to)?.text)).toEqual(['now.', 'now.'])
+    const v2 = commit(doc, plan.ops, 'Takes.').doc
+    expect(spoken(v2, switchTakeOps(v2, group, 0))).toBe(line)
   })
 
   it('picks an earlier take when the last one stumbles badly', () => {
@@ -225,17 +244,17 @@ describe('takes as an edit', () => {
     const plan = planTakes(doc)
     const v2 = commit(doc, plan.ops, plan.summary).doc
     const [group] = planTakes(v2).analyses[0].groups
-    expect(playingTake(group, currentCut(v2))).toBe(group.takes.length - 1)
+    expect(playingTake(v2, group)).toBe(group.takes.length - 1)
     // "Use the 4th take": the other complete one.
     const four = group.takes.findIndex((t, i) => t.complete && i !== group.takes.length - 1)
     const v3 = commit(v2, switchTakeOps(v2, group, four), 'Take 4.').doc
-    expect(playingTake(group, currentCut(v3))).toBe(four)
+    expect(playingTake(v3, group)).toBe(four)
     const words = resolveCut(currentCut(v3), v3.words, v3.sources).words
     expect(words.map((w) => w.text).join(' ')).toBe('The RTX 5090 is the fastest graphics card you can buy right now.')
     expect(words[0].id).toBe(group.takes[four].from)
     // And back again.
     const v4 = commit(v3, switchTakeOps(v3, group, group.takes.length - 1), 'Back.').doc
-    expect(playingTake(group, currentCut(v4))).toBe(group.takes.length - 1)
+    expect(playingTake(v4, group)).toBe(group.takes.length - 1)
   })
 
   it('keeps an intro swap in the intro position', () => {
@@ -252,6 +271,59 @@ describe('takes as an edit', () => {
       .join(' ')
     expect(text.startsWith("Hey everyone, welcome back. Today I'm reviewing the Pixel 9 Pro. Let's start")).toBe(true)
     expect(text.endsWith('Low light is where it shines.')).toBe(true)
+  })
+
+  // A take cut out with its beat, as removing beats does: split around it, then remove what holds only it.
+  const dropTake = (d: EditDoc, take: { from: string; to: string }): EditDoc => {
+    const context = { words: d.words, sources: d.sources }
+    const pos = new Map(d.words.map((w, i) => [w.id, i]))
+    const at = (id: string | null): number => (id ? (pos.get(id) ?? -1) : -1)
+    let cut = currentCut(d)
+    const ops: Op[] = []
+    for (const id of [take.from, d.words[at(take.to) + 1]?.id]) {
+      const b = id ? cut.beats.find((x) => at(x.from) < at(id) && at(id) <= at(x.to)) : undefined
+      if (!b || !id) continue
+      const op: Op = { op: 'split', beat: b.id, at: id }
+      ops.push(op)
+      cut = applyOps(cut, [op], context).cut
+    }
+    const gone = cut.beats.filter((b) => at(b.from) >= at(take.from) && at(b.to) <= at(take.to)).map((b) => b.id)
+    return commit(d, [...ops, { op: 'remove', beats: gone }], 'Dropped.').doc
+  }
+
+  it('marks the take that plays when a later take went with its beat', () => {
+    const { doc } = fixture('many takes, broken off, a groan, two complete')
+    const [group] = planTakes(doc).analyses[0].groups
+    const last = group.takes.length - 1
+    // As recorded every take plays, the last one marked.
+    expect(playingTake(doc, group)).toBe(last)
+    const dropped = dropTake(doc, group.takes[last])
+    expect(takeState(dropped, currentCut(dropped), group.takes[last])).toBe('left out')
+    expect(playingTake(dropped, group)).toBe(last - 1)
+  })
+
+  it('brings back a take that went with its beat, where the line plays', () => {
+    const { doc } = fixture('many takes, broken off, a groan, two complete')
+    const v2 = commit(doc, planTakes(doc).ops, 'Takes.').doc
+    const [group] = planTakes(v2).analyses[0].groups
+    const four = group.takes.findIndex((t, i) => t.complete && i !== group.takes.length - 1)
+    const v3 = dropTake(v2, group.takes[four].span)
+    expect(takeState(v3, currentCut(v3), group.takes[four])).toBe('left out')
+    expect(playingTake(v3, group)).toBe(group.takes.length - 1)
+    const v4 = commit(v3, switchTakeOps(v3, group, four), 'Take 4.').doc
+    expect(playingTake(v4, group)).toBe(four)
+    expect(takeState(v4, currentCut(v4), group.takes[four])).toBe('plays')
+    const words = resolveCut(currentCut(v4), v4.words, v4.sources).words
+    expect(words.map((w) => w.text).join(' ')).toBe('The RTX 5090 is the fastest graphics card you can buy right now.')
+  })
+
+  it('leaves alone a take already gone with its beat', () => {
+    const { doc } = fixture('many takes, broken off, a groan, two complete')
+    const plan = planTakes(doc)
+    const [group] = plan.analyses[0].groups
+    const losing = group.takes.findIndex((_, i) => i !== group.chosen)
+    const dropped = dropTake(doc, group.takes[losing].span)
+    expect(planTakes(dropped).counts.takes).toBe(plan.counts.takes - 1)
   })
 
   it('does nothing twice', () => {

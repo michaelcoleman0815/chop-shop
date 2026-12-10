@@ -593,6 +593,10 @@ function present(cut: Cut, entry: NeverItem, ctx: NeverContext): Set<string> {
   if (thing === 'captions' && cut.captions.on) keys.add('on')
   // Jump cuts punched in (edit/jumps) are punch-ins too.
   if (thing === 'punch-in' && cut.punchJumps) keys.add('jumps')
+  // The camera over the speaker's shots (edit/operator) pushes in and lands cuts closer: a camera move and a punch-in.
+  if ((thing === 'camera' || thing === 'punch-in') && cut.operator) keys.add('operator')
+  // A loop's whips (edit/loop) are a camera move over the whole picture.
+  if (thing === 'camera' && cut.loop) keys.add('loop')
   return keys
 }
 
@@ -662,6 +666,9 @@ export function neverFilter(ops: Op[], never: NeverItem[], ctx: NeverContext): {
       case 'music':
         if (op.set?.path && rule('music')) continue
         break
+      case 'music-section':
+        if (op.track && !op.off && rule('music')) continue
+        break
       case 'look':
         if (op.set !== null && rule('look')) continue
         break
@@ -676,6 +683,12 @@ export function neverFilter(ops: Op[], never: NeverItem[], ctx: NeverContext): {
         break
       case 'punch-jumps':
         if (op.on && rule('punch-in')) continue
+        break
+      case 'operator':
+        if (op.set && (rule('camera') || rule('punch-in'))) continue
+        break
+      case 'loop':
+        if (op.set && rule('camera')) continue
         break
       case 'captions':
         if (op.set.on === true && rule('captions')) {
@@ -809,6 +822,8 @@ export function neverStrip(cut: Cut, never: NeverItem[], ctx: NeverContext): { o
   if (cut.captions.on && rule('captions')) ops.push({ op: 'captions', set: { on: false } })
   if (present(cut, 'fill', ctx).size > 0 && rule('fill')) ops.push({ op: 'fill', mode: 'crop' })
   if (cut.punchJumps && rule('punch-in')) ops.push({ op: 'punch-jumps', on: false })
+  if (cut.operator && (rule('camera') || rule('punch-in'))) ops.push({ op: 'operator', set: null })
+  if (cut.loop && rule('camera')) ops.push({ op: 'loop', set: null })
   return { ops, items: [...items] }
 }
 

@@ -304,7 +304,8 @@ export const CLIP_PROFILES: Record<ClipProfileId, ClipProfile> = {
     id: 'livestream',
     name: 'the stream',
     label: 'Stream',
-    minSec: 15,
+    // Reactions run short: Jynxzi's own Shorts are 11 and 28 s (docs/research/gaming-streaming.md).
+    minSec: 10,
     maxSec: 60,
     targetSec: 35,
     minutesPerClip: 5,

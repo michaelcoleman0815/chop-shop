@@ -17,7 +17,8 @@ import { loadMasks } from './fx-render'
 /** What to cut out for the edit's mattes: only what each stretch that wants one shows. */
 export function matteNeeds(cut: Cut, resolved: Resolved, words: Word[], sources: Source[]): CutoutNeed[] {
   const wants = matteWants(cut, timelineFor(cut, resolved, words))
-  return wants.length > 0 ? stretchesFor(cut, resolved, sources, wants, true) : []
+  // A split's speaker with their head over its seam too: a graphic in the strip passes behind the head.
+  return wants.length > 0 ? stretchesFor(cut, resolved, sources, wants, true, true) : []
 }
 
 /** The export's mattes from the cut-outs made for it; none when there are none. */

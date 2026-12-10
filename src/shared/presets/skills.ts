@@ -1,3 +1,4 @@
+import { OWN_CAMERA } from '../edit/camera'
 import { NAMED_LOOKS } from '../edit/look'
 import type { Preset } from './preset'
 
@@ -26,6 +27,16 @@ export const SKILL_PRESETS: Preset[] = [
       loudness: { lufs: -14 },
       fx: { open: true, moments: 4 }
     },
+    inspiration: null
+  },
+  {
+    // The owner's own camera on their tech videos, measured per frame (docs/research/tech-content.md).
+    command: 'tech-camera',
+    title: 'Tech camera',
+    summary:
+      'Your camera, as your tech videos move it: longer shots push in slowly, now and then a cut lands closer, and a punch-in eases to 1.15 on a word.',
+    builtIn: true,
+    style: { operator: OWN_CAMERA },
     inspiration: null
   },
   {

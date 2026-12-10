@@ -19,17 +19,18 @@ import { suggestClips } from './clips'
 import { localHost } from './local-server'
 import { isLocalUp, localModels } from './local-llm'
 import { claudeErrorText, MODEL } from './planner'
-import { detectFaces, hasFaceFinder, type VisionSample } from './track'
+import { detectFaces, findLayout, hasFaceFinder, type VisionSample } from './track'
 import { downloadSpeakerModel, findSpeakers } from './speakers'
-import { displaySize, measureMouth } from './mouth'
+import { measureMouth } from './mouth'
 import { linkFaces, planCrops } from '../shared/vision/faces'
 import { seatsOfSpeakers, subjectOfSpeakers, type MouthFrames } from '../shared/speakers/seats'
 import { NO_FACE_FINDER, thisComputer } from '../shared/platform'
 import { detectShots } from './shots'
 import { buildAudioMap, type Frames } from '../shared/audio/map'
-import { snapWords, type Envelope } from '../shared/audio/snap'
+import { snapWords, unstretch, type Envelope } from '../shared/audio/snap'
 import { brandStyle, type Brand } from '../shared/brand'
-import { commit, crowdShare, currentCut, subjectFrom, type Source, type Subject, type Word } from '../shared/edit'
+import { commit, crowdShare, currentCut, stackFor, subjectFrom, type Source, type Subject, type Word } from '../shared/edit'
+import type { StreamLayout } from '../shared/stream/layout'
 import {
   clipDoc,
   clipsReply,
@@ -41,6 +42,7 @@ import {
   recordingNames,
   shapePicks,
   startsClause,
+  streamLine,
   strongOpening,
   wordsToRead,
   type ClipAsk,
@@ -59,7 +61,7 @@ import type { SuggestedClip, Transcript, TranscriptWord } from '../shared/types'
 import { saidDetails, toolSaid, type Detail } from '../shared/failure'
 import { withoutSoundNotes } from './whisper-parse'
 import { sermonPad, type BedMood } from './pads'
-import { keyWordsFor } from './key-words'
+import { keyWordsFor, type ClipKind } from './key-words'
 import { presetById } from '../shared/caption-presets'
 import { clock } from '../shared/presets/preset'
 import type { CaptionSpec } from '../shared/edit/schema'
@@ -145,6 +147,11 @@ export interface ClippingTools {
    */
   mouth?: (path: string, samples: VisionSample[], startSec: number, durationSec: number) => Promise<MouthFrames | null>
   shots: (path: string, startSec: number, durationSec: number) => Promise<number[]>
+  /**
+   * Where a stream's camera sits over its game (main/stream-read), for a recording of a stream or a game: its
+   * clips are then streamers' own Shorts, the camera over the game. Absent or null, they are framed as any other.
+   */
+  layout?: (path: string, startSec: number, endSec: number) => Promise<StreamLayout | null>
   /** Who picks the moments. */
   engine: () => Promise<{ by: Picker; model: string | null }>
   suggest: typeof suggestClips
@@ -157,7 +164,10 @@ export interface ClippingTools {
    * The words each clip's speaker leans on, by index, for captions that pick them out, and each clip's hook,
    * for looks that put one on screen (main/key-words).
    */
-  keyWords?: (clips: string[][]) => Promise<{ keys: number[][]; hooks: string[]; opens?: number[]; moods?: BedMood[] }>
+  keyWords?: (
+    clips: string[][],
+    kinds?: ClipKind[]
+  ) => Promise<{ keys: number[][]; hooks: string[]; opens?: number[]; moods?: BedMood[] }>
 }
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -339,13 +349,15 @@ export function defaultTools(): ClippingTools {
       ? (path, startSec, durationSec) => detectFaces(path, startSec, durationSec, FACE_HZ)
       : null,
     shots: (path, startSec, durationSec) => detectShots(path, startSec, durationSec).catch(() => []),
+    layout: hasFaceFinder() ? (path, startSec, endSec) => findLayout(path, startSec, endSec) : undefined,
     speakers: async (path, words, progress) => {
       await downloadSpeakerModel()
       return (await findSpeakers(FFMPEG_PATH, path, words, { onProgress: progress })).words
     },
     mouth: async (path, samples, startSec, durationSec) => {
       const meta = await probe(path)
-      const frame = await displaySize(FFMPEG_PATH, path, { width: meta.width, height: meta.height })
+      // The size it shows, upright, as the faces were found in it (probe turns a clip stored on its side).
+      const frame = { width: meta.width, height: meta.height }
       const fps = meta.fps > 0 ? meta.fps : 30
       const plan = planCrops(linkFaces(samples.map((s) => ({ t: s.t + startSec, faces: s.faces }))), { ...frame, fps })
       if (plan.slots.length < 2) return null
@@ -536,7 +548,7 @@ async function snapped(
       startSec: Math.max(0, w.startSec - from),
       endSec: Math.max(0, w.endSec - from)
     }))
-    const onSound = snapWords(local, env)
+    const onSound = unstretch(snapWords(local, env))
     // Everything else a word knows (who says it, whether it is leaned on) stays with it.
     return (restarts ? cutsOnPauses(onSound, env) : onSound).map((w, i) => ({
       ...words[i],
@@ -545,7 +557,7 @@ async function snapped(
       endSec: w.endSec + from
     }))
   } catch {
-    return words
+    return unstretch(words)
   }
 }
 
@@ -606,6 +618,22 @@ async function speakerIn(
   } catch {
     return { subject: null, crowd: 0 }
   }
+}
+
+/**
+ * A clip's layout: its own reading where that found the camera's box, otherwise the whole recording's where the
+ * clip's face sits inside that box (a camera keyed over the game in play shows its box only faintly), otherwise
+ * none.
+ */
+export function clipLayout(own: StreamLayout | null, whole: StreamLayout | null): StreamLayout | null {
+  if (own?.cam) return own
+  const face = own?.face
+  const cam = whole?.cam
+  if (!face || !cam) return own
+  const cx = face.x + face.w / 2
+  const cy = face.y + face.h / 2
+  const inside = cx > cam.x && cx < cam.x + cam.w && cy > cam.y && cy < cam.y + cam.h
+  return inside ? { ...own, cam, score: whole.score } : own
 }
 
 /** Two or more people in one shot this share of the time is a wide shot of them, as a podcast filmed wide is. */
@@ -881,6 +909,27 @@ export async function findClips(
       `I left out ${throughCrowd === 1 ? 'a moment' : `${throughCrowd} moments`} filmed mostly from behind the congregation.`
     )
 
+  // Where the camera sits in a stream, read over the whole recording and over each clip of it: a stream changes
+  // scenes, and its camera with them (bigger in the menus than in play), so a clip's own reading wins, and the
+  // recording's stands in where the clip's finds no box but its face sits in the recording's.
+  const layouts = new Map<Pick, StreamLayout | null>()
+  const streams = read.filter((r) => r.plan.profile.id === 'livestream' && r.meta.width > 0)
+  if (tools.layout && picks.some((p) => streams.some((r) => r.facts.path === p.path))) {
+    progress({ stage: 'Finding the camera in each moment', percent: 96 })
+    const readOver = (path: string, startSec: number, endSec: number): Promise<StreamLayout | null> =>
+      time('watching', () => tools.layout!(path, startSec, endSec)).catch((err) => {
+        console.warn('[clipping] could not read the layout of', nameOf(path), message(err))
+        return null
+      })
+    const whole = new Map<string, StreamLayout | null>()
+    for (const r of streams)
+      if (picks.some((p) => p.path === r.facts.path)) whole.set(r.facts.path, await readOver(r.facts.path, 0, r.meta.durationSec))
+    for (const p of picks) {
+      if (!whole.has(p.path)) continue
+      layouts.set(p, clipLayout(await readOver(p.path, p.startSec, p.endSec), whole.get(p.path) ?? null))
+    }
+  }
+
   // Each moment as its own edit.
   const captions = brand.autoApply ? (brandStyle(brand).captions ?? {}) : {}
   const brandCaptions = brand.autoApply && Object.keys(captions).length > 0
@@ -908,12 +957,21 @@ export async function findClips(
   // The words each preacher leans on, for captions that set them in the accent, and each clip's hook, for
   // looks that put one on screen: one ask for the set.
   const profileOf = (p: Pick): ClipProfile => read.find((x) => x.facts.path === p.path)!.plan.profile
+  // A stream whose camera was found makes streamers' Shorts, each with its line at the join.
   const asking = picks.some(
-    (p) => keyedCaptions(profileOf(p), captions) || (profileOf(p).looks ?? []).some((l) => l.hook)
+    (p) =>
+      keyedCaptions(profileOf(p), captions) ||
+      (profileOf(p).looks ?? []).some((l) => l.hook) ||
+      !!layouts.get(p)?.cam
   )
   const marks =
     asking && tools.keyWords && engine.by === 'claude'
-      ? await time('making clips', () => tools.keyWords!(said.map((c) => c.words.map((w) => w.text)))).catch(
+      ? await time('making clips', () =>
+          tools.keyWords!(
+            said.map((c) => c.words.map((w) => w.text)),
+            picks.map((p): ClipKind => (layouts.get(p)?.cam ? 'stream' : 'talk'))
+          )
+        ).catch(
           () => null
         )
       : null
@@ -952,6 +1010,10 @@ export async function findClips(
       ...(r.meta.color ? { color: r.meta.color } : {}),
       ...(subject ? { subject } : {})
     }
+    const layout = layouts.get(p) ?? null
+    if (layout) source.layout = layout
+    // A tall Short at the export's size: the stack's shares are the same at any size of that shape.
+    const stack = stackFor(layout, 's1', { width: r.meta.width, height: r.meta.height }, { width: 1080, height: 1920 })
     const laughter = (r.facts.sounds ?? []).filter((s) => s.kind === 'laughter')
     // The bed in the mood the clip's words call for (main/key-words), curious where nobody was asked.
     const mood = marks?.moods?.[k] ?? 'curious'
@@ -969,7 +1031,8 @@ export async function findClips(
       ...(music ? { music } : {}),
       // Its turn among the looks, and its hook: Claude's, or its title where there was no Claude to ask.
       variant: k,
-      hook: marks?.hooks[k] || p.title,
+      hook: stack ? streamLine(marks?.hooks[k] || p.title, words) : marks?.hooks[k] || p.title,
+      ...(stack ? { stack } : {}),
       tailSec: Math.max(0, p.endSec - (inside[inside.length - 1]?.endSec ?? p.endSec))
     })
     clips.push({

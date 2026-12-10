@@ -57,6 +57,21 @@ describe('the critic', () => {
     for (const j of judged) expect(j.score).toBe(j.piece.hidden ? 1 : 8)
   })
 
+  it('sees a graphic of the person’s own picture, rather than scoring it a one as missing', () => {
+    // An article on a page the person added: the critic once drew the plan without the edit's pictures, so every
+    // article, screenshot and product pop was "not there" and taken out (2 December 2026).
+    const d = talk()
+    const withPage: EditDoc = {
+      ...d,
+      assets: [
+        { id: 'a1', kind: 'image', path: '/page.png', title: 'page', durationSec: null, width: 2880, height: 2322, origin: { type: 'file', url: null, author: null, license: null, range: null } }
+      ]
+    } as EditDoc
+    const pieces = piecesOf(withPage, made([graphic('article', 'w5', 'w12.end', { text: ['a1'] })]))
+    expect(pieces).toHaveLength(1)
+    expect(pieces[0].hidden ?? null).toBeNull()
+  })
+
   it('looks at a spread of a busy edit, not all of it', () => {
     const many = Array.from({ length: 40 }, (_, i) => pop(`Word ${i}`, `w${i + 1}`))
     const looks = looksAt(piecesOf(talk(), made(many)))

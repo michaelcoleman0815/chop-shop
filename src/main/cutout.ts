@@ -2,7 +2,7 @@ import { spawn } from 'child_process'
 import { createHash } from 'crypto'
 import { existsSync, promises as fs } from 'fs'
 import { join } from 'path'
-import { pictureSpan, srcTimeAt, type Cut, type Resolved, type Source } from '../shared/edit'
+import { headOverSeam, pictureSpan, srcTimeAt, type Cut, type Resolved, type Source } from '../shared/edit'
 import { cutoutFor, effectsOf, followObjects, type CutoutKind, type CutoutSample, type CutoutTrack } from '../shared/fx'
 
 /**
@@ -234,7 +234,9 @@ export function stretchesFor(
   sources: Source[],
   wanted: { kind: CutoutKind; start: number; end: number }[],
   /** Only what the stretch itself shows of each piece, rather than the whole piece. */
-  exact = false
+  exact = false,
+  /** A split's speaker too, where their head is drawn over its seam (Broll.pop). */
+  split = false
 ): CutoutNeed[] {
   const wants: CutoutNeed[] = []
   for (const { kind, ...span } of wanted) {
@@ -243,7 +245,7 @@ export function stretchesFor(
       if (pic.outEnd <= span.start || pic.outStart >= span.end) continue
       const beat = cut.beats.find((b) => b.id === p.beat)
       const source = sources.find((s) => s.id === p.source)
-      if (!beat || !source || beat.treatment.frame !== 'speaker') continue
+      if (!beat || !source || (beat.treatment.frame !== 'speaker' && !(split && headOverSeam(beat.treatment)))) continue
       const a = exact ? srcTimeAt(p, Math.max(span.start, pic.outStart)) : pic.srcStart
       const b = exact ? srcTimeAt(p, Math.min(span.end, pic.outEnd) - 1e-6) : pic.srcEnd
       const lo = Math.min(a, b)
@@ -259,4 +261,13 @@ export function stretchesFor(
     else merged.push({ ...w })
   }
   return merged
+}
+
+/** The person to cut out for heads drawn over splits' seams (Broll.pop): over every piece of those beats. */
+export function popNeeds(cut: Cut, resolved: Resolved, sources: Source[]): CutoutNeed[] {
+  const popped = new Set(cut.beats.filter((b) => headOverSeam(b.treatment)).map((b) => b.id))
+  const wanted = resolved.pieces
+    .filter((p) => popped.has(p.beat))
+    .map((p) => ({ kind: 'person' as const, start: pictureSpan(p).outStart, end: pictureSpan(p).outEnd }))
+  return wanted.length > 0 ? stretchesFor(cut, resolved, sources, wanted, true, true) : []
 }

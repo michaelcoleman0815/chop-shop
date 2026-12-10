@@ -13,6 +13,49 @@ export interface TrackFacts {
   lufs: number | null
   bpm: number | null
   beats: number[]
+  /**
+   * The first beat once an opening that swells in has finished rising: where a bed that has to land at once (a
+   * section change, a hook) comes in. The first beat when it plays at its level from the start; null when it is
+   * still rising after the first minute.
+   */
+  bodySec: number | null
+}
+
+/**
+ * How the body is found, from half-second levels: the first moment within BODY_DB of the level the next
+ * BODY_AHEAD_SEC hold, and that level no more than BODY_FLOOR_DB under the track's usual one, so a quiet verse
+ * counts as the track playing and only a rise is skipped.
+ */
+const BODY_STEP_SEC = 0.5
+const BODY_DB = 3
+const BODY_AHEAD_SEC = 6
+const BODY_FLOOR_DB = 15
+const BODY_LATEST_SEC = 60
+
+/** Where a track's body starts (TrackFacts.bodySec), from its samples and beats. */
+export function bodyStart(samples: Float32Array, sampleRate: number, beats: number[]): number | null {
+  const step = Math.round(sampleRate * BODY_STEP_SEC)
+  const levels: number[] = []
+  for (let i = 0; i + step <= samples.length; i += step) {
+    let sum = 0
+    for (let j = i; j < i + step; j++) sum += samples[j] * samples[j]
+    levels.push(10 * Math.log10(sum / step + 1e-12))
+  }
+  const sounding = levels.filter((l) => l > -60).sort((a, b) => a - b)
+  if (sounding.length === 0) return null
+  // Its usual level: most of the track is at least this loud.
+  const usual = sounding[Math.floor(sounding.length * 0.6)]
+  const ahead = Math.round(BODY_AHEAD_SEC / BODY_STEP_SEC)
+  const median = (xs: number[]): number => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+  for (let i = 0; i < levels.length && i * BODY_STEP_SEC <= BODY_LATEST_SEC; i++) {
+    const next = median(levels.slice(i, i + ahead))
+    if (levels[i] < next - BODY_DB || next < usual - BODY_FLOOR_DB) continue
+    const at = i * BODY_STEP_SEC
+    // On a beat: the first one from a quarter of a step before it, so a beat just ahead of the level counts.
+    const beat = beats.find((b) => b >= at - BODY_STEP_SEC / 4)
+    return Number((beat !== undefined && beat - at < 1 ? beat : at).toFixed(4))
+  }
+  return null
 }
 
 const AUDIO = /\.(mp3|m4a|aac|wav|aiff?|flac|ogg|opus)$/i
@@ -37,11 +80,13 @@ export async function analyzeTrack(ffmpeg: string, path: string, signal?: AbortS
   const [samples, lufs] = await Promise.all([readMono(ffmpeg, path, 900, signal), trackLoudness(ffmpeg, path, signal)])
   if (samples.length === 0) throw new Error(`${basename(path)} has no sound to use.`)
   const grid = findBeats(samples)
+  const beats = grid.beats.map((b) => Number(b.toFixed(4)))
   return {
     durationSec: samples.length / SAMPLE_RATE,
     lufs: lufs !== null && Number.isFinite(lufs) && lufs > -70 ? lufs : null,
     bpm: grid.bpm > 0 ? grid.bpm : null,
-    beats: grid.beats.map((b) => Number(b.toFixed(4)))
+    beats,
+    bodySec: bodyStart(samples, SAMPLE_RATE, beats)
   }
 }
 

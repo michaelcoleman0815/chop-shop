@@ -100,6 +100,65 @@ function indexOf(words: Word[]): ReturnType<typeof indexWords> {
   return index
 }
 
+/** What a cut does with a stretch of words: plays all of it, plays part, strikes it, or leaves it out with its beat. */
+export type TakeState = 'plays' | 'plays in part' | 'struck' | 'left out'
+
+const keptBy = new WeakMap<Cut, { held: Set<string>; removed: Set<string> }>()
+
+/** The words a cut's beats hold and the ones it strikes, worked out once per cut. */
+function keptOf(doc: EditDoc, cut: Cut): { held: Set<string>; removed: Set<string> } {
+  let kept = keptBy.get(cut)
+  if (!kept) {
+    const index = indexOf(doc.words)
+    const held = new Set<string>()
+    for (const b of cut.beats) {
+      const a = b.from ? index.pos.get(b.from) : undefined
+      const z = b.to ? index.pos.get(b.to) : undefined
+      if (a !== undefined && z !== undefined) for (let i = a; i <= z; i++) held.add(index.words[i].id)
+    }
+    kept = { held, removed: new Set(cut.removed) }
+    keptBy.set(cut, kept)
+  }
+  return kept
+}
+
+/** Whether the cut plays a word: a beat holds it and it is not struck. */
+const playsIn =
+  (doc: EditDoc, cut: Cut) =>
+  (id: string): boolean => {
+    const { held, removed } = keptOf(doc, cut)
+    return held.has(id) && !removed.has(id)
+  }
+
+/**
+ * What the cut plays of a stretch of words, such as a take. Words play when a beat holds them and they are not
+ * struck, so a take whose beat was removed is left out, though none of its words is struck.
+ */
+export function takeState(doc: EditDoc, cut: Cut, span: { from: string; to: string }): TakeState {
+  const index = indexOf(doc.words)
+  const a = index.pos.get(span.from)
+  const z = index.pos.get(span.to)
+  if (a === undefined || z === undefined || a > z) return 'left out'
+  const { held, removed } = keptOf(doc, cut)
+  let inBeat = 0
+  let playing = 0
+  for (let i = a; i <= z; i++) {
+    const id = index.words[i].id
+    if (!held.has(id)) continue
+    inBeat++
+    if (!removed.has(id)) playing++
+  }
+  if (playing === z - a + 1) return 'plays'
+  if (playing > 0) return 'plays in part'
+  return inBeat > 0 ? 'struck' : 'left out'
+}
+
+/** True when the cut plays any of a stretch of words. */
+function playsAny(doc: EditDoc, cut: Cut, span: Span): boolean {
+  const state = takeState(doc, cut, span)
+  return state === 'plays' || state === 'plays in part'
+}
+
 /** Strike ops covering these spans, skipping words already struck, in word order. */
 export function strikeOps(doc: EditDoc, spans: Span[], cut: Cut = currentCut(doc)): Op[] {
   const index = indexOf(doc.words)
@@ -217,10 +276,11 @@ function moveOps(doc: EditDoc, cut: Cut, take: Span, target: Span): { ops: Op[];
 
 /**
  * True when other lines still play between a group's first take and the
- * keeper, so the keeper has to move up to where the line belongs. Struck
- * words, like the false starts between takes, do not count.
+ * keeper, so the keeper has to move up to where the line belongs. Words that
+ * don't play, like the false starts between takes or a stretch whose beat was
+ * removed, do not count.
  */
-function filmedElsewhere(group: TakeGroup, words: Word[], removed: Set<string>): boolean {
+function filmedElsewhere(group: TakeGroup, words: Word[], plays: (id: string) => boolean): boolean {
   const first = group.takes[0]
   const keep = group.takes[group.chosen]
   if (group.chosen === 0) return false
@@ -229,7 +289,7 @@ function filmedElsewhere(group: TakeGroup, words: Word[], removed: Set<string>):
     (w) =>
       w.startSec > first.endSec + 0.01 &&
       w.endSec < keep.startSec - 0.01 &&
-      !removed.has(w.id) &&
+      plays(w.id) &&
       !inGroup(w.startSec) &&
       /[\p{L}\p{N}]/u.test(w.text)
   )
@@ -290,7 +350,7 @@ export function planTakes(doc: EditDoc, opts: TakesPlanOptions = {}, from: Cut =
   for (const a of analyses) {
     for (const r of a.restarts) {
       // Already cut by the person, or by an earlier /takes: nothing to say.
-      if (removed.has(r.from) && removed.has(r.to)) continue
+      if (!playsAny(doc, from, r)) continue
       if (r.confidence >= thresholds.applyAt) {
         sure.push(r)
         falseStarts++
@@ -304,7 +364,7 @@ export function planTakes(doc: EditDoc, opts: TakesPlanOptions = {}, from: Cut =
       }
     }
     for (const s of a.setup) {
-      if (removed.has(s.from) && removed.has(s.to)) continue
+      if (!playsAny(doc, from, s)) continue
       if (s.confidence >= thresholds.applyAt) {
         sure.push(s)
         setup++
@@ -314,7 +374,7 @@ export function planTakes(doc: EditDoc, opts: TakesPlanOptions = {}, from: Cut =
     }
     for (const g of a.groups) {
       const losing = g.takes.filter((_, i) => i !== g.chosen)
-      const open = losing.filter((t) => !(removed.has(t.from) && removed.has(t.to)))
+      const open = losing.filter((t) => playsAny(doc, from, t))
       if (open.length === 0) continue
       if (g.confidence >= thresholds.applyAt) {
         sure.push(...open.map((t) => t.span))
@@ -337,7 +397,7 @@ export function planTakes(doc: EditDoc, opts: TakesPlanOptions = {}, from: Cut =
   // Strikes first, then the moves, worked out against the running cut.
   let ops = strikeOps(doc, sure, from)
   let running = applyOps(from, ops, context).cut
-  const struckNow = new Set(running.removed)
+  const playsNow = playsIn(doc, running)
   const bySource = new Map<string, Word[]>()
   for (const w of doc.words) {
     const list = bySource.get(w.source)
@@ -345,7 +405,7 @@ export function planTakes(doc: EditDoc, opts: TakesPlanOptions = {}, from: Cut =
     else bySource.set(w.source, [w])
   }
   const moves = applied.filter((g) =>
-    filmedElsewhere(g, bySource.get(sourceOf(doc, g.takes[0].from) ?? '') ?? [], struckNow)
+    filmedElsewhere(g, bySource.get(sourceOf(doc, g.takes[0].from) ?? '') ?? [], playsNow)
   )
   for (const group of moves) {
     const keep = group.takes[group.chosen]
@@ -420,6 +480,63 @@ function offerSentence(offers: TakesOffer[]): string {
 }
 
 /**
+ * Ops that put back the words of a take that no beat holds, each run of them as a beat of its own: beside the
+ * rest of the take when part of it is still in the cut, otherwise just before `instead`, the take it replaces,
+ * and failing that where it was recorded.
+ */
+function restoreOps(doc: EditDoc, cut: Cut, take: Span, instead: Span | undefined): { ops: Op[]; cut: Cut } {
+  const context = { words: doc.words, sources: doc.sources }
+  const index = indexOf(doc.words)
+  const a = index.pos.get(take.from)
+  const z = index.pos.get(take.to)
+  let running = cut
+  const ops: Op[] = []
+  if (a === undefined || z === undefined) return { ops, cut }
+  const push = (op: Op): void => {
+    const r = applyOps(running, [op], context)
+    if (r.applied.length === 0) return
+    running = r.cut
+    ops.push(op)
+  }
+  const held = (i: number): boolean => keptOf(doc, running).held.has(index.words[i].id)
+  // The first word of the take being replaced that a beat still holds, split to start a beat of its own.
+  const beforeInstead = (): number => {
+    const p = instead ? index.pos.get(instead.from) : undefined
+    const q = instead ? index.pos.get(instead.to) : undefined
+    if (p === undefined || q === undefined) return -1
+    for (let i = p; i <= q; i++) {
+      if (!held(i)) continue
+      const at = beatOf(running, doc, index.words[i].id)
+      if (at < 0) continue
+      if (running.beats[at].from !== index.words[i].id) {
+        push({ op: 'split', beat: running.beats[at].id, at: index.words[i].id })
+      }
+      return beatOf(running, doc, index.words[i].id)
+    }
+    return -1
+  }
+  let i = a
+  while (i <= z) {
+    if (held(i)) {
+      i++
+      continue
+    }
+    let j = i
+    while (j < z && index.words[j + 1].source === index.words[i].source && !held(j + 1)) j++
+    const next = j < z ? beatOf(running, doc, index.words[j + 1].id) : -1
+    const prev = i > a ? beatOf(running, doc, index.words[i - 1].id) : -1
+    let to = next >= 0 ? next : prev >= 0 ? prev + 1 : beforeInstead()
+    if (to < 0) {
+      const later = running.beats.findIndex((b) => b.from !== null && (index.pos.get(b.from) ?? -1) > i)
+      to = later < 0 ? running.beats.length : later
+    }
+    push({ op: 'insert', to, beat: { source: index.words[i].source, from: index.words[i].id, to: index.words[j].id } })
+    i = j + 1
+  }
+  return { ops, cut: running }
+}
+
+/**
  * Ops that switch a line to another of its takes: bring that take back,
  * strike the one playing now, and move it into place when it was filmed
  * somewhere else.
@@ -428,20 +545,22 @@ export function switchTakeOps(doc: EditDoc, group: TakeGroup, takeIndex: number,
   const take = group.takes[takeIndex]
   if (!take) return []
   const context = { words: doc.words, sources: doc.sources }
-  const removed = new Set(cut.removed)
-  const playing = group.takes.filter((t, i) => i !== takeIndex && !(removed.has(t.from) && removed.has(t.to)))
+  const playing = group.takes.filter((t, i) => i !== takeIndex && playsAny(doc, cut, t))
+  // A take that went with its beat comes back as a beat of its own, where the line plays now.
+  const back = restoreOps(doc, cut, take, playing[playing.length - 1])
   let ops: Op[] = [
-    ...unstrikeOps(doc, [take.span], cut),
+    ...back.ops,
+    ...unstrikeOps(doc, [take.span], back.cut),
     ...strikeOps(
       doc,
       playing.map((t) => t.span),
-      cut
+      back.cut
     )
   ]
   let running = applyOps(cut, ops, context).cut
   const sourceWords = doc.words.filter((w) => w.source === sourceOf(doc, take.from))
   const probe = { ...group, chosen: takeIndex }
-  if (takeIndex > 0 && filmedElsewhere(probe, sourceWords, new Set(running.removed))) {
+  if (takeIndex > 0 && filmedElsewhere(probe, sourceWords, playsIn(doc, running))) {
     // Already in place when it plays right before the first take's beat.
     const at = beatOf(running, doc, take.from)
     const target = beatOf(running, doc, group.takes[0].from)
@@ -454,13 +573,13 @@ export function switchTakeOps(doc: EditDoc, group: TakeGroup, takeIndex: number,
   return ops
 }
 
-/** Which take of a group plays now, or -1 when none does. */
-export function playingTake(group: TakeGroup, cut: Cut): number {
-  const removed = new Set(cut.removed)
-  const live = group.takes
-    .map((t, i) => ({ i, live: !removed.has(t.from) || !removed.has(t.to) }))
-    .filter((x) => x.live)
-  return live.length === 1 ? live[0].i : live.length === 0 ? -1 : live[live.length - 1].i
+/**
+ * Which take of a group plays now, or -1 when none does: the last of those the cut plays any of. A take struck,
+ * or left out with its beat, doesn't play.
+ */
+export function playingTake(doc: EditDoc, group: TakeGroup, cut: Cut = currentCut(doc)): number {
+  for (let i = group.takes.length - 1; i >= 0; i--) if (playsAny(doc, cut, group.takes[i])) return i
+  return -1
 }
 
 export { DEFAULT_TAKES }

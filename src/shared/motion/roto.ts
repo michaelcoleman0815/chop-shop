@@ -471,6 +471,9 @@ export function drawCut(input: CutInput): boolean {
   const masks = layer.masks ?? []
   // Without a matte to be had (no cut-out of the person off a Mac, say), it shows as though it had none.
   const matte = wanted && matteThere(input, wanted.from) ? wanted : null
+  // One drawn only with the cut-out shows nothing without it, and one drawn only without it nothing with it.
+  if (wanted && !matte && layer.matte?.only === 'with') return true
+  if (matte && layer.matte?.only === 'without') return true
   if (!matte && masks.length === 0) return false
   const pad = borrow(frame, make)
   if (!pad) return false

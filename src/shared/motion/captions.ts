@@ -1,7 +1,9 @@
 import type { Resolved, ResolvedWord } from '../edit/resolve'
-import type { KeyLook } from '../edit/schema'
+import { splitSeam, type KeyLook } from '../edit/schema'
 import type { CaptionSpec } from '../edit/schema'
+import { presetById } from '../caption-presets'
 import { onColor, tail } from './anim'
+import { fontInfo } from './fonts'
 import { textWidth } from './templates/measure'
 import type { Frame, MotionTheme } from './theme'
 import type { Layer, Span, TextLayer } from './types'
@@ -41,6 +43,13 @@ export const MOTION_CAPTION_LOOKS: MotionCaptionLook[] = [
     name: 'Pop',
     phrase:
       'captions come a few words at a time in a heavy slanted face, each word popping up as it is said and lit yellow while it is, with the key words kept yellow'
+  },
+  {
+    // Gaming: friends playing together (the Goobers, measured): a word or two at the foot, big, popping in,
+    // white with an edge and a glow in the colour of whoever is talking.
+    id: 'gaming',
+    name: 'Gaming',
+    phrase: 'big captions a word or two at a time at the foot, each popping in, edged in the colour of whoever is talking'
   }
 ]
 
@@ -102,6 +111,8 @@ export interface CaptionInput {
   bands?: CaptionBand[]
   /** Words said over a split, by id, with where their page's foot sits as a share of the height (SEAM_FRAC). */
   sits?: Record<string, number>
+  /** Friends playing together: each beat's player's colour, by beat id, which fills the gaming look's letters. */
+  players?: Record<string, string>
 }
 
 /**
@@ -254,6 +265,18 @@ export function facesNear(samples: FaceSample[] | undefined, t: number): FaceBox
   let best: FaceSample | null = null
   for (const s of samples) if (!best || Math.abs(s.t - t) < Math.abs(best.t - t)) best = s
   return best && Math.abs(best.t - t) <= 2 ? best.faces.filter((f) => f.w > 0 && f.h > 0) : []
+}
+
+/**
+ * Every face in frame from start to end: the samples that fall in it (each stands for the half second round it), or
+ * the nearest one when none does. For a graphic that holds still while the speaker moves under it (the tiers title,
+ * 8 December 2026: placed by the face as it landed, it sat on the speaker's eyes once they leaned in).
+ */
+export function facesOver(samples: FaceSample[] | undefined, start: number, end: number): FaceBox[] {
+  if (!samples || samples.length === 0) return []
+  const inside = samples.filter((s) => s.t >= start - 0.25 && s.t <= end + 0.25)
+  if (inside.length === 0) return facesNear(samples, (start + end) / 2)
+  return inside.flatMap((s) => s.faces.filter((f) => f.w > 0 && f.h > 0))
 }
 
 /**
@@ -545,6 +568,110 @@ export function boxedPage(
  * two, as Impaulsive sets its captions on the line between Logan and the match. Burned-in and drawn alike.
  */
 export const SEAM_FRAC = 0.488
+/** How far above a split's seam a caption's foot sits, as a share of the height: a half split's SEAM_FRAC. */
+const SEAM_LIFT = 0.5 - SEAM_FRAC
+
+/** The lowest a caption's foot goes to keep off a face, as a share of the frame's height. */
+const LOWEST_SPLIT_FOOT = 0.92
+
+/**
+ * Where the words said over a split or a cutaway filling the frame sit, by id, as shares of the frame's height to
+ * the caption's foot. Over a split, just above its seam, wherever the cutaway's share puts it (Broll.share), or on
+ * the speaker under the picture at the look's own height (CaptionStyle.sits.split), lower where their face reaches
+ * past it (`faces`, in the frame as it is framed: a big face in a portrait take fills the box under the picture);
+ * over a cutaway filling the frame, at the look's own height for it (sits.cutaway), under the chin of a face there
+ * instead (someone on a stage, a streamer's camera across the top), or where the look always sits. Burned-in and
+ * drawn alike.
+ *
+ * A cutaway's own height goes with splits, so the words stay put as one gives way to the other. In an edit with none,
+ * a look that holds one line holds it over cutaways too, lower only off a chin, as the owner's own Shorts do:
+ * on their news Short the words jumped between five heights (9 December 2026).
+ */
+export function splitSits(
+  cut: {
+    beats: { id: string; treatment: { frame: string; broll: { share?: number; below?: boolean } | null } }[]
+    captions?: Pick<CaptionSpec, 'preset'> & Partial<Pick<CaptionSpec, 'position'>>
+  },
+  words: { id: string; beat: string; outStart?: number; outEnd?: number }[],
+  faces?: FaceSample[]
+): Map<string, number> {
+  const style = cut.captions ? presetById(cut.captions.preset).style : undefined
+  const look = style?.sits
+  // A line of the look, its key words included, and a little air: what must fit between a chin and the foot.
+  const line = style ? (style.fontSizePx * (style.keyScale ?? 1) * 1.25) / 1920 + 0.012 : 0
+  const steady = style?.steady ? style.positions?.[cut.captions?.position ?? 'bottom'] : undefined
+  const splits = cut.beats.some((b) => b.treatment.frame === 'split' && b.treatment.broll)
+  const at = new Map<string, number>()
+  for (const b of cut.beats) {
+    const { frame, broll } = b.treatment
+    if (!broll) continue
+    if (frame === 'split') {
+      const seam = splitSeam(broll)
+      // On the speaker's chest under the picture; a speaker over the picture keeps the seam, off their face.
+      const own = look?.split !== undefined && !broll.below
+      let foot = own ? seam + (1 - seam) * (look?.split ?? 0) : seam - SEAM_LIFT
+      const chin = own && faces?.length ? chinOver(faces, words.filter((w) => w.beat === b.id)) : null
+      if (chin !== null && chin > seam) foot = Math.min(LOWEST_SPLIT_FOOT, Math.max(foot, chin + line))
+      at.set(b.id, foot)
+    } else if (frame === 'broll' && look?.cutaway !== undefined && style && steady !== undefined && !splits) {
+      // The letters alone, for a chin a hair above them is no reason to move: from over the capitals to the line's foot,
+      // as much of the size as the face's own (four fifths in Inter, less in a Helvetica).
+      const face = fontInfo(style.keyFace ?? style.fontFamily)
+      const tall = (face.cap + face.winDescent) / (face.winAscent + face.winDescent)
+      const letters = (style.fontSizePx * (style.keyScale ?? 1) * tall) / 1920 + 0.005
+      const chin = faces?.length ? chinUnder(faces, words.filter((w) => w.beat === b.id), steady, letters) : null
+      if (chin !== null) at.set(b.id, Math.min(LOWEST_SPLIT_FOOT, Math.max(steady, chin + letters)))
+    } else if (frame === 'broll' && look?.cutaway !== undefined) {
+      const chin = faces?.length ? chinUnder(faces, words.filter((w) => w.beat === b.id), look.cutaway, line) : null
+      at.set(b.id, chin === null ? look.cutaway : Math.min(LOWEST_SPLIT_FOOT, Math.max(look.cutaway, chin + line)))
+    }
+  }
+  return new Map(words.filter((w) => at.has(w.beat)).map((w) => [w.id, at.get(w.beat) as number]))
+}
+
+/** How far either side of the middle a one-word caption reaches, as a share of the frame's width, with some air. */
+const CAPTION_REACH = 0.3
+
+/**
+ * The lowest chin among the faces a caption whose foot is at `foot`, `line` tall, would cover while some words are
+ * said: those across its line and near the middle, where it is set. Null where it covers none.
+ */
+function chinUnder(
+  faces: FaceSample[],
+  words: { outStart?: number; outEnd?: number }[],
+  foot: number,
+  line: number
+): number | null {
+  const timed = words.filter((w) => w.outStart !== undefined && w.outEnd !== undefined)
+  if (timed.length === 0) return null
+  const from = Math.min(...timed.map((w) => w.outStart as number))
+  const to = Math.max(...timed.map((w) => w.outEnd as number))
+  let chin: number | null = null
+  for (const s of faces) {
+    if (s.t < from - 0.25 || s.t > to + 0.25) continue
+    for (const f of s.faces) {
+      const across = f.y < foot && f.y + f.h > foot - line
+      const middle = f.x < 0.5 + CAPTION_REACH && f.x + f.w > 0.5 - CAPTION_REACH
+      if (across && middle) chin = Math.max(chin ?? 0, f.y + f.h)
+    }
+  }
+  return chin
+}
+
+/** The lowest the speaker's face reaches while some words are said: the foot of the biggest face in each reading. */
+function chinOver(faces: FaceSample[], words: { outStart?: number; outEnd?: number }[]): number | null {
+  const timed = words.filter((w) => w.outStart !== undefined && w.outEnd !== undefined)
+  if (timed.length === 0) return null
+  const from = Math.min(...timed.map((w) => w.outStart as number))
+  const to = Math.max(...timed.map((w) => w.outEnd as number))
+  let chin: number | null = null
+  for (const s of faces) {
+    if (s.t < from - 0.5 || s.t > to + 0.5 || s.faces.length === 0) continue
+    const f = s.faces.reduce((a, g) => (g.w * g.h > a.w * a.h ? g : a))
+    chin = Math.max(chin ?? 0, f.y + f.h)
+  }
+  return chin
+}
 
 /** A page said quicker than this is folded into the one before it, or after, in the same beat: shown alone it would blink. */
 const QUICK_PAGE_SEC = 0.3
@@ -592,6 +719,211 @@ export function popLook(frame: Frame): { size: number; maxWidth: number; lineHei
     maxWidth: vertical ? safeWidth * 0.9 : frame.shape === 'wide' ? frame.width * 0.5 : safeWidth * 0.84,
     lineHeight: 1.12,
     family: 'Inter ExtraBold'
+  }
+}
+
+/**
+ * Jelly's gaming captions, measured on his 1080p frames (sumo and six stars, docs/research/gaming-streaming.md): capitals
+ * 7.0% of the frame's height (76 px in 1080), filled in the speaker's colour, a white outline 11% of the capitals'
+ * height (8.5 px) all round, and under it a hard grey drop 10.5% of it (8 px) down, in #B7B7B7.
+ */
+const GAMING_CAP = 0.0704
+const GAMING_RIM_OF_CAP = 0.112
+const GAMING_DROP_OF_CAP = 0.105
+const GAMING_DROP_COLOUR = '#B7B7B7'
+
+/**
+ * The gaming look's size and face: Jelly's capitals, 7.0% of a wide frame's height, in heavy rounded Lilita One. On a wide frame
+ * too: the owner chose big captions for gaming edits (2026-11-26), where talking heads keep theirs small, and asked
+ * for them as Jelly's (2026-11-27).
+ */
+export function gamingLook(frame: Frame): { size: number; maxWidth: number; lineHeight: number; family: string } {
+  const vertical = frame.shape === 'vertical'
+  // Heavy rounded capitals: the nearest open face to Jelly's, set beside his at 1080p (Archivo Black ran 37% wider).
+  const family = 'Lilita One'
+  return {
+    size: vertical ? 120 * frame.u : (frame.height * GAMING_CAP) / fontInfo(family).cap,
+    maxWidth: vertical ? (frame.width - frame.safe.left - frame.safe.right) * 0.9 : frame.width * 0.7,
+    lineHeight: 1.05,
+    family
+  }
+}
+
+/** A gaming page's white outline and grey drop, in pixels, from its capitals' height. */
+function gamingEdge(frame: Frame): { rim: number; drop: number } {
+  const { size, family } = gamingLook(frame)
+  const cap = size * fontInfo(family).cap
+  return { rim: cap * GAMING_RIM_OF_CAP, drop: cap * GAMING_DROP_OF_CAP }
+}
+
+/** Where a gaming page's middle sits, as a share of the frame's height: Jelly's, 85.1% down. */
+const GAMING_AT = 0.851
+
+/**
+ * How a gaming page pops in, as Jelly's captions do: its size on each 60th of a second from its first frame, measured
+ * on every frame of two of his (sumo 45.13 and 46.73 s, docs/research/gaming-streaming.md). On at 80% for two
+ * frames, swelling to 120% by the 8th, then settling to its size by the 16th; no fade. Each size is held for its
+ * 60th, so an export at 60 shows each of his frames, and one at 30 every other.
+ */
+export const GAMING_POP = [0.8, 0.8, 0.853, 0.95, 1.051, 1.127, 1.171, 1.194, 1.196, 1.183, 1.162, 1.132, 1.096, 1.054, 1.029, 1.007, 1] as const
+/** The colour a gaming page takes where no player is named: the first player's, Jelly's own green. */
+export const GAMING_COLOUR = '#08CF06'
+
+/** Said without meaning anything: left out of a gaming edit's captions, as the friend groups leave them out. */
+const FILLERS = new Set(['um', 'umm', 'uh', 'uhh', 'uhm', 'er', 'erm', 'hmm', 'mm', 'mhm'])
+
+/**
+ * Words a page never ends on, where the line runs on past them: "HE'S THE" and "PLAYER IS" read as a sentence cut
+ * off, where "HE'S THE ONE" or "PLAYER" then "IS LUKE" read whole.
+ */
+const RUNS_ON = new Set(
+  (
+    'the a an of to in on at for with from by into onto about over under and but or nor so because if than that ' +
+    'is are was were be been being am isn’t wasn’t do does did don’t didn’t has have had will would can could ' +
+    'should must might won’t can’t i i’m i’ve i’d i’ll he he’s she she’s it’s we we’re they they’re you’re ' +
+    'my your his her its our their like'
+  ).split(' ')
+)
+
+/** A word as the page rules read it: lower case, its quote marks curled, the stops and commas off. */
+const bare = (text: string): string => text.toLowerCase().replace(/'/g, '’').replace(/[.,!?;:"“”()]+/g, '')
+
+/**
+ * Whether a line breaks after this word: a sentence's end, a long pause, or a cut to another player (a page takes
+ * its colour from its first word's beat). A cut between beats of the same player is no break.
+ */
+function breaksAfter(w: ResolvedWord, next: ResolvedWord | undefined, players: Record<string, string>): boolean {
+  return !next || /[.!?]["”’)]*$/.test(w.text) || next.outStart - w.outEnd > 1.2 || players[next.beat] !== players[w.beat]
+}
+
+/** A page held across a short pause inside a line shows its first word early: allowed where it reads better. */
+const PAUSED_SEC = 0.45
+
+/**
+ * A gaming edit's pages, as the friend groups set theirs: a word or two at a time, sometimes three where two would
+ * leave the line hanging; fillers and stammered repeats left out; never a page across a sentence's end, a pause or
+ * a cut; and no page ending on a word the line runs on past where another split reads whole.
+ */
+export function gamingPages(
+  words: ResolvedWord[],
+  frame: Frame,
+  uppercase = true,
+  players: Record<string, string> = {}
+): ResolvedWord[][] {
+  const kept = words.filter((w, i) => {
+    const b = bare(w.text)
+    if (FILLERS.has(b)) return false
+    const next = words[i + 1]
+    // "is is Luke": the first of a word said twice running is a stammer.
+    return !(next && bare(next.text) === b && next.outStart - w.outEnd < 0.6 && !/[.!?]$/.test(w.text))
+  })
+  const { size, maxWidth, family } = gamingLook(frame)
+  const fits = (ws: ResolvedWord[]): boolean => textWidth(ws.map((w) => shown(w.text)).join(' '), family, size, uppercase) * 1.1 <= maxWidth
+  // Runs between breaks, each set by the cheapest pages: two words cost nothing, one or three a little, a page
+  // left hanging on a word the line runs on past a lot.
+  const pages: ResolvedWord[][] = []
+  let from = 0
+  for (let i = 0; i < kept.length; i++) {
+    if (!breaksAfter(kept[i], kept[i + 1], players)) continue
+    const run = kept.slice(from, i + 1)
+    from = i + 1
+    const best: { cost: number; cut: number }[] = [{ cost: 0, cut: 0 }]
+    for (let j = 1; j <= run.length; j++) {
+      best[j] = { cost: Infinity, cut: j - 1 }
+      for (let n = 1; n <= Math.min(3, j); n++) {
+        const page = run.slice(j - n, j)
+        if (n === 3 && !fits(page)) continue
+        const last = bare(page[page.length - 1].text)
+        const hangs = j < run.length && RUNS_ON.has(last)
+        const paused = page.some((w, k) => k > 0 && w.outStart - page[k - 1].outEnd > PAUSED_SEC)
+        const cost =
+          best[j - n].cost + (n === 2 ? 0 : n === 1 ? (RUNS_ON.has(last) ? 1.2 : 0.8) : 0.6) + (hangs ? 3 : 0) + (paused ? 1.5 : 0)
+        if (cost < best[j].cost) best[j] = { cost, cut: j - n }
+      }
+    }
+    const made: ResolvedWord[][] = []
+    for (let j = run.length; j > 0; j = best[j].cut) made.unshift(run.slice(best[j].cut, j))
+    pages.push(...made)
+  }
+  return pages
+}
+
+/** Half a gaming page's width, its outline included, for keeping it off a face. */
+function gamingHalfWidth(page: Pick<ResolvedWord, 'text'>[], frame: Frame, uppercase = true): number {
+  const { size, maxWidth, family } = gamingLook(frame)
+  const wide = Math.min(maxWidth, textWidth(page.map((w) => shown(w.text)).join(' '), family, size, uppercase) * 1.1)
+  return wide / 2 + gamingEdge(frame).rim + size * 0.05
+}
+
+/**
+ * Where a gaming page's middle goes: low and centred, as the friend groups put theirs; beside any face in the way
+ * there, as near the middle as it fits; at the top where the foot has no room; low and centred again where no
+ * place is clear.
+ */
+export function gamingPlace(frame: Frame, faces: FaceBox[], height: number, halfWidth: number): { x: number; y: number } {
+  const W = frame.width
+  const H = frame.height
+  const pad = H * 0.02
+  const left = frame.safe.left + halfWidth
+  const right = W - frame.safe.right - halfWidth
+  const middle = W / 2
+  for (const y of [H * GAMING_AT, H * (1 - GAMING_AT)]) {
+    // The faces across this band, as the spans of x the page's middle must stay out of.
+    const blocked = faces
+      .filter((f) => (f.y + f.h) * H + pad > y - height / 2 && f.y * H - pad < y + height / 2)
+      .map((f) => [f.x * W - pad - halfWidth, (f.x + f.w) * W + pad + halfWidth] as const)
+    const free = (x: number): boolean => x >= left - 0.5 && x <= right + 0.5 && blocked.every(([a, b]) => x <= a || x >= b)
+    const options = [middle, ...blocked.flat()].map((x) => Math.min(right, Math.max(left, x))).filter(free)
+    if (options.length) return { x: options.reduce((a, b) => (Math.abs(b - middle) < Math.abs(a - middle) ? b : a)), y }
+  }
+  return { x: middle, y: H * GAMING_AT }
+}
+
+/** A gaming page's height: one line, two when a long word pair wraps. */
+export function gamingHeight(page: Pick<ResolvedWord, 'text'>[], frame: Frame, uppercase = true): number {
+  const { size, maxWidth, lineHeight, family } = gamingLook(frame)
+  const wide = textWidth(page.map((w) => shown(w.text)).join(' '), family, size, uppercase) * 1.1
+  return Math.min(2, Math.max(1, Math.ceil(wide / maxWidth))) * size * lineHeight
+}
+
+/**
+ * One gaming page as a text layer, its top centred on `at`, as Jelly's: heavy capitals filled in the player's colour,
+ * outlined in white with a hard grey drop under the outline, the whole page popping in from its middle (GAMING_POP),
+ * and gone in one frame when the next comes.
+ */
+export function gamingPage(
+  page: ResolvedWord[],
+  start: number,
+  end: number,
+  at: { x: number; y: number },
+  opts: { frame: Frame; colour: string; uppercase?: boolean }
+): TextLayer {
+  const { frame, colour } = opts
+  const { size, maxWidth, lineHeight, family } = gamingLook(frame)
+  const height = gamingHeight(page, frame, opts.uppercase ?? true)
+  const edge = gamingEdge(frame)
+  return {
+    kind: 'text',
+    start,
+    end,
+    text: page.map((w) => shown(w.text)).join(' '),
+    font: { family, size, lineHeight, uppercase: opts.uppercase ?? true },
+    fill: colour,
+    stroke: { color: '#FFFFFF', width: edge.rim, join: 'round' },
+    align: 'center',
+    valign: 'top',
+    maxWidth,
+    balance: true,
+    // The drop is the outline's own shape, hard, straight down: his "sticker" depth.
+    effects: { shadow: { color: GAMING_DROP_COLOUR, blur: 0, y: edge.drop } },
+    transform: {
+      x: at.x,
+      y: at.y,
+      anchorY: height / 2,
+      // Jelly's pop, his size on every 60th of a second: 80%, up to 120%, back to its size. Each held for its 60th,
+      // so whichever moment within a frame a page starts on, its first frame is his first.
+      scale: { keys: GAMING_POP.map((v, i) => ({ t: i / 60, v, ...(i < GAMING_POP.length - 1 ? { ease: 'hold' as const } : {}) })) }
+    }
   }
 }
 
@@ -681,16 +1013,26 @@ export function captionLayers(input: CaptionInput): Layer[] {
   if (!drawsCaptions(spec) || resolved.words.length === 0) return []
   const boxed = spec.preset === 'boxed'
   const pop = spec.preset === 'pop'
-  const maxWidth = boxed ? boxedLook(frame).maxWidth : pop ? popLook(frame).maxWidth : hierarchyLook(frame).maxWidth
-  const maxWords = boxed
-    ? Math.max(2, Math.min(5, spec.wordsPerScreen + 1))
-    : pop
-      ? Math.max(2, Math.min(5, spec.wordsPerScreen))
-      : Math.max(3, Math.min(8, spec.wordsPerScreen * 2))
+  const gaming = spec.preset === 'gaming'
+  const maxWidth = gaming
+    ? gamingLook(frame).maxWidth
+    : boxed
+      ? boxedLook(frame).maxWidth
+      : pop
+        ? popLook(frame).maxWidth
+        : hierarchyLook(frame).maxWidth
+  const maxWords = gaming
+    ? Math.max(1, Math.min(2, spec.wordsPerScreen))
+    : boxed
+      ? Math.max(2, Math.min(5, spec.wordsPerScreen + 1))
+      : pop
+        ? Math.max(2, Math.min(5, spec.wordsPerScreen))
+        : Math.max(3, Math.min(8, spec.wordsPerScreen * 2))
   const covers = input.covers ?? []
   // Key words the edit chose go big, and only they; otherwise the stress heard, or each word's own weight.
   const chosen = [...(spec.keys ?? []), ...Object.keys(spec.keyLooks ?? {})]
-  const pages = joinQuickPages(endOnKeys(hierarchyPages(resolved.words, maxWords), new Set(chosen)), maxWords)
+  const joined = joinQuickPages(endOnKeys(hierarchyPages(resolved.words, maxWords), new Set(chosen)), maxWords)
+  const pages = gaming ? gamingPages(resolved.words, frame, spec.uppercase, input.players) : joined
   const emphasis = chosen.length ? chosenEmphasis(resolved.words, chosen) : input.emphasis
   const other = otherVoice(resolved.words, input.speakers)
   const layers: Layer[] = []
@@ -713,7 +1055,9 @@ export function captionLayers(input: CaptionInput): Layer[] {
       if (start < c.start && end > c.start) end = c.start
     }
     if (end - start < 0.2) return
-    const height = boxed
+    const height = gaming
+      ? gamingHeight(page, frame, spec.uppercase)
+      : boxed
       ? boxedHeight(page, frame, theme, spec.uppercase)
       : pop
         ? popHeight(page, frame, spec.uppercase)
@@ -726,6 +1070,12 @@ export function captionLayers(input: CaptionInput): Layer[] {
       // Over a split, on its seam, as the burned-in captions sit there too.
       const sit = page.map((w) => input.sits?.[w.id]).find((s) => s !== undefined)
       if (sit !== undefined && !backdrop) return { at: { x: frame.width / 2, y: sit * frame.height - height }, backdrop, faces: [] }
+      // Gaming: centred low, where the play leaves room, unless a face is there (a streamer's own camera, a
+      // snap in on a reaction): then beside it, or at the top. (A page is drawn centred on its anchor.)
+      if (gaming) {
+        const seen = [shows, (shows + end) / 2, end].flatMap((t) => facesNear(input.faces, t))
+        return { at: gamingPlace(frame, seen, height, gamingHalfWidth(page, frame, spec.uppercase)), backdrop, faces: [] }
+      }
       return { at: placePage(frame, spec.position, faces, height, maxWidth / 2, backdrop), backdrop, faces }
     }
     let { at, backdrop, faces } = placed()
@@ -758,7 +1108,9 @@ export function captionLayers(input: CaptionInput): Layer[] {
             }
           }
     layers.push(
-      footed(boxed
+      footed(gaming
+        ? gamingPage(page, start, end, at, { frame, colour: input.players?.[page[0].beat] ?? GAMING_COLOUR, uppercase: spec.uppercase })
+        : boxed
         ? boxedPage(page, start, end, at, { frame, theme, uppercase: spec.uppercase })
         : pop
           ? popPage(page, start, end, at, { frame, uppercase: spec.uppercase, keys: new Set(chosen), landed })

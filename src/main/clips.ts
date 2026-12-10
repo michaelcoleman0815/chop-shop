@@ -166,7 +166,9 @@ moment.`,
 often over a game. What travels: a story told whole, a question from chat
 answered well, a real reaction to something that happened on screen, and a
 claim or admission with stakes. Read a reaction with its setup: the moment
-before it is part of it. What does not travel: thanking subscribers and
+before it is part of it. A reaction clip is short, as the streamers' own are
+(11 to 28 seconds): start on the line that sets it up, end a beat after the
+reaction or the line that explains it, and leave out the walk to it. What does not travel: thanking subscribers and
 reading alerts, talk about the stream itself (settings, schedule, the
 overlay), long stretches of play with little said, and anything that only
 makes sense to someone watching live.`,

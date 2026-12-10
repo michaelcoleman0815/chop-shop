@@ -3,7 +3,7 @@ import type { MotionCall } from '../schema'
 import type { Key, Layer, Span, TextLayer } from '../types'
 import { accentOf, spokenTimes } from './kit'
 import { facesOf, fitLine, GO, ground, onLight, penBack, penLine, plainLine, rise, sideWash, soft, starWords, swell, wrapWords, type Word } from './ink'
-import { numberIn } from './keyword'
+import { counts, numberIn } from './keyword'
 import { lineWidth } from './measure'
 import { register, type BuildContext } from './registry'
 
@@ -184,7 +184,7 @@ function stat(ctx: BuildContext): Layer[] {
     start,
     end,
     text: figure,
-    ...(number && number.to >= 2 ? { count: { ...number, from: 0, progress: keys([t, 0, 'out-quart'], [t + 1.5, 1]) } } : {}),
+    ...(number && counts(number) ? { count: { ...number, from: 0, progress: keys([t, 0, 'out-quart'], [t + 1.5, 1]) } } : {}),
     font: { family: HEAVY, size, lineHeight: 1, tracking: -0.035 * size, tabular: !!number },
     fill: ink,
     align: 'left',

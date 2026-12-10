@@ -11,7 +11,9 @@ import { saidDetails, toolSaid, type Detail } from '../shared/failure'
 import { placeFile } from './export-paths'
 import { claudeWriter, writeUploadKit } from './upload-kit'
 import { isShort, UPLOAD_SUFFIXES, type UploadKit } from '../shared/upload'
-import { renderCut, type ClipSoundOptions, type GraphOptions, type OverlaySpan, type RenderCutOptions, type RenderSource } from './cut-render'
+import { frameSize, renderCut, type ClipSoundOptions, type GraphOptions, type OverlaySpan, type RenderCutOptions, type RenderSource } from './cut-render'
+import { facesThrough, type CutawayPictures } from '../shared/faces'
+import { cutawayClock } from '../shared/edit/playback'
 import type { CutLayersInput } from './layers-render'
 import type { Encoder } from './render/encoder'
 import { loudnessEnvelope } from './audio-envelope'
@@ -19,10 +21,13 @@ import { snapWords, type Envelope } from '../shared/audio/snap'
 import { estimateOffset, shiftEnvelope, shiftFrames, trustworthy, type Offset } from '../shared/audio/offset'
 import { assignRoles, factsFor, separateSameTakes, type FileFacts, type Roles } from './session'
 import type { LinedRecording } from '../shared/pov/lineup'
+import type { CutoutTrack } from '../shared/fx/masks'
 import { listenFrames } from './audio-map'
 import { buildAudioMap, type AudioMap, type Frames } from '../shared/audio/map'
 import type { ScopeReading } from '../shared/scopes/maths'
 import type { PictureReading } from './screen-read'
+import type { FacesReading } from '../shared/faces-reading'
+import type { StreamLayout } from '../shared/stream/layout'
 import { vocabulary } from '../shared/raw/prompt'
 import { intakeReply, probeSource, type SourceFacts } from './intake'
 import { projectName } from '../shared/project-name'
@@ -37,7 +42,10 @@ import {
   nextSourceId,
   currentVersion,
   EditDocSchema,
+  framedCutaways,
+  headOverSeam,
   resolveCut,
+  withoutPops,
   wordsFromTranscript,
   type Cut,
   type EditDoc,
@@ -104,6 +112,17 @@ export interface WorkHost {
   scopes?: (path: string, durationSec: number) => Promise<ScopeReading | null>
   /** What is on screen in a recording (main/screen-read): its words, the speaker's window and the faces. Absent off a Mac. */
   picture?: (path: string, durationSec: number) => Promise<PictureReading | null>
+  /**
+   * Where a stream's camera sits over its game (main/stream-read), from the faces the picture reading found, for
+   * a streamer's Short and a friend's camera in the corner. Absent off a Mac.
+   */
+  layout?: (path: string, durationSec: number, faces: FacesReading) => Promise<StreamLayout | null>
+  /**
+   * What a cutaway filling the frame shows over a stretch of its file: the faces in it, and a stream's camera where it
+   * has one (main/stream-read), so the export stacks that camera over the rest and keeps captions off the faces.
+   * Absent off a Mac.
+   */
+  cutaway?: (path: string, startSec: number, endSec: number) => Promise<{ faces: FacesReading | null; layout: StreamLayout | null }>
   /** An edit just made, its beats set on the cuts its footage already has (main/own-cuts). Absent off a Mac. */
   ownCuts?: (doc: EditDoc) => Promise<EditDoc>
   /** Watching the speaker's mouth, with the Mac's face finder. */
@@ -116,13 +135,18 @@ export interface WorkHost {
     mode?: MouthMode
   }) => Promise<Watched>
   /** Draws the cut's motion graphics to overlay files; empty overlays when it has none. */
-  motion(input: CutMotionInput): Promise<{ overlays: OverlaySpan[]; scene: MotionScene }>
+  motion(input: CutMotionInput): Promise<{ overlays: OverlaySpan[]; under?: OverlaySpan[]; scene: MotionScene }>
   /**
    * The cut's layer tracks for the export (main/layers-render): their pictures as
    * overlay files and the clips that sound, and the stretches drawn over the
    * picture once it is there (overBase). Absent where they are not drawn yet.
    */
   layers?: (input: CutLayersInput) => Promise<{ overlays: OverlaySpan[]; sounds: ClipSoundOptions[]; overBase?: NonNullable<RenderCutOptions['layers']>['overBase'] }>
+  /**
+   * The person cut out of the recordings for the speakers' heads drawn over splits' seams (Broll.pop, main/fx-ipc
+   * popCutoutsFor); null where this computer cannot cut a person out. Absent there too: the heads stay under the seams.
+   */
+  pops?: (input: { cut: Cut; resolved: Resolved; sources: Source[] }) => Promise<CutoutTrack[] | null>
   /**
    * The cut's scene effects for the export, from the cut-outs this computer can
    * make (main/fx-ipc); null when it has none. Absent where they are not drawn.
@@ -134,6 +158,8 @@ export interface WorkHost {
     sources: Source[]
     quality: 'preview' | 'final'
     workDir: string
+    /** The edit's own files, for where a cutaway sits in the frame (a spot blur on one). */
+    assets?: { path: string; width: number | null; height: number | null }[]
     onProgress?: (fraction: number) => void
   }) => Promise<GraphOptions['fx']>
   /**
@@ -402,7 +428,7 @@ export async function renderEdit(
   const parsed = EditDocSchema.safeParse(req.doc)
   if (!parsed.success) return { ok: false as const, message: 'The edit could not be read.' }
   const doc = parsed.data
-  const cut = currentCut(doc)
+  let cut = currentCut(doc)
   const resolved = resolveCut(cut, doc.words, doc.sources)
   if (resolved.pieces.length === 0)
     return { ok: false as const, message: 'There is nothing left in the cut to render.' }
@@ -432,6 +458,18 @@ export async function renderEdit(
     // The brand this version is made in: its graphics, caption colours and logo.
     const brand = await brandOfDoc(doc)
     const progress = (f: number): void => report(stage, Math.round(f * 100))
+    // A speaker's head over a split's seam is drawn through the person cut out of them; where this computer cannot
+    // cut one out, it stays under the seam, and the captions and graphics placed by their face agree.
+    const popped = cut.beats.some((b) => headOverSeam(b.treatment))
+    const cutouts = popped && host.pops ? await host.pops({ cut, resolved, sources }) : null
+    if (popped && !cutouts) cut = withoutPops(cut)
+    // The cutaways filling the frame: a stream's clip stacks its camera over the rest, and the faces in each keep the
+    // captions and graphics off them.
+    const cutaways = await readCutaways(cut, resolved, host)
+    const firstSource = sources.find((s) => s.id === resolved.pieces[0]?.source) ?? sources[0]
+    // The person in each kept in the middle as they move, and its slow zoom, before anything is placed by it.
+    cut = framedCutaways(cut, resolved, cutaways, frameSize(cut.aspect, firstSource))
+    const faces = cutaways ? facesThrough(cut, resolved, sources, frameSize(cut.aspect, firstSource), cutaways) : undefined
     // Graphics first: drawn frame by frame, then laid over the picture in the final pass.
     const motion = await host.motion({
       cut,
@@ -439,6 +477,7 @@ export async function renderEdit(
       words: doc.words,
       sources,
       assets: doc.assets,
+      ...(faces ? { faces } : {}),
       brand,
       quality: req.quality,
       ffmpeg: host.ffmpeg(),
@@ -446,7 +485,7 @@ export async function renderEdit(
       fontsDir: host.fontsDir(),
       onProgress: (f) => progress(f * 0.25)
     })
-    const share = motion.overlays.length > 0 ? 0.25 : 0
+    const share = motion.overlays.length > 0 || (motion.under?.length ?? 0) > 0 ? 0.25 : 0
     // Scene effects next: their masks, maps and overlays, where this host draws them.
     const fx = host.fx
       ? await host.fx({
@@ -456,6 +495,7 @@ export async function renderEdit(
           sources,
           quality: req.quality,
           workDir: join(workDir, 'fx'),
+          assets: doc.assets,
           onProgress: (f) => progress(share + f * 0.15)
         })
       : null
@@ -488,10 +528,13 @@ export async function renderEdit(
       fontsDir: host.fontsDir(),
       brand: brand.autoApply ? { colors: brand.colors, logo: brand.logo } : null,
       overlays: motion.overlays,
+      under: motion.under ?? null,
       layers,
       fx,
+      cutouts: cutouts ?? undefined,
       captionWords: pass.resolved.words,
       captionSits: pass.sits,
+      cutaways,
       speakers: Object.fromEntries(wordSpeakers(doc.words)),
       // A grid's panels show material, on a ground in the brand's look.
       assets: doc.assets,
@@ -577,6 +620,61 @@ export async function renderEdit(
     return { ok: false as const, message: message(err), ...(details.length ? { details } : {}) }
   } finally {
     await files.remove(workDir).catch(() => undefined)
+  }
+}
+
+/** A file with no motion of its own: a picture, not footage. */
+const STILL_FILE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i
+/** The least of a cutaway read for a stream's camera: the camera is told from what stays put across a few seconds. */
+const CUTAWAY_READ_SEC = 6
+
+/**
+ * What the cutaways filling the frame show (WorkHost.cutaway), read over the stretch of each file on screen: its
+ * size, the faces in it, and a stream's camera where it has one. Null where this computer reads none, or none fills
+ * the frame.
+ */
+export async function readCutaways(
+  cut: Cut,
+  resolved: Resolved,
+  host: Pick<WorkHost, 'cutaway' | 'probe'>
+): Promise<CutawayPictures | null> {
+  const read = host.cutaway
+  if (!read) return null
+  const spans = new Map<string, { startSec: number; endSec: number }[]>()
+  for (const b of cut.beats) {
+    const br = b.treatment.broll
+    if (b.treatment.frame !== 'broll' || !br || STILL_FILE.test(br.path)) continue
+    const clock = cutawayClock(resolved, b.id, 0)
+    if (!clock) continue
+    // The footage it reads, a little either side, and enough of it to tell a camera that stays put.
+    const reads = clock.length * (br.speed ?? 1)
+    const from = Math.max(0, br.inSec - (br.reverse ? reads : 0) - 0.5)
+    const pad = Math.max(0, CUTAWAY_READ_SEC - (reads + 1)) / 2
+    const startSec = Math.max(0, from - pad)
+    const endSec = Math.max(from + reads + 1 + pad, startSec + CUTAWAY_READ_SEC)
+    spans.set(br.path, [...(spans.get(br.path) ?? []), { startSec, endSec }])
+  }
+  if (spans.size === 0) return null
+  const known = new Map<string, { size: { width: number; height: number } | null; faces: FacesReading | null; layout: StreamLayout | null }>()
+  await Promise.all(
+    [...spans].map(async ([path, list]) => {
+      const probed = await host.probe(path).catch(() => null)
+      const size = probed && probed.width > 0 && probed.height > 0 ? { width: probed.width, height: probed.height } : null
+      const end = probed && probed.durationSec > 0 ? probed.durationSec : Infinity
+      const readings = await Promise.all(
+        list.map((s) => read(path, s.startSec, Math.min(end, s.endSec)).catch(() => ({ faces: null, layout: null })))
+      )
+      const samples = readings.flatMap((r) => r.faces?.samples ?? []).sort((a, b) => a.t - b.t)
+      const every = Math.min(...readings.map((r) => r.faces?.everySec ?? Infinity))
+      const faces = samples.length > 0 && Number.isFinite(every) ? { everySec: every, samples } : null
+      const layout = readings.find((r) => r.layout?.cam)?.layout ?? null
+      known.set(path, { size, faces, layout })
+    })
+  )
+  return {
+    size: (path) => known.get(path)?.size ?? null,
+    faces: (path) => known.get(path)?.faces ?? null,
+    layout: (path) => known.get(path)?.layout ?? null
   }
 }
 
@@ -800,11 +898,26 @@ export async function readFootage(
     const seen = host.picture ? await host.picture(path, source.durationSec).catch(() => null) : null
     if (seen?.screen) source = { ...source, screen: seen.screen }
     if (seen?.faces) source = { ...source, faces: seen.faces }
+    // A face small in the frame, in the same place most of the time, is a camera in a box over a game or a page.
+    if (seen?.faces && host.layout && facecamSized(seen.faces)) {
+      const layout = await host.layout(path, source.durationSec, seen.faces).catch(() => null)
+      if (layout?.cam) source = { ...source, layout }
+    }
     sources.push(source)
   }
   const intake =
     sentences.length || facts.length ? { sentence: sentences.join(' '), facts: facts.slice(0, 3) } : undefined
   return { sources, words, notes, lined, maps, intake, notice: mouthNotice(watched, paths.length), details, untranscribed }
+}
+
+/** Faces this small across the frame, in the middle of the readings that found one, are a facecam's. */
+const FACECAM_WIDTH = 0.2
+
+/** Whether a recording's faces are a facecam's size: found in a third of the readings, and small. */
+export function facecamSized(faces: FacesReading): boolean {
+  const widths = faces.samples.flatMap((s) => (s.faces[0] ? [s.faces[0][2]] : [])).sort((a, b) => a - b)
+  if (widths.length < Math.max(3, faces.samples.length / 3)) return false
+  return widths[Math.floor(widths.length / 2)] < FACECAM_WIDTH
 }
 
 /**

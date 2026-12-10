@@ -1,4 +1,6 @@
 import { spawn } from 'child_process'
+import type { FaceTuple, StreamLayout } from '../shared/stream/layout'
+import { readLayout } from './stream-read'
 import { existsSync, promises as fs } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -61,6 +63,16 @@ export async function detectFaces(
   const samples = await read(sourcePath, startSec).catch(() => null)
   if (samples && (samples.length > 0 || durationSec < 1)) return samples
   return readableStretch(sourcePath, startSec, durationSec, samplesPerSec * 4, (copy) => read(copy, 0))
+}
+
+/**
+ * Where a stream's camera sits over a stretch of a recording (main/stream-read), the faces found at each frame
+ * it reads: for a streamer's Short, and a friend's camera in the corner of a friends' edit.
+ */
+export function findLayout(path: string, startSec: number, endSec: number): Promise<StreamLayout | null> {
+  return readLayout(FFMPEG_PATH, path, { startSec, endSec }, async (sec) =>
+    ((await detectFaces(path, sec, 0.5, 2))[0]?.faces ?? []).map((f): FaceTuple => [f.x, f.y, f.w, f.h])
+  )
 }
 
 /** The Vision helper's output, or its own words when it fails. */

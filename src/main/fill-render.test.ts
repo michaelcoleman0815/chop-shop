@@ -6,13 +6,16 @@ import {
   applyOps,
   createDoc,
   currentCut,
+  pictureSpan,
   resolveCut,
+  splitSlides,
   wordsFromTranscript,
   type Cut,
   type EditDoc,
   type Source
 } from '../shared/edit'
 import { buildRenderArgs, cameraSegments, renderCut, type RenderSource, type Segment } from './cut-render'
+import type { CutawayPictures } from '../shared/faces'
 import { probeMedia } from './inspiration/measure'
 import { ffmpegRun, findFfmpeg, frameColour, makeClip, type Rgb } from './test-media'
 
@@ -118,7 +121,14 @@ describe.skipIf(!FFMPEG)('pictures of another shape, rendered', () => {
     if (dir) rmSync(dir, { recursive: true, force: true })
   })
 
-  const render = async (doc: EditDoc, cut: Cut, name: string, sources: Source[], maxInputs?: number): Promise<string> => {
+  const render = async (
+    doc: EditDoc,
+    cut: Cut,
+    name: string,
+    sources: Source[],
+    maxInputs?: number,
+    cutaways?: CutawayPictures
+  ): Promise<string> => {
     const resolved = resolveCut(cut, doc.words, sources)
     const rs: RenderSource[] = sources.map((s) => ({ ...s, hasAudio: true }))
     return renderCut(cut, resolved, rs, {
@@ -126,7 +136,8 @@ describe.skipIf(!FFMPEG)('pictures of another shape, rendered', () => {
       outputPath: join(dir, `${name}.mp4`),
       workDir: join(dir, `work-${name}`),
       quality: 'final',
-      ...(maxInputs ? { maxInputs } : {})
+      ...(maxInputs ? { maxInputs } : {}),
+      ...(cutaways ? { cutaways } : {})
     })
   }
 
@@ -233,6 +244,95 @@ describe.skipIf(!FFMPEG)('pictures of another shape, rendered', () => {
     expect(middleLeft[0]).toBeLessThan(25)
     expect(Math.max(...above)).toBeGreaterThan(50)
     expect(above[2]).toBeLessThan(0.7 * 128 + 12)
+  })
+
+  it('stacks a stream’s clip filling a vertical frame: its camera across the top, the stream under it', async () => {
+    const words = wordsFromTranscript([{ text: 'Discord.', startSec: 0.3, endSec: 0.8 }], 's1')
+    const doc = createDoc({ id: 'd', title: 'T', sources: [wide], words })
+    const cut = applyOps(
+      currentCut(doc),
+      [
+        { op: 'aspect', aspect: 'vertical' },
+        { op: 'loudness', lufs: null },
+        { op: 'insert', to: 1, beat: { source: 's1', inSec: 1.5, outSec: 2.5, treatment: { frame: 'broll', broll: { path: wide.path, inSec: 0, muted: true } } } }
+      ],
+      { words: doc.words, sources: doc.sources }
+    ).cut
+    // The gradient read as a stream with its camera boxed in the top right corner.
+    const cam = { x: 0.7, y: 0, w: 0.3, h: 0.3 }
+    const stream: CutawayPictures = {
+      size: () => ({ width: 320, height: 180 }),
+      faces: () => null,
+      layout: () => ({ cam, face: null, score: 0.6, seen: 1 })
+    }
+    const resolved = resolveCut(cut, doc.words, doc.sources)
+    const segments = cameraSegments(cut, resolved, [{ ...wide, hasAudio: true }], new Map([[wide.path, wide]]), true, { width: 1080, height: 1920 }, stream)
+    const stacked = segments[segments.length - 1].broll!
+    // The camera keeps its own shape across the width: 1080 over its 16:9, its rim trimmed, about a third of the height.
+    expect(stacked.stack?.topPx).toBe(606)
+    expect(stacked.fill).toBeUndefined()
+    const out = await render(doc, cut, 'stacked-stream', doc.sources, undefined, stream)
+    const at = resolved.beats[resolved.beats.length - 1].outStart + 0.5
+    // Across the top, the camera's corner: red high as the gradient is at the right, green low as at the top.
+    const top = frameColour(ffmpeg, out, at, { x: 0.2, y: 0.05, w: 0.6, h: 0.2 })
+    expect(top[0]).toBeGreaterThan(190)
+    expect(top[1]).toBeLessThan(70)
+    // Under it, the stream from about its middle, clear of the camera, its full height.
+    const under = frameColour(ffmpeg, out, at, { x: 0.2, y: 0.55, w: 0.6, h: 0.2 })
+    expect(under[0]).toBeGreaterThan(90)
+    expect(under[0]).toBeLessThan(150)
+    expect(under[1]).toBeGreaterThan(110)
+  })
+
+  it('slides a split in over the speaker’s own picture and back out: the cutaway down from the top, the speaker under it', async () => {
+    const blue = makeClip(
+      ffmpeg,
+      join(dir, 'blue.mp4'),
+      'color=c=0x0000ff:s=320x180:r=30:d=3',
+      'sine=frequency=330:sample_rate=48000:duration=3'
+    )
+    const words = wordsFromTranscript(
+      [
+        { text: 'One', startSec: 0.1, endSec: 0.4 },
+        { text: 'two.', startSec: 0.45, endSec: 0.8 },
+        { text: 'Three', startSec: 0.85, endSec: 1.2 },
+        { text: 'four.', startSec: 1.25, endSec: 1.9 },
+        { text: 'Five', startSec: 1.95, endSec: 2.3 },
+        { text: 'six.', startSec: 2.35, endSec: 2.8 }
+      ],
+      's2'
+    )
+    const doc = createDoc({ id: 'd', title: 'T', sources: [tall], words })
+    const r = applyOps(
+      currentCut(doc),
+      [
+        { op: 'loudness', lufs: null },
+        { op: 'treat', beats: ['b2'], set: { frame: 'split', broll: { path: blue, inSec: 0, muted: true, share: 0.33 } } }
+      ],
+      { words: doc.words, sources: doc.sources }
+    )
+    expect(r.rejected).toEqual([])
+    const resolved = resolveCut(r.cut, doc.words, doc.sources)
+    const i = resolved.pieces.findIndex((p) => p.beat === 'b2')
+    const slide = splitSlides(r.cut, resolved)[i]
+    expect(slide.in).toBeGreaterThan(0.2)
+    expect(slide.out).toBeGreaterThan(0.2)
+    const span = pictureSpan(resolved.pieces[i])
+    const out = await render(doc, r.cut, 'split-slide', doc.sources)
+    const across = (at: number, y: number, h: number): Rgb => frameColour(ffmpeg, out, at, { x: 0.3, y, w: 0.4, h })
+    // Halfway in: the cutaway down about a sixth of the 320 rows, the speaker's picture under it.
+    const halfway = span.outStart + slide.in / 2
+    expect(across(halfway, 0.01, 0.08)[2]).toBeGreaterThan(200)
+    expect(across(halfway, 0.26, 0.05)[2]).toBeLessThan(160)
+    // In: the cutaway's third (106 rows), the speaker's picture 53 rows down under it, as the split crops it from the
+    // middle: the frame's row 192 is the recording's row 139, whose green the gradient sets.
+    const settled = (span.outStart + span.outEnd) / 2
+    expect(across(settled, 0.25, 0.06)[2]).toBeGreaterThan(200)
+    const green = across(settled, 0.6, 0.01)[1]
+    expect(Math.abs(green - (255 * (192 - 53)) / 320)).toBeLessThan(12)
+    // Out, on its last frame: the cutaway all but gone, the speaker's picture filling the frame again.
+    const last = span.outEnd - 1 / 30
+    expect(across(last, 0.01, 0.03)[2]).toBeLessThan(160)
   })
 
   it('turns a phone clip recorded on its side upright, then fills beside it as it would a clip shot upright', async () => {

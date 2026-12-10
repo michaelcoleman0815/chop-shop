@@ -218,6 +218,11 @@ export const FIXTURES: Fixture[] = [
     script:
       "Today I'm reviewing the Pixel 9 Pro and the Watch. |1.2| [Today I'm, um, reviewing the, uh, uh, Pixel 9 |0.9| Pro and the Watch.]"
   },
+  {
+    name: "the later take's last word after a pause",
+    script:
+      '[And, to be fair, it does run Android now.] |3.0| And, to be fair, it does run Android |0.56| now. |2.0| So you get all of your phone apps.'
+  },
   // Near-misses: repetition people mean. Nothing may be cut.
   {
     name: 'emphasis: never, never',

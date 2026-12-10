@@ -42,6 +42,14 @@ export function fxClause(item: FxItem): string {
       return 'speed lines rush past'
     case 'bgblur':
       return on === 'frame' ? 'the edges of the frame blur' : 'the background blurs behind you'
+    case 'spot':
+      return item.on === 'subject' || (item.on === 'auto' && item.box.length !== 4)
+        ? item.at.length === 2
+          ? 'a face is hidden'
+          : 'the faces are hidden'
+        : item.style === 'bar'
+          ? 'a spot is blacked out'
+          : 'a spot is hidden'
   }
 }
 
@@ -55,7 +63,7 @@ export function fxPhrases(ops: OpLike[]): string[] {
   // An op may leave out where it works and its point; the edit fills them in as auto and none.
   const added = ops.filter((o) => o.op === 'fx-add') as (OpLike & Partial<FxItem> & Pick<FxItem, 'kind'>)[]
   if (added.length > 0 && added.length <= 3)
-    for (const o of added) said.push(fxClause({ ...o, on: o.on ?? 'auto', at: o.at ?? [] } as FxItem))
+    for (const o of added) said.push(fxClause({ ...o, on: o.on ?? 'auto', at: o.at ?? [], box: o.box ?? [] } as FxItem))
   else if (added.length > 3) said.push(`${count(added.length, 'effect', 'effects')} come in`)
   const changed = ops.filter((o) => o.op === 'fx-update').length
   if (changed > 0) said.push(`${count(changed, 'effect', 'effects')} ${changed === 1 ? 'changes' : 'change'}`)

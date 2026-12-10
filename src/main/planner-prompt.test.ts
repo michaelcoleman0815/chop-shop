@@ -1037,6 +1037,38 @@ describe('several recordings and material', () => {
     expect(renderRequest(shown, '', [])).toContain('| shown on b2')
   })
 
+  it('keeps the picture’s share of a split the planner set, within what a split can be, and the head over its seam', () => {
+    let doc = createDoc({ id: 'd', title: 't', source, words })
+    doc = addAsset(doc, {
+      kind: 'image',
+      path: '/Users/me/page.png',
+      title: 'page',
+      durationSec: 0,
+      width: 1080,
+      height: 1920,
+      origin: { type: 'file', url: null, author: null, license: null, range: null }
+    }).doc
+    const offer = (share: number, more: { pop?: boolean } = {}) => {
+      const plan = PlanSchema.parse({
+        ops: [{ op: 'treat', beats: ['b2'], set: { frame: 'split', broll: { asset: 'a1', inSec: 0, share, ...more } } }],
+        summary: 's',
+        reply: 'r',
+        notesHandled: [],
+        needs: [],
+        question: NO_QUESTION
+      })
+      const offered = offerPlan(doc, plan, [])
+      if (!offered.ok) throw new Error('expected a plan')
+      return (offered.ops[0] as { set: { broll: Record<string, unknown> } }).set.broll
+    }
+    // A strip across the top a third of the frame high, as split-screen tech Shorts set it.
+    expect(offer(0.33)).toEqual({ path: '/Users/me/page.png', inSec: 0, muted: true, share: 0.33 })
+    // Past what a split can be, half and half.
+    expect(offer(0.05)).toEqual({ path: '/Users/me/page.png', inSec: 0, muted: true })
+    // The speaker's head over the seam, kept.
+    expect(offer(0.33, { pop: true })).toEqual({ path: '/Users/me/page.png', inSec: 0, muted: true, share: 0.33, pop: true })
+  })
+
   it('leaves out a cutaway to material that does not exist, in one plain sentence', () => {
     const doc = createDoc({ id: 'd', title: 't', source, words })
     const plan = PlanSchema.parse({

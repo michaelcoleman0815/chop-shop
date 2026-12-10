@@ -4,7 +4,7 @@ import { GRADIENT_NAMES } from './gradients'
 import { FX_EXTRAS, FX_INFO, type FxCallInput, type FxKind, type FxTarget } from './schema'
 
 /**
- * Slash commands for scene effects: /scan, /impact, /speedlines and /bgblur.
+ * Slash commands for scene effects: /scan, /impact, /speedlines, /bgblur and /blur.
  * Each reads the words after it (where it works, its style, a colour, extras,
  * how strong, how long, the word it lands on) into one fx-add op on the word
  * under the playhead, or the word named. Pure: the editor applies the op,
@@ -43,6 +43,12 @@ export const FX_COMMANDS: FxCommand[] = [
     kind: 'bgblur',
     title: 'Background blur',
     summary: 'The background blurs behind you while you stay sharp: /bgblur, /bgblur soft 3s'
+  },
+  {
+    command: 'blur',
+    kind: 'spot',
+    title: 'Spot blur',
+    summary: 'Hide a spot, a face or a name on a screen: /blur faces, /blur 0.6 0.1 0.3 0.06 4s, /blur mosaic, /blur bar'
   }
 ]
 
@@ -107,6 +113,26 @@ const STRENGTHS: Record<string, number> = {
   massive: 2
 }
 
+/** A spot blur's own words: how it hides, and that it hides faces. */
+const SPOT_WORDS: Record<string, { style?: string; on?: FxTarget }> = {
+  face: { on: 'subject' },
+  faces: { on: 'subject' },
+  head: { on: 'subject' },
+  heads: { on: 'subject' },
+  mosaic: { style: 'mosaic' },
+  pixelate: { style: 'mosaic' },
+  pixelated: { style: 'mosaic' },
+  pixels: { style: 'mosaic' },
+  blocks: { style: 'mosaic' },
+  bar: { style: 'bar' },
+  black: { style: 'bar' },
+  blackout: { style: 'bar' },
+  censor: { style: 'bar' },
+  redact: { style: 'bar' },
+  blur: { style: 'blur' },
+  blurred: { style: 'blur' }
+}
+
 /** Words that carry nothing: "/scan the items in" is /scan items. */
 const FILLER = new Set(['the', 'a', 'an', 'in', 'on', 'with', 'and', 'it', 'up', 'please', 'of', 'to'])
 
@@ -125,9 +151,19 @@ export function planFxCommand(
   const info = FX_INFO[spec.kind]
   const call: Omit<FxCallInput, 'kind' | 'from'> & { extra: string[] } = { extra: [] }
   const unread: string[] = []
-  for (const raw of rest.trim().split(/\s+/).filter(Boolean)) {
+  // A spot as four fractions of the frame, across, down, wide and tall: "0.6 0.1 0.3 0.06", commas or not.
+  const box: number[] = []
+  for (const raw of rest.trim().split(/[\s,\[\]]+/).filter(Boolean)) {
     const w = raw.toLowerCase().replace(/[.,!?]+$/, '')
     if (FILLER.has(w)) continue
+    if (spec.kind === 'spot' && /^(0(\.\d+)?|1(\.0+)?|\.\d+)$/.test(w) && box.length < 4) {
+      box.push(Number(w))
+      continue
+    }
+    if (spec.kind === 'spot' && SPOT_WORDS[w]) {
+      Object.assign(call, SPOT_WORDS[w])
+      continue
+    }
     if (info.styles.includes(w)) call.style = w
     else if (TARGETS[w] && spec.kind !== 'speedlines' && spec.kind !== 'impact') call.on = TARGETS[w]
     else if ((GRADIENT_NAMES as readonly string[]).includes(w)) call.color = w
@@ -139,6 +175,9 @@ export function planFxCommand(
     else if (/^\d+(\.\d+)?s$/.test(w)) call.to = w
     else unread.push(raw)
   }
+  if (box.length > 0 && box.length < 4)
+    return { problem: 'A spot needs four numbers, across, down, wide and tall, as fractions of the frame: /blur 0.6 0.1 0.3 0.06.' }
+  if (box.length === 4) call.box = box
   // What is left names the moment, when it is something said: "/impact lands".
   const said = unread.length ? wordFor(ctx.resolved, unread.join(' '), ctx.time) : null
   if (unread.length && !said)

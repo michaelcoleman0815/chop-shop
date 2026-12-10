@@ -32,7 +32,7 @@ import {
 } from '../shared/vision/synthetic'
 import { loudnessEnvelope } from './audio-envelope'
 import { renderCut } from './cut-render'
-import { displaySize, measureMouth, watchClip, watchMouth, type FaceDetector } from './mouth'
+import { measureMouth, watchClip, watchMouth, type FaceDetector } from './mouth'
 import { makeClip } from './test-media'
 import { standIn } from './test-bin'
 
@@ -418,8 +418,19 @@ describe.skipIf(!FFMPEG)('watching the mouth in real footage', () => {
       rotated
     ])
     if (made.status !== 0) return
-    expect(await displaySize(ffmpeg, rotated, { width: 320, height: 180 })).toEqual({ width: 180, height: 320 })
-    expect(await displaySize(ffmpeg, src, { width: 320, height: 180 })).toEqual({ width: 320, height: 180 })
+    // Its source holds the size it shows, upright (main/intake), as a portrait camera's take does: the watch crops
+    // within that, and does not turn it again (a Canon's portrait take failed every frame that way).
+    const t = take({ seed: 3, words: 14 })
+    const env = await loudnessEnvelope(ffmpeg, rotated)
+    const upright = (s: FaceSample): FaceSample => ({ t: s.t, faces: s.faces.map((f) => ({ x: f.y, y: 1 - f.x - f.w, w: f.h, h: f.w })) })
+    const seen = await watchMouth({
+      ffmpeg,
+      source: { ...sourceFor(t, rotated), width: t.scene.height, height: t.scene.width },
+      words: transcribed(t, env, 0),
+      envelope: env,
+      detect: async (path, startSec, durationSec, perSec) => (await detectorFor(t)(path, startSec, durationSec, perSec)).map(upright)
+    })
+    expect(seen).not.toBeNull()
   })
 
   const plan = {

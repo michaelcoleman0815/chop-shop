@@ -10,7 +10,7 @@ import {
   type MotionScene
 } from '../shared/motion'
 import { captionSits, subtitleWords } from '../shared/subtitles'
-import { frameSize } from './cut-render'
+import { frameRate, frameSize } from './cut-render'
 
 /**
  * The scene a cut's graphics make, and what the subtitle pass leaves to them:
@@ -57,7 +57,8 @@ export function sceneForCut(
     faces: input.faces,
     emphasis: input.emphasis,
     assets: input.assets,
-    pictures: input.sources
+    pictures: input.sources,
+    fps: frameRate(first.fps)
   })
 }
 

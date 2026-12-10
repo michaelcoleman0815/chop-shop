@@ -73,6 +73,17 @@ describe('placing sound effects', () => {
     expect(p.trimSec).toBeCloseTo(SFX_INFO.riser.sec - resolved.beats[0].outStart, 9)
   })
 
+  it('lands a sound a fraction after its word, and keeps two on one word apart', () => {
+    const word = doc.words[5].id
+    const cut = apply([
+      { op: 'sfx', beats: ['b2'], add: { kind: 'pop', word } },
+      { op: 'sfx', beats: ['b2'], add: { kind: 'pop', word, offsetSec: 0.3 } }
+    ])
+    const resolved = resolveCut(cut, doc.words, doc.sources)
+    const said = resolved.words.find((w) => w.id === word)!.outStart
+    expect(placeSfx(cut.beats, resolved).map((p) => p.atSec - said)).toEqual([0, expect.closeTo(0.3, 9)])
+  })
+
   it('skips the silence a file of the person’s starts with, and brings it to the built-in level', () => {
     const cut = apply([
       { op: 'sfx', beats: ['b2'], add: { path: '/s/boom.wav', name: 'boom', leadSec: 0.3, peakDb: -3 } }

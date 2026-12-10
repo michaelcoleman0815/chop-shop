@@ -90,6 +90,8 @@ describe.skipIf(!FFMPEG)('captions in the preview, against libass in the export'
      * libass and Skia antialias a little differently, so it shares fewer while sitting in the same place.
      */
     shared?: number
+    /** Set as long-form, sized by the frame's height (a look measured from a channel's long-form keeps its own). */
+    long?: boolean
   }
   const cases: Case[] = [
     { name: 'clean, wide', spec: { preset: 'clean', position: 'chest' }, size: WIDE, words: THREE, active: 2 },
@@ -236,13 +238,120 @@ describe.skipIf(!FFMPEG)('captions in the preview, against libass in the export'
       active: 3,
       keys: [2, 5],
       shared: 0.92
+    },
+    // Tech (docs/research/tech-content.md): the owner's own look in their long-form, at its measured size, and in
+    // a Short; then the big channels' Shorts looks, each in its own face, two of them on a plate.
+    {
+      name: 'tech, wide',
+      spec: { preset: 'tech', position: 'bottom', wordsPerScreen: 3 },
+      size: WIDE,
+      words: ['a', 'Pixel'],
+      active: 1,
+      long: true
+    },
+    {
+      name: 'tech, vertical',
+      spec: { preset: 'tech', position: 'chest', wordsPerScreen: 3 },
+      size: TALL,
+      words: ['the', 'phone', 'connection'],
+      active: 2
+    },
+    {
+      name: 'tech capitals, vertical',
+      spec: { preset: 'tech-caps', position: 'chest', wordsPerScreen: 3, uppercase: true },
+      size: TALL,
+      words: ['RIGHT', 'NOW'],
+      active: 1,
+      shared: 0.92
+    },
+    {
+      name: 'tech key word, vertical',
+      spec: { preset: 'tech-key', position: 'chest', wordsPerScreen: 2 },
+      size: TALL,
+      words: ['Wilhelm', 'Scream'],
+      active: 1,
+      keys: [0, 1],
+      shared: 0.92
+    },
+    // A soft shadow and no edge: mostly antialiased edge, as the quiet looks above.
+    {
+      name: 'tech one word, vertical',
+      spec: { preset: 'tech-word', position: 'bottom', wordsPerScreen: 1 },
+      size: TALL,
+      words: ['smartphone'],
+      active: 0,
+      shared: 0.92
+    },
+    // Letters closed up, a key word at its own size: libass drops a spacing below zero set in the style itself.
+    {
+      name: 'a tight split word, vertical',
+      spec: { preset: 'tech-split', position: 'chest', wordsPerScreen: 1 },
+      size: TALL,
+      words: ['smartphone'],
+      active: 0,
+      shared: 0.9
+    },
+    {
+      name: 'a tight split key word, vertical',
+      spec: { preset: 'tech-split', position: 'chest', wordsPerScreen: 1 },
+      size: TALL,
+      words: ['camera'],
+      active: 0,
+      keys: [0],
+      shared: 0.9
+    },
+    {
+      // The owner's white one-word captions: the bundled Helvetica, its letters set into each other.
+      name: 'split-white, one word',
+      spec: { preset: 'split-white', position: 'chest', wordsPerScreen: 1 },
+      size: TALL,
+      words: ['available'],
+      active: 0
+    },
+    {
+      name: 'split-white, a word too long for its size',
+      spec: { preset: 'split-white', position: 'chest', wordsPerScreen: 1 },
+      size: TALL,
+      words: ['misunderstandings,'],
+      active: 0
+    },
+    {
+      name: 'news box, vertical',
+      spec: { preset: 'news-box', position: 'chest', wordsPerScreen: 4 },
+      size: TALL,
+      words: ['down', 'on'],
+      active: 1,
+      shared: 0.92
+    },
+    {
+      name: 'news pill, vertical',
+      spec: { preset: 'news-pill', position: 'chest', wordsPerScreen: 4 },
+      size: TALL,
+      words: ['thing', 'to', 'know'],
+      active: 2,
+      shared: 0.92
+    },
+    {
+      name: 'tech small capitals, vertical',
+      spec: { preset: 'tech-small-caps', position: 'chest', wordsPerScreen: 4, uppercase: true },
+      size: TALL,
+      words: ['SUCK', 'AT', 'USING', 'THEIR'],
+      active: 2,
+      shared: 0.88
+    },
+    {
+      name: 'news big, vertical',
+      spec: { preset: 'news-big', position: 'bottom', wordsPerScreen: 6 },
+      size: TALL,
+      words: ['Valve', 'has', 'added', 'CD', 'ROM', 'drive'],
+      active: 3
     }
   ]
 
   for (const c of cases) {
     it(`draws ${c.name} where libass burns it`, () => {
       const [w, h] = c.size
-      const style = captionStyleFor({ ...DEFAULT_CAPTIONS, ...c.spec }, w)
+      const style = captionStyleFor({ ...DEFAULT_CAPTIONS, ...c.spec }, w, null, c.long ? h : undefined)
       const words = c.words.map((text, i) => ({
         text,
         startSec: 0.5 + i * 0.6,

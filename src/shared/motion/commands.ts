@@ -6,6 +6,8 @@ import { spokenFigures } from './figures'
 import { figuresSaid, listNear, mentionSaid, namesSaid } from './heard'
 import type { MotionCallInput, MotionKind } from './schema'
 import { template } from './templates'
+import { numberIn } from './templates/keyword'
+import { marksOf } from './templates/typed'
 
 /**
  * Slash commands for graphics: /callout, /lowerthird, /pop and the rest.
@@ -258,6 +260,103 @@ export const MOTION_COMMANDS: MotionCommand[] = [
     }
   },
   {
+    command: 'badge',
+    kind: 'badge',
+    title: 'Badge',
+    summary: 'One badge that stays across your cuts and changes as you say each: /badge $2, $10, $30, or /badge disc ChatGPT, Gemini',
+    parse: (rest, ctx) => {
+      const { style, rest: text } = takeStyle(rest, 'badge')
+      // "ChatGPT: si:openai" gives a disc its logo; a brand Simple Icons knows needs none.
+      const given = parts(text)
+        .slice(0, 12)
+        .map((p) => {
+          const [label, ...value] = p.split(/\s*:\s*/)
+          return { label: label.trim(), value: value.join(':').trim() }
+        })
+        .filter((g) => g.label)
+      if (given.length === 0)
+        return { problem: 'Tell me what it shows, like /badge $2, $10, $30, or /badge disc ChatGPT, Gemini.' }
+      // Each on the word that says it: figures by their value, names by their first word.
+      const figures = given.map((g) => numberIn(g.label)?.to ?? null)
+      const numbers = figures.every((f) => f !== null)
+      const said = numbers
+        ? figuresSaid(ctx.resolved, figures as number[], ctx.time).map((f) => (f ? { from: f.from, to: f.to } : null))
+        : namesSaid(ctx.resolved, given.map((g) => g.label), ctx.time).map((w) => (w ? { from: w.id, to: w.id } : null))
+      const items = given.map((g, i) => ({ ...g, at: said[i]?.from ?? '' }))
+      const first = said.find((w) => w)
+      const last = [...said].reverse().find((w) => w)
+      // A big number opens out 0.4 s before its first is said, as Matt Wolfe's does.
+      const lead = style === 'number' ? '-0.4' : ''
+      return {
+        style,
+        items,
+        ...(first ? { from: `${first.from}${lead}` } : {}),
+        ...(last ? { to: `${last.to}.end+2` } : {})
+      }
+    }
+  },
+  {
+    command: 'specs',
+    kind: 'list',
+    title: 'Spec card',
+    summary: 'Specs typed on beside the product, as Dave2D sets them: /specs MacBook Neo: 2408 x 1506 - 60Hz, 509 Nits, sRGB - 98%',
+    parse: (rest) => {
+      const [head, ...tail] = rest.split(':')
+      const heading = tail.length ? head.trim() : ''
+      const lines = parts(tail.length ? tail.join(':') : rest).slice(0, 8)
+      if (lines.length === 0) return { problem: 'Tell me the specs, like /specs MacBook Neo: 2408 x 1506 - 60Hz, 509 Nits.' }
+      return { style: 'spec', text: heading ? [heading] : [], items: lines.map((label) => ({ label })) }
+    }
+  },
+  {
+    command: 'ticks',
+    kind: 'list',
+    title: 'Ticked list',
+    summary: 'A list beside you that ticks each as you say it, as Jeff Su opens his: /ticks Chat yes, Cowork ask, Code no',
+    parse: (rest, ctx) => {
+      // Each thing named, and its verdict as its last word: yes or no, ask, or grow.
+      const given = parts(rest)
+        .slice(0, 6)
+        .map((p) => {
+          const w = p.split(/\s+/)
+          const mark = w.length > 1 && marksOf(w[w.length - 1]).length ? w.pop() ?? '' : ''
+          return { label: w.join(' '), mark }
+        })
+        .filter((g) => g.label)
+      if (given.length < 2) return { problem: 'Tell me two or more things, like /ticks Chat yes, Cowork ask, Code no.' }
+      // Each on the word that names it, in whatever order they are said.
+      const said = given.map((g) => namesSaid(ctx.resolved, [g.label], ctx.time)[0])
+      const found = said.filter((w): w is NonNullable<typeof w> => w !== null).sort((a, b) => a.outStart - b.outStart)
+      return {
+        style: 'ticks',
+        items: given.map((g, i) => ({ ...g, at: said[i]?.id ?? '' })),
+        // The paper is up a second before the first is named, and stays a moment after the last.
+        ...(found.length ? { from: `${found[0].id}-1`, to: `${found[found.length - 1].id}.end+1.5` } : {})
+      }
+    }
+  },
+  {
+    command: 'bars',
+    kind: 'chart',
+    title: 'Bar chart',
+    summary: 'Scores as bars on a dark board, as Dave2D sets them: /bars Geekbench: MacBook Neo 3400 / 8600, MacBook Air M1 2400 / 8400',
+    parse: (rest) => {
+      const [head, ...tail] = rest.split(':')
+      const title = tail.length ? head.trim() : ''
+      // Each row: its name, then one or two figures.
+      const rows = (tail.length ? tail.join(':') : rest)
+        .split(/\s*,(?!\d)\s*/)
+        .map((p) => {
+          const m = /^(.*?)\s*((?:\d[\d,.]*)(?:\s*\/\s*\d[\d,.]*)?)\s*$/.exec(p.trim())
+          return m ? { label: m[1].trim(), value: m[2].split(/\s*\/\s*/).join(' | ') } : null
+        })
+        .filter((r): r is { label: string; value: string } => r !== null && r.label !== '')
+        .slice(0, 6)
+      if (rows.length === 0) return { problem: 'Tell me the rows, like /bars Geekbench: MacBook Neo 3400 / 8600, MacBook Air M1 2400 / 8400.' }
+      return { text: title ? [title] : [], items: rows }
+    }
+  },
+  {
     command: 'flip',
     kind: 'counter',
     title: 'Flip calendar',
@@ -291,6 +390,22 @@ export const MOTION_COMMANDS: MotionCommand[] = [
           ? (mentionSaid(ctx.resolved, VIDEO_WORDS, null) ?? mentionSaid(ctx.resolved, VIDEO_WORD, null))
           : null
       return { style, items, to: '4.5s', ...(said ? { from: said.id } : {}) }
+    }
+  },
+  {
+    command: 'footage',
+    kind: 'footage',
+    title: 'Footage on a card',
+    summary: 'Footage from elsewhere on your grey: a clip rises on a card, two phone clips pop in side by side: /footage a3, or /footage a3 a4',
+    parse: (rest, ctx) => {
+      // The edit's footage by id, else the last clip brought in; pictures stand in for footage.
+      const named = words(rest).map((t) => t.toLowerCase()).filter((t) => /^a\d+$/.test(t))
+      const material = ctx.doc.assets.filter((a) => a.kind === 'video' || (a.kind === 'image' && a.origin.type !== 'icon'))
+      const ids = named.length ? named.slice(0, 2) : material.filter((a) => a.kind === 'video').slice(-1).map((a) => a.id)
+      if (ids.length === 0) return { problem: 'Bring in the clip first, then /footage a3 puts it on a card.' }
+      const missing = ids.find((id) => !material.some((a) => a.id === id))
+      if (missing) return { problem: `There is no footage ${missing} in this edit.` }
+      return { items: ids.map((value) => ({ label: '', value, note: '', mark: '', at: '' })), to: '4s' }
     }
   },
   {

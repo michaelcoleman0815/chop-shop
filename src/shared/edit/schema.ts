@@ -1,17 +1,19 @@
 import { BoxSchema } from './box'
+import { StackSchema } from './stack'
 import { z } from 'zod'
 import { ScopeReadingSchema } from '../scopes/maths'
 import { ScreenReadingSchema } from '../screen'
 import { FacesReadingSchema } from '../faces-reading'
+import { StreamLayoutSchema } from '../stream/layout'
 import { DirectionSchema } from '../motion/direction'
-import { MusicSchema, VoiceSchema } from './audio'
+import { BedTrackSchema, MusicSchema, VoiceSchema } from './audio'
 import { LookPatchSchema, LookSchema } from './look'
 import { ChapterSchema } from './chapters'
 import { SfxSchema } from './sfx'
 import { AngleSchema, ANGLE_LAYOUTS, BeatAngleSchema } from './angles'
 import { GridSchema } from './grid'
 import { SubjectSchema } from './reframe'
-import { CameraSchema } from './camera'
+import { CameraSchema, LoopSchema, OperatorSchema, type Camera } from './camera'
 import { FillSchema } from './fill'
 import { FreezeSchema, MAX_SPEED, MIN_SPEED, RampSchema } from './timing'
 import {
@@ -113,14 +115,45 @@ export const SourceSchema = z.object({
     .optional(),
   /** Where the speaker was across the recording, found by face finding, for following them into a narrower frame. */
   subject: SubjectSchema.optional(),
+  /**
+   * The cuts a recording already has in it, in its own seconds: an edit made before it came here (main/own-cuts), so
+   * a cutaway or a split on one of its sentences comes and goes on its cut, not a frame or two off it.
+   */
+  cuts: z.array(z.number().nonnegative()).max(20000).optional(),
   /** What its picture measures (shared/scopes): luma, clipping, saturation and cast, for grading by numbers. */
   scopes: ScopeReadingSchema.optional(),
   /** What is on screen now and then (shared/screen): lines of text and where they sit, and the speaker's window. */
   screen: ScreenReadingSchema.optional(),
   /** Where the faces are now and then (shared/faces), for graphics to keep off them. */
-  faces: FacesReadingSchema.optional()
+  faces: FacesReadingSchema.optional(),
+  /** Where a stream's camera sits over its game (shared/stream/layout), for a streamer's Short and a friend's facecam. */
+  layout: StreamLayoutSchema.optional()
 })
 export type Source = z.infer<typeof SourceSchema>
+
+/** How much of the frame a split's cutaway may take (Broll.share), so neither picture is squeezed to a sliver. */
+export const MIN_SPLIT_SHARE = 0.2
+export const MAX_SPLIT_SHARE = 0.8
+
+/**
+ * A split's cutaway's share of the frame's height: its own (Broll.share), or half. The speaker takes the rest,
+ * under the cutaway, or over it when it sits below (Broll.below).
+ */
+export function splitShare(broll: { share?: number } | null | undefined): number {
+  const s = broll?.share
+  return s === undefined ? 0.5 : Math.min(MAX_SPLIT_SHARE, Math.max(MIN_SPLIT_SHARE, s))
+}
+
+/** Where a split's seam is, as a share of the frame's height from the top. */
+export function splitSeam(broll: { share?: number; below?: boolean } | null | undefined): number {
+  const share = splitShare(broll)
+  return broll?.below ? 1 - share : share
+}
+
+/** Whether a beat's split has the speaker's head over its seam (Broll.pop): with them under the cutaway. */
+export function headOverSeam(t: { frame: string; broll: { pop?: boolean; below?: boolean } | null }): boolean {
+  return t.frame === 'split' && !!t.broll?.pop && !t.broll.below
+}
 
 /** A cutaway laid over a beat. Pattern only: never a reference video's own footage. */
 export const BrollSchema = z.object({
@@ -134,9 +167,20 @@ export const BrollSchema = z.object({
   /** Played backwards: a spin that turns the other way. */
   reverse: z.boolean().optional(),
   /** The frame moving over it: a Ken Burns drift across a product still. */
-  camera: CameraSchema.optional(),
+  camera: (CameraSchema as z.ZodType<Camera>).optional(),
   /** In a split, the cutaway in the lower half and the speaker above it, as Impaulsive stacks footage under Logan. */
   below: z.boolean().optional(),
+  /**
+   * In a split, how much of the frame's height the cutaway takes, the speaker the rest: half when absent. A tech
+   * Short runs its product in a strip across the top third with the speaker under it (splitShare).
+   */
+  share: z.number().min(MIN_SPLIT_SHARE).max(MAX_SPLIT_SHARE).optional(),
+  /**
+   * In a split with the speaker under the cutaway, the top of their head over the seam, cut out of their own picture,
+   * as a tech Short has the speaker's cap break into the strip above (edit/reframe popTop). Only where the person can
+   * be cut out (a Mac's Vision); elsewhere the export leaves it off and the head stays under the seam.
+   */
+  pop: z.boolean().optional(),
   /** In a split, a line of this colour along the seam between the halves (Impaulsive's green, #36E05A). */
   seam: z
     .string()
@@ -182,6 +226,22 @@ export const TreatmentSchema = z.object({
   framing: z.number().min(0).max(1).nullable().optional(),
   /** Two to four pictures at once in a grid, each with a label, instead of the frame above (edit/grid). */
   grid: GridSchema.nullable().optional(),
+  /**
+   * Friends playing together (pov/friends): the player whose moment this is, in their colour, which the gaming
+   * captions take; and the camera of the player whose view is on screen, where their own recording has it
+   * (Source.layout), bordered in their colour and growing on a big reaction of theirs (edit/player-cam), as Jelly's
+   * friends' edits draw theirs.
+   */
+  player: z
+    .object({
+      color: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+      /** The recording on screen whose own camera is drawn in the player's colour; null for none. */
+      cam: z.string().min(1).max(64).nullable(),
+      /** The moment in the beat's own recording, in seconds, when that camera grows; null or absent for never. */
+      grow: z.number().min(0).nullable().optional()
+    })
+    .nullable()
+    .optional(),
   /** False hides the captions while this beat plays (over a title, a screen recording); absent follows the video's. */
   captions: z.boolean().optional(),
   /** A shaky handheld shot held still in the export, the picture cropped in a little to hide the edges it moves. */
@@ -310,6 +370,19 @@ export const CutSchema = z.object({
    */
   punchJumps: z.boolean().optional(),
   /**
+   * The camera over the speaker's own shots, shot by shot (edit/operator): a slow push on a longer shot, now and
+   * then a cut that lands closer, and the punch-in a word asks for on its own curve. Absent, as in an edit made
+   * before it existed, the speaker's shots stand still unless a beat moves them. It frames the jump cuts itself, so
+   * punchJumps waits while it is on.
+   */
+  operator: OperatorSchema.optional(),
+  /**
+   * A Short that loops (edit/loop): a blurred whip out from close in on its first frames, and with `end` a whip back
+   * in on its last two, so the join reads as one zoom through. Absent, as in an edit made before it existed, it opens
+   * and ends as cut.
+   */
+  loop: LoopSchema.optional(),
+  /**
    * Which of the person's brands this version is made in, by id (shared/brands):
    * its captions, logo, graphics, never list and B-roll sources. Absent, as in
    * an edit made before there could be more than one, the brand from then
@@ -340,6 +413,12 @@ export const CutSchema = z.object({
    * frame. Only the cut says it: a version's ops never carry a box (edit/doc).
    */
   box: BoxSchema.optional(),
+  /**
+   * A streamer's Short (edit/stack): the camera from its box over the game across the top of the frame, the game
+   * cropped under it, both from the one recording. Absent fills the frame. Only the cut says it: a version's ops
+   * never carry a stack (edit/doc).
+   */
+  stack: StackSchema.optional(),
   /**
    * Layer tracks (shared/tracks): pictures stacked over the edit's own and
    * sounds mixed with it, each clip placed by anchors and keyframed. Only the
@@ -461,7 +540,13 @@ export const OpSchema = z.discriminatedUnion('op', [
   // room: the room under the voice taken down as well (edit/audio Voice); absent keeps what the cut has.
   z.object({ op: z.literal('voice'), polish: z.number().min(0).max(1), room: z.boolean().optional() }),
   // A sound effect added to beats, on a word when it names one; null takes the beats' sounds away.
-  z.object({ op: z.literal('sfx'), beats: z.array(beatId).min(1), add: SfxSchema.nullable() }),
+  // With graphics, null takes off only the sounds placed on graphics (presets/appear).
+  z.object({
+    op: z.literal('sfx'),
+    beats: z.array(beatId).min(1),
+    add: SfxSchema.nullable(),
+    graphics: z.boolean().optional()
+  }),
   // YouTube chapters, each at a beat, in any order; null takes them out.
   z.object({ op: z.literal('chapters'), set: z.array(ChapterSchema).max(100).nullable() }),
   // A look over the whole picture, or changes to it; replace starts it afresh, keeping the LUT; null takes it off.
@@ -470,6 +555,18 @@ export const OpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('direction'), set: DirectionSchema.nullable() }),
   // A music bed, or changes to it; null takes it out.
   z.object({ op: z.literal('music'), set: MusicSchema.partial().nullable() }),
+  // The music cut dead under a line, from a word to a word, back as the next line starts (edit/bed); off takes away
+  // the stops that touch those words instead.
+  z.object({ op: z.literal('music-stop'), from: wordId, to: wordId, off: z.boolean().optional() }),
+  // From a beat on, the bed sits db louder (or quieter) and, with a track, changes to it on the cut; it replaces the
+  // section that beat had, and off takes it away.
+  z.object({
+    op: z.literal('music-section'),
+    beat: beatId,
+    db: z.number().min(-20).max(20).optional(),
+    track: BedTrackSchema.optional(),
+    off: z.boolean().optional()
+  }),
   // A cold open: these moments, in this order, played first, ahead of the conversation they come from, hard cut
   // into each other, with a short dip to black into the conversation. Again, it replaces the cold open there was;
   // with no bites, it takes the cold open out.
@@ -492,12 +589,27 @@ export const OpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('reframe'), on: z.boolean() }),
   // Jump cuts punched in, wide and close in turn, or left as they are (edit/jumps).
   z.object({ op: z.literal('punch-jumps'), on: z.boolean() }),
+  // The camera over the speaker's shots (edit/operator); null stands them still again.
+  z.object({ op: z.literal('operator'), set: OperatorSchema.nullable() }),
+  // A Short that loops (edit/loop); null opens and ends it as cut again.
+  z.object({ op: z.literal('loop'), set: LoopSchema.nullable() }),
+  // A Short that opens stacked, as Varun Mayya and Jeff Su open theirs: about the first `sec` split off, the picture
+  // over the speaker, captions off, and a title over the seam in its look (motion/templates/opener).
+  z.object({
+    op: z.literal('opener'),
+    title: z.array(z.string().max(60)).min(1).max(2),
+    picture: BrollSchema,
+    look: z.enum(['block', 'plain']).optional(),
+    sec: z.number().min(1).max(5).optional()
+  }),
   // The brand the edit is made in, by id (shared/brands); what that brand changes comes as other ops beside it.
   z.object({ op: z.literal('brand'), id: z.string().min(1).max(80) }),
   // How pictures of another shape fill the frame: as an edit does unless asked, on a blurred copy, between black bars, or cropped.
   z.object({ op: z.literal('fill'), mode: FillSchema }),
   // The picture as a box on black inside the frame, as a square in a 9:16 video; null fills the frame again.
   z.object({ op: z.literal('box'), set: BoxSchema.nullable() }),
+  // The camera over the game, from one recording of a stream, as a streamer's Short; null fills the frame again.
+  z.object({ op: z.literal('stack'), set: StackSchema.nullable() }),
   // Where beats are centred when cropped, by hand; null follows the speaker or the middle again.
   z.object({ op: z.literal('framing'), beats: z.array(beatId).min(1), x: z.number().min(0).max(1).nullable() }),
   // Which camera beats show, and how; null shows their own recording again.
@@ -557,6 +669,26 @@ export const NoteSchema = z.object({
 })
 export type Note = z.infer<typeof NoteSchema>
 
+/** A box on a picture: left, top, width and height as shares of it, from its top left. */
+const PictureBoxSchema = z.tuple([z.number(), z.number(), z.number(), z.number()])
+
+/**
+ * The words on a picture of a page (an article, a post), read on this computer (chopshop-vision --text): each line,
+ * and each word in it, with where it sits, so a graphic marks the very words the speaker reads.
+ */
+export const PageTextSchema = z.object({
+  lines: z
+    .array(
+      z.object({
+        text: z.string().max(400),
+        box: PictureBoxSchema,
+        words: z.array(z.object({ text: z.string().max(80), box: PictureBoxSchema })).max(80)
+      })
+    )
+    .max(300)
+})
+export type PageText = z.infer<typeof PageTextSchema>
+
 /**
  * Something brought in to use in the edit: a file, an image from a link, an
  * excerpt of someone else's video, an icon. Where it came from travels with
@@ -586,7 +718,17 @@ export const AssetSchema = z.object({
      * (main/broll); the upload kit prints it in place of the parts above.
      */
     credit: z.string().optional()
-  })
+  }),
+  /** A picture of a page: the words on it and where (PageTextSchema). Absent on anything else, or where none were read. */
+  text: PageTextSchema.optional(),
+  /**
+   * The picture's subject with its background taken away (main/lift), for a pop on the chest: a product photo as a
+   * cut-out. Its own size, trimmed to what it shows. Absent on a page, on anything but a picture, or where nothing
+   * stood out from the background.
+   */
+  cutout: z
+    .object({ path: z.string().min(1), width: z.number().int().positive(), height: z.number().int().positive() })
+    .optional()
 })
 export type Asset = z.infer<typeof AssetSchema>
 

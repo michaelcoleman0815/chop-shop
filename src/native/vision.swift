@@ -4,6 +4,8 @@
 // record per sampled instant, with face rectangles in normalised coordinates
 // whose origin is top-left, matching how the crop filter thinks.
 //
+// With --lift it cuts the subject out of one picture, as "lift subject" does in Photos (runLift below).
+//
 // With --masks it cuts things out instead (see runMasks below): the person, by
 // person segmentation, or each object in the picture, by the foreground
 // instance masks that "lift subject" uses. --masks-check says which this Mac
@@ -46,6 +48,12 @@ if args.count >= 2 && args[1] == "--track" {
 }
 if args.count >= 2 && args[1] == "--screen" {
     runScreen(Array(args.dropFirst()))
+}
+if args.count >= 2 && args[1] == "--text" {
+    runText(Array(args.dropFirst()))
+}
+if args.count >= 2 && args[1] == "--lift" {
+    runLift(Array(args.dropFirst()))
 }
 guard args.count >= 2 else { fail("usage: chopshop-vision <video> [startSec] [durationSec] [samplesPerSec]") }
 
@@ -729,4 +737,185 @@ func runScreen(_ a: [String]) -> Never {
     guard let data = try? encoder.encode(samples), let json = String(data: data, encoding: .utf8) else { fail("could not encode results") }
     print(json)
     exit(0)
+}
+
+// chopshop-vision --text <image>
+//
+// The words on a still picture of a page (an article, a post), read accurately, with where each line and each word
+// sits, as shares of the picture from its top left: an article graphic sweeps its marker along the very words the
+// speaker reads (shared/motion/templates/article).
+
+struct TextWord: Codable {
+    let text: String
+    let x: Double
+    let y: Double
+    let w: Double
+    let h: Double
+}
+
+struct TextLine: Codable {
+    let text: String
+    let x: Double
+    let y: Double
+    let w: Double
+    let h: Double
+    let words: [TextWord]
+}
+
+struct PageText: Codable {
+    let width: Int
+    let height: Int
+    let lines: [TextLine]
+    /// Which reader read it: "accurate", "fast" (the accurate one did not finish), or "fast only" (asked for).
+    let reader: String
+}
+
+func runText(_ a: [String]) -> Never {
+    guard a.count >= 2 else { fail("usage: chopshop-vision --text <image> [--fast]") }
+    let fastOnly = a.count >= 3 && a[2] == "--fast"
+    let url = URL(fileURLWithPath: a[1])
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { fail("could not read the picture") }
+    func flipped(_ box: CGRect) -> (Double, Double, Double, Double) {
+        return (Double(box.origin.x), Double(1.0 - box.origin.y - box.height), Double(box.width), Double(box.height))
+    }
+    // The fast reader first, then the accurate one where this Mac can run it. On some Macs the accurate reader's
+    // Neural Engine model fails to load, and only says so after nearly a minute, holding up any other reading behind
+    // it (seen 2 December 2026: every picture, however small, 56 s), so it has eight seconds to do better than the fast.
+    var request = VNRecognizeTextRequest()
+    request.recognitionLevel = .fast
+    request.usesLanguageCorrection = false
+    do {
+        try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
+    } catch { fail("could not read the words: \(error.localizedDescription)") }
+    var reader = fastOnly ? "fast only" : "fast"
+    if !fastOnly {
+        let accurate = VNRecognizeTextRequest()
+        accurate.recognitionLevel = .accurate
+        accurate.usesLanguageCorrection = true
+        var read = false
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            read = (try? VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([accurate])) != nil
+            done.signal()
+        }
+        if done.wait(timeout: .now() + 8) == .success && read && !(accurate.results ?? []).isEmpty {
+            request = accurate
+            reader = "accurate"
+        }
+    }
+    var lines: [TextLine] = []
+    for obs in request.results ?? [] {
+        guard let candidate = obs.topCandidates(1).first else { continue }
+        let read = candidate.string
+        if read.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+        var words: [TextWord] = []
+        // Each word's own box, from the line's reading of it.
+        read.enumerateSubstrings(in: read.startIndex..<read.endIndex, options: .byWords) { word, range, _, _ in
+            guard let word = word, let box = try? candidate.boundingBox(for: range)?.boundingBox else { return }
+            let (x, y, w, h) = flipped(box)
+            words.append(TextWord(text: word, x: x, y: y, w: w, h: h))
+        }
+        let (x, y, w, h) = flipped(obs.boundingBox)
+        lines.append(TextLine(text: String(read.prefix(400)), x: x, y: y, w: w, h: h, words: words))
+    }
+    // Top to bottom, then left to right, as a page is read.
+    lines.sort { abs($0.y - $1.y) > min($0.h, $1.h) * 0.5 ? $0.y < $1.y : $0.x < $1.x }
+    let page = PageText(width: image.width, height: image.height, lines: lines, reader: reader)
+    guard let data = try? JSONEncoder().encode(page), let json = String(data: data, encoding: .utf8) else { fail("could not encode results") }
+    print(json)
+    exit(0)
+}
+
+// MARK: - Lifting a picture's subject
+//
+// --lift <image> <out.png> cuts the subject out of a picture, as "lift subject" does in Photos, so a product
+// photo becomes a cut-out with no background, for a pop on the chest. A picture already transparent round its
+// edges (a product page's own cut-out) is only trimmed to what it shows. Prints the cut-out's size, where it sat
+// in the picture (fractions, top-left origin), and how much of the picture it kept; fails when nothing stands out.
+
+struct Lifted: Codable {
+    let width: Int
+    let height: Int
+    let x: Double
+    let y: Double
+    let w: Double
+    let h: Double
+    /** The share of the picture's pixels the cut-out keeps. */
+    let kept: Double
+    /** Lifted from its background, or only trimmed. */
+    let lifted: Bool
+}
+
+/** A picture's pixels as RGBA, 8 bits each, premultiplied. */
+func rgbaPixels(_ image: CGImage) -> [UInt8]? {
+    let w = image.width
+    let h = image.height
+    var data = [UInt8](repeating: 0, count: w * h * 4)
+    let ok = data.withUnsafeMutableBytes { buf -> Bool in
+        guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return true
+    }
+    return ok ? data : nil
+}
+
+/** Where a picture's alpha shows anything, in pixels, and how many pixels it shows; nil when it shows none. */
+func alphaBox(_ px: [UInt8], _ w: Int, _ h: Int) -> (CGRect, Int)? {
+    var x0 = w, y0 = h, x1 = -1, y1 = -1, n = 0
+    for y in 0..<h {
+        for x in 0..<w where px[(y * w + x) * 4 + 3] > 12 {
+            n += 1
+            if x < x0 { x0 = x }
+            if x > x1 { x1 = x }
+            if y < y0 { y0 = y }
+            if y > y1 { y1 = y }
+        }
+    }
+    return x1 < 0 ? nil : (CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1), n)
+}
+
+func writePNG(_ image: CGImage, to url: URL) -> Bool {
+    guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { return false }
+    CGImageDestinationAddImage(dest, image, nil)
+    return CGImageDestinationFinalize(dest)
+}
+
+func runLift(_ a: [String]) -> Never {
+    guard a.count >= 3 else { fail("usage: chopshop-vision --lift <image> <out.png>") }
+    let url = URL(fileURLWithPath: a[1])
+    let out = URL(fileURLWithPath: a[2])
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { fail("could not read the picture") }
+    let W = image.width
+    let H = image.height
+    func finish(_ cut: CGImage, _ box: CGRect, _ n: Int, lifted: Bool) -> Never {
+        guard let trimmed = cut.cropping(to: box), writePNG(trimmed, to: out) else { fail("could not write the cut-out") }
+        emit(Lifted(width: trimmed.width, height: trimmed.height, x: Double(box.minX) / Double(W), y: Double(box.minY) / Double(H),
+                    w: Double(box.width) / Double(W), h: Double(box.height) / Double(H),
+                    kept: Double(n) / Double(W * H), lifted: lifted))
+    }
+    // Already a cut-out (a product page's own, or one lifted before): a good share of it is clear. Trimmed, not
+    // lifted again, which would cut into it.
+    let alpha = image.alphaInfo
+    if alpha != .none && alpha != .noneSkipFirst && alpha != .noneSkipLast, let px = rgbaPixels(image) {
+        var clear = 0
+        for i in stride(from: 3, to: px.count, by: 4) where px[i] < 13 { clear += 1 }
+        if Double(clear) / Double(W * H) > 0.03, let (box, n) = alphaBox(px, W, H) {
+            finish(image, box, n, lifted: false)
+        }
+    }
+    guard #available(macOS 14.0, *) else { fail("lifting a subject needs macOS 14") }
+    let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+    let request = VNGenerateForegroundInstanceMaskRequest()
+    do { try handler.perform([request]) } catch { fail("could not lift: \(error.localizedDescription)") }
+    guard let observation = request.results?.first, !observation.allInstances.isEmpty else { fail("nothing stands out to lift") }
+    guard let buffer = try? observation.generateMaskedImage(ofInstances: observation.allInstances, from: handler,
+                                                             croppedToInstancesExtent: false) else { fail("could not lift") }
+    let ci = CIImage(cvPixelBuffer: buffer)
+    guard let masked = CIContext().createCGImage(ci, from: ci.extent),
+          let px = rgbaPixels(masked), let (box, n) = alphaBox(px, masked.width, masked.height) else { fail("could not lift") }
+    finish(masked, box, n, lifted: true)
 }

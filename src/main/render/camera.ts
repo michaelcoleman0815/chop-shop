@@ -1,4 +1,5 @@
-import type { CameraPlan, Ease, Key } from '../../shared/edit'
+import { MAX_VIEW_ZOOM, type CameraPlan, type Ease, type FrameMove, type Key } from '../../shared/edit'
+import { cameraShutter, type CameraShutter } from '../../shared/edit'
 
 /**
  * A camera move as ffmpeg's perspective filter: per frame, the frame's window
@@ -14,10 +15,17 @@ import type { CameraPlan, Ease, Key } from '../../shared/edit'
 
 const n = (v: number): string => (Math.abs(v) < 1e-12 ? '0' : v.toFixed(6))
 
-/** An easing curve over the stored progress, ld(8). */
-function easeExpr(e: Ease): string {
+/** An easing curve over the stored progress, ld(8): the curves edit/camera eases by, number for number. */
+export function easeExpr(e: Ease): string {
   if (e === 'linear') return 'ld(8)'
   if (e === 'out') return '(1-pow(1-ld(8),3))'
+  // In and out on a cube, as edit/camera's glide.
+  if (e === 'glide') return '(if(lt(ld(8),0.5),4*pow(ld(8),3),1-pow(2-2*ld(8),3)/2))'
+  if (e === 'punch') {
+    // edit/camera punchEase: the curve's parameter in closed form (q in ld(7), then s), and a smoothstep of it.
+    const d = 'sqrt(ld(7)*ld(7)/4+0.000064)'
+    return `(st(7,0.112-0.4*ld(8));st(7,clip(0.4+pow(${d}-ld(7)/2,1/3)-pow(${d}+ld(7)/2,1/3),0,1));ld(7)*ld(7)*(3-2*ld(7)))`
+  }
   return '(ld(8)*ld(8)*(3-2*ld(8)))'
 }
 
@@ -85,7 +93,7 @@ export function cropMove(
     `st(5,${n(fh)})`,
     viewTree(plan.keys),
     ...shakeParts(plan),
-    'st(6,clip(ld(1),1,3))'
+    `st(6,clip(ld(1),1,${MAX_VIEW_ZOOM}))`
   ].join(';')
   // The picture's size once the window is the frame's width, kept even.
   const scaled = (side: number): string => `2*trunc(${n(side / 2)}*ld(6)/${n(fw)}+0.5)`
@@ -107,7 +115,7 @@ export function cropMove(
  * `aspect` (width over height). `offset` is how far into the beat's picture
  * this piece starts, in seconds; frames count from it at `fps`.
  */
-export function perspectiveFor(plan: CameraPlan, offset: number, fps: number, aspect: number): string {
+export function perspectiveFor(plan: CameraPlan, offset: number, fps: number, aspect: number, enable?: string): string {
   const parts = [
     // perspective counts output frames from 1.
     `st(0,${n(offset)}+(on-1)/${fps})`,
@@ -117,7 +125,7 @@ export function perspectiveFor(plan: CameraPlan, offset: number, fps: number, as
     viewTree(plan.keys),
     ...shakeParts(plan)
   ]
-  parts.push('st(6,clip(ld(1),1,3))')
+  parts.push(`st(6,clip(ld(1),1,${MAX_VIEW_ZOOM}))`)
   const prefix = parts.join(';')
   // Half the window across and down, and its clamped centre.
   const hw = 'ld(4)/(2*ld(6))'
@@ -131,6 +139,116 @@ export function perspectiveFor(plan: CameraPlan, offset: number, fps: number, as
   const q = (e: string): string => `'${e}'`
   return (
     `perspective=x0=${q(left)}:y0=${q(top)}:x1=${q(right)}:y1=${q(top)}:x2=${q(left)}:y2=${q(bottom)}` +
-    `:x3=${q(right)}:y3=${q(bottom)}:interpolation=linear:sense=source:eval=frame`
+    `:x3=${q(right)}:y3=${q(bottom)}:interpolation=linear:sense=source:eval=frame` +
+    (enable ? `:enable='${enable}'` : '')
   )
+}
+
+/** The frames a move's blur covers, as a timeline: n counts the picture's frames from 0. */
+const during = (s: CameraShutter): string => s.stretches.map(([a, b]) => `between(n,${a},${b})`).join('+')
+
+/**
+ * How far a plan runs from `offset` on, in frames: to its last key, past which it holds still. Its blur is looked
+ * for over that stretch.
+ */
+export function framesMoving(plan: CameraPlan, offset: number, fps: number): number {
+  const last = Math.max(plan.keys[plan.keys.length - 1].t, plan.shake ? plan.shake.start + plan.shake.sec : -Infinity)
+  return Math.max(1, Math.min(fps * 600, Math.ceil((last - offset) * fps) + 2))
+}
+
+/**
+ * A move with its motion blur (edit/shutter), for the middle of a filter chain: the picture is split into a copy
+ * for each moment of the shutter, each moved as it stands at that moment, and the copies mixed evenly. `move`
+ * makes the move from a clock offset, with a timeline when one is given. The first copy is the frame's own moment;
+ * outside the frames that smear, the other copies pass their frames on unmoved and the mix passes the first, so the
+ * picture there is exactly the move without blur, at next to no cost. Where the move filter has no timeline (a
+ * phone's scale and crop), the copies move all the way, so there are only PHONE_MOMENTS of them, and the mix still
+ * takes the first outside the smear.
+ *
+ * `label` keeps this move's links apart from every other's in the graph. Where nothing smears, the move as it was.
+ */
+export function blurredMove(
+  move: (offset: number, enable?: string) => string,
+  offset: number,
+  shutter: CameraShutter | null,
+  label: string,
+  timeline = true
+): string {
+  if (!shutter || shutter.offsets.length < 2) return move(offset)
+  // Without a timeline every copy moves every frame of the piece, so a phone draws a few moments, not seventeen.
+  const offsets = timeline ? shutter.offsets : fewer(shutter.offsets, PHONE_MOMENTS)
+  const n = offsets.length
+  const when = during(shutter)
+  const copies = offsets.map((_, k) => `[${label}c${k}]`)
+  const moved = offsets.map((_, k) => `[${label}m${k}]`)
+  const parts = [`split=${n}${copies.join('')}`]
+  offsets.forEach((d, k) => {
+    parts.push(`${copies[k]}${move(offset + d, k === 0 || !timeline ? undefined : when)}${moved[k]}`)
+  })
+  parts.push(`${moved.join('')}mix=inputs=${n}:enable='${when}'`)
+  return parts.join(';')
+}
+
+/** The most moments a move is drawn from where its filter has no timeline (a phone's scale and crop). */
+export const PHONE_MOMENTS = 5
+
+/** As many moments as `n` across the same shutter, evenly, the frame's own first. */
+function fewer(offsets: number[], n: number): number[] {
+  if (offsets.length <= n) return offsets
+  const lo = Math.min(...offsets)
+  const hi = Math.max(...offsets)
+  const count = Math.max(3, n | 1)
+  const all = Array.from({ length: count }, (_, k) => lo + ((hi - lo) * k) / (count - 1))
+  const middle = (count - 1) / 2
+  return [0, ...all.filter((_, k) => k !== middle)]
+}
+
+/** A plan's blur over the frames it moves, for a picture that ends up `out` in size (edit/shutter). */
+export function planShutter(plan: CameraPlan, offset: number, fps: number, out: { width: number; height: number }): CameraShutter | null {
+  return cameraShutter(plan, offset, framesMoving(plan, offset, fps), fps, out)
+}
+
+/**
+ * Camera moves over the finished picture (edit/loop): each over its own stretch of frames, cut out by frame number,
+ * moved with its blur and joined again, so the frames either side pass through untouched and cost nothing, as the
+ * scene effects' passes do (fx/ffmpeg). The picture is `size` and already the frame, so each plan's fw and fh are 1.
+ * `perspective` false moves it by scale and crop, for a phone's ffmpeg.
+ */
+export function frameMoveChains(
+  moves: FrameMove[],
+  input: string,
+  fps: number,
+  totalFrames: number,
+  size: { width: number; height: number },
+  perspective = true
+): { chains: string[]; out: string } {
+  const chains: string[] = []
+  let current = input
+  moves.forEach((m, n) => {
+    const start = Math.max(0, Math.min(totalFrames, m.startFrame))
+    const end = Math.max(start, Math.min(totalFrames, m.endFrame))
+    if (end - start < 1) return
+    const p = `whip${n}`
+    const before = start > 0
+    const after = end < totalFrames
+    const pieces = 1 + (before ? 1 : 0) + (after ? 1 : 0)
+    if (pieces > 1) chains.push(`[${current}]split=${pieces}${before ? `[${p}a]` : ''}[${p}b]${after ? `[${p}c]` : ''}`)
+    const mid = pieces > 1 ? `${p}b` : current
+    if (before) chains.push(`[${p}a]trim=end_frame=${start},setpts=PTS-STARTPTS,setsar=1[${p}pre]`)
+    if (after) chains.push(`[${p}c]trim=start_frame=${end},setpts=PTS-STARTPTS,setsar=1[${p}post]`)
+    const shutter = cameraShutter(m.plan, 0, end - start, fps, size)
+    const move = perspective
+      ? blurredMove((o, on) => perspectiveFor(m.plan, o, fps, size.width / size.height, on), 0, shutter, `${p}m`)
+      : blurredMove((o) => cropMove(m.plan, o, fps, size, size), 0, shutter, `${p}m`, false)
+    chains.push(`[${mid}]trim=start_frame=${start}:end_frame=${end},setpts=PTS-STARTPTS,${move},setsar=1[${p}mid]`)
+    const parts = [before ? `[${p}pre]` : '', `[${p}mid]`, after ? `[${p}post]` : ''].join('')
+    // Joined and stamped again by count, so every frame is exactly where it was.
+    chains.push(
+      pieces > 1
+        ? `${parts}concat=n=${pieces}:v=1:a=0,settb=1/${fps},setpts=N/(${fps}*TB)[${p}v]`
+        : `[${p}mid]settb=1/${fps},setpts=N/(${fps}*TB)[${p}v]`
+    )
+    current = `${p}v`
+  })
+  return { chains, out: current }
 }

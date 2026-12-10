@@ -49,6 +49,8 @@ export function ease(curve: Ease | undefined, p: number): number {
       return x * x
     case 'in-cubic':
       return x * x * x
+    case 'in-expo':
+      return x <= 0 ? 0 : 2 ** (10 * x - 10)
     case 'in-out-quad':
       return x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2
     case 'in-out-cubic':

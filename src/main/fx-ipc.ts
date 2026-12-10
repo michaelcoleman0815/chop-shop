@@ -4,7 +4,7 @@ import { currentCut, EditDocSchema, resolveCut, type Cut, type Resolved, type So
 import { effectsOf, type CutoutKind, type CutoutTrack } from '../shared/fx'
 import { designSize } from '../shared/motion'
 import { frameRate } from './cut-render'
-import { cutoutNeeds, findCutouts, visionHelper, type CutoutHelper, type CutoutNeed } from './cutout'
+import { cutoutNeeds, findCutouts, popNeeds, visionHelper, type CutoutHelper, type CutoutNeed } from './cutout'
 import { FFMPEG_PATH } from './ffmpeg'
 import { fxSceneFor, renderCutFx, type CutFx } from './fx-render'
 import { matteNeeds } from './matte-cutouts'
@@ -51,6 +51,11 @@ export async function cutoutsFor(
   }
   // The layer tracks' mattes, and graphics drawn behind the person (main/matte-cutouts).
   needs.push(...matteNeeds(cut, resolved, words, sources))
+  return makeCutouts(needs, signal)
+}
+
+/** Cut-outs made where they are missing and this computer can make them, read where they are kept. */
+async function makeCutouts(needs: CutoutNeed[], signal?: AbortSignal): Promise<{ tracks: CutoutTrack[]; missing: CutoutKind[] }> {
   if (needs.length === 0) return { tracks: [], missing: [] }
   const can = await cutoutHelper().can()
   const kept = new Map<string, CutoutTrack>()
@@ -72,6 +77,17 @@ export async function cutoutsFor(
   return { tracks: [...kept.values()], missing: [...missing] }
 }
 
+/**
+ * The person cut out for the speakers' heads drawn over splits' seams (Broll.pop), for the export: none when no
+ * beat has one, null where this computer cannot cut a person out (the export then keeps the heads under the seams).
+ */
+export async function popCutoutsFor(input: { cut: Cut; resolved: Resolved; sources: Source[] }): Promise<CutoutTrack[] | null> {
+  const needs = popNeeds(input.cut, input.resolved, input.sources)
+  if (needs.length === 0) return []
+  const { tracks, missing } = await makeCutouts(needs)
+  return missing.includes('person') && tracks.length === 0 ? null : tracks
+}
+
 /** The cut-outs an edit's mattes want, for the export's layers and graphics; none when nothing is cut to one. */
 export async function matteCutoutsFor(input: { cut: Cut; resolved: Resolved; words: Word[]; sources: Source[] }): Promise<CutoutTrack[]> {
   if (matteNeeds(input.cut, input.resolved, input.words, input.sources).length === 0) return []
@@ -86,6 +102,7 @@ export async function renderEditFx(opts: {
   sources: Source[]
   quality: 'preview' | 'final'
   workDir: string
+  assets?: { path: string; width: number | null; height: number | null }[]
   onProgress?: (fraction: number) => void
 }): Promise<{ passes: CutFx['passes']; overlays: CutFx['overlays'] } | null> {
   if (effectsOf(opts.cut).length === 0) return null

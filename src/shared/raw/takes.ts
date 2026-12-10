@@ -780,7 +780,9 @@ function mergeSentenceTakes(result: TakesAnalysis, all: W[]): void {
 /**
  * A take with a long pause in the middle of a sentence ("Pixel 9 ... Pro and
  * the Watch") is split in two by the pause. When the two halves together
- * match another line far better than either half does, they are one take.
+ * match another line far better than either half does, they are one take,
+ * and so are a line and the word or two after its pause that finish it as
+ * another take of it ends.
  */
 function mergeSplitTakes(lines: Line[], all: W[], opts: TakesOptions): void {
   void all
@@ -800,7 +802,11 @@ function mergeSplitTakes(lines: Line[], all: W[], opts: TakesOptions): void {
     const joined = [...l.tokens, ...r.tokens]
     const together = best(joined, skip, l)
     const apart = Math.max(best(l.tokens, skip, l), best(r.tokens, skip, r))
-    if (together >= 0.8 && together >= apart + 0.15) {
+    // A word or two after the pause ("…does run Android … now.") can add
+    // little to a long line's match, so there it is enough that they finish
+    // it the way another take does.
+    const tail = r.tokens.length <= 2 && !r.endsCutOff && together >= 0.85 && together > apart
+    if (together >= 0.8 && (together >= apart + 0.15 || tail)) {
       lines.splice(k + 1, 1)
       lines[k] = {
         ...l,

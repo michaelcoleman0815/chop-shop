@@ -1,3 +1,4 @@
+import { STEADY_BED, type Music } from '../edit/audio'
 import { MIN_CHAPTER_SEC, MIN_CHAPTERS } from '../edit/chapters'
 import { currentCut } from '../edit/doc'
 import { NAMED_LOOKS } from '../edit/look'
@@ -6,7 +7,9 @@ import { resolveCut } from '../edit/resolve'
 import { sameValue } from '../edit/same'
 import type { Cut, EditDoc, Op } from '../edit/schema'
 import type { TransitionKind } from '../edit/transitions'
+import { appearOps } from './appear'
 import { planChapters } from './chapters'
+import { stopOps, verdictLine } from './music'
 import { ideaStarts } from './plan'
 import { sfxCommand } from './sfx'
 import { covering, transitionFamily, type NeverItem } from '../never'
@@ -16,7 +19,8 @@ import { covering, transitionFamily, type NeverItem } from '../never'
  * polished, a music bed goes under it, the sections change with a
  * transition where there is room for one, the picture gets a look, each
  * moving transition gets a whoosh, and a video YouTube shows chapters on gets
- * them. What the cut already has stays as the person set it. What a kind of
+ * them. Where graphics land one after another, each part lands with a soft
+ * sound. What the cut already has stays as the person set it. What a kind of
  * video should not have is left off, and the reply says so: ASMR's sound is
  * never processed, and a podcast or a stream cuts straight. What the
  * brand's never list rules out (shared/never) is left off too, and comes
@@ -34,6 +38,20 @@ export interface Finish {
   whoosh: boolean
   /** A music bed under it, from a track the person chooses. */
   music: boolean
+  /** How that bed sits, when it is put in; absent, as any new bed does (edit/audio's DEFAULT_MUSIC). */
+  bed?: Partial<Pick<Music, 'levelDb' | 'duckDb' | 'openDb' | 'endDb' | 'coldOpenOnly' | 'fadeInSec'>>
+  /**
+   * The music cut dead under the verdict (the last section's first line) and back as the next line starts, as the
+   * owner cuts it before a payoff. No riser: none of the creators measured leads the music back after a stop with one
+   * (0 of 108 stops in long-form), so the silence lands. Only under a bed that plays throughout.
+   */
+  stop?: boolean
+  /**
+   * A soft sound as each part of a run of graphics lands (a list's rows, cards one after another), and one on a
+   * title card (presets/appear), as the creators' sounds follow what appears. A graphic that comes in alone stays
+   * quiet.
+   */
+  appear?: boolean
   /** Said when this kind of video leaves something off. */
   leavesOff?: string
 }
@@ -43,15 +61,35 @@ const TALKING: Finish = {
   look: 'clean',
   transition: { kind: 'push-left' },
   whoosh: true,
-  music: true
+  music: true,
+  bed: STEADY_BED,
+  stop: true,
+  appear: true
 }
 
 /** The finishing for each kind of video (raw/profiles), by its id. */
 export const FINISHES: Record<string, Finish> = {
   'talking-head': TALKING,
   // Tech reviews: a clean, sharp picture, and quick whips between sections.
-  tech: { polish: 0.6, look: 'clean', transition: { kind: 'whip-left', sec: 0.3 }, whoosh: true, music: true },
-  gaming: { polish: 0.6, look: 'clean', transition: { kind: 'zoom', sec: 0.35 }, whoosh: true, music: true },
+  // Its bed runs under the whole video, steady, up for the hook and the ending (docs/research/sound-design.md).
+  tech: {
+    polish: 0.6,
+    look: 'clean',
+    transition: { kind: 'whip-left', sec: 0.3 },
+    whoosh: true,
+    music: true,
+    bed: STEADY_BED,
+    stop: true,
+    appear: true
+  },
+  gaming: {
+    polish: 0.6,
+    look: 'clean',
+    transition: { kind: 'zoom', sec: 0.35 },
+    whoosh: true,
+    music: true,
+    appear: true
+  },
   podcast: {
     polish: 0.8,
     look: 'warm',
@@ -91,6 +129,12 @@ export const FINISHES: Record<string, Finish> = {
 /** The finishing for a kind of video, or a talking head's when the kind is not known. */
 export function finishFor(profileId: string | null | undefined): Finish {
   return (profileId && FINISHES[profileId]) || TALKING
+}
+
+/** A new bed's music op with how this kind of video sits its bed, under whatever the op itself says. */
+export function withBed(music: Op, bed: Finish['bed']): Op {
+  if (music.op !== 'music' || !music.set || !bed) return music
+  return { ...music, set: { ...bed, ...music.set } }
 }
 
 /** The edit as it would be with `cut` as its current version. */
@@ -153,8 +197,14 @@ export function finishOps(
 
   // The music bed, unless there is one.
   if (finish.music && !cut.music && !ruled('music')) {
-    if (music) take([music])
+    if (music) take([withBed(music, finish.bed)])
     else notes.push('There is no music bed: /music puts one in from a track you choose.')
+  }
+
+  // The music cut dead under the verdict, back as the next line starts, under a bed that plays throughout.
+  if (finish.stop && cut.music?.coldOpenOnly === false && !cut.music.stops?.length) {
+    const line = verdictLine(withCut(doc, cut), cut)
+    if (line) take(stopOps(doc, cut, line, false))
   }
 
   // A transition at each change of section that has room for one: the words
@@ -178,6 +228,11 @@ export function finishOps(
   if (finish.whoosh) {
     const read = sfxCommand(withCut(doc, cut), 'transitions', null, null)
     if ('ops' in read && !ruled('sfx:whoosh')) take(read.ops)
+  }
+
+  // A sound as each part of a run of graphics lands, and on a title card, unless some are placed already.
+  if (finish.appear && cut.motion?.length && !cut.beats.some((b) => b.sfx?.some((s) => s.motion))) {
+    take(appearOps(doc, cut).filter((o) => o.op !== 'sfx' || !o.add?.kind || !ruled(`sfx:${o.add.kind}`)))
   }
 
   // Chapters, on a video YouTube shows them on: not a Short, and long enough.

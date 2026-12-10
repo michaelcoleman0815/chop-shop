@@ -31,6 +31,7 @@ import {
   stamp,
   undoTarget,
   type Asset,
+  type BedTrack,
   type EditDoc,
   type Note,
   type Op,
@@ -54,6 +55,12 @@ import {
   findPreset,
   finishFor,
   finishOps,
+  withBed,
+  changeOps,
+  SECTION_STEP_DB,
+  stepOps,
+  stopLine,
+  stopOps,
   chaptersCommand,
   chaptersOf,
   chaptersReply,
@@ -161,7 +168,7 @@ import {
   type PlanQuote
 } from '../../../shared/setup'
 import type { PlannedCommand } from '../../../shared/plan/commands'
-import { joinViews, planPovs, readPovWords, type PovAsk } from '../../../shared/pov'
+import { GAMING_KIT_NAMES, joinViews, planFriends, planPovs, readPovWords, type GamingKit, type PovAsk } from '../../../shared/pov'
 import { carrySteps, composeReply, Gathered, runCommandStep, type CommandRunners } from './carry'
 import { useClipping } from './useClipping'
 import { useLearn } from './useLearn'
@@ -296,6 +303,22 @@ const ACTION_COMMANDS: Preset[] = [
     inspiration: null
   },
   {
+    command: 'opener',
+    title: 'Stacked opener',
+    summary: 'Open a Short stacked, a picture over you and a title over the seam: /opener 4 *CLAUDE CODE* | SKILLS YOU NEED',
+    builtIn: true,
+    style: {},
+    inspiration: null
+  },
+  {
+    command: 'loop',
+    title: 'Loop',
+    summary: 'Make a Short play round: a blurred whip out from close in to open it, and back in to end it. /loop open, /loop off',
+    builtIn: true,
+    style: {},
+    inspiration: null
+  },
+  {
     command: 'jcut',
     title: 'J cut',
     summary: 'Hear the next line before you see it: /jcut 0.3',
@@ -353,7 +376,11 @@ const ACTION_COMMANDS: Preset[] = [
       ['shake', 'Shake', 'Jolt the frame on the word under the playhead: /shake'],
       ['focus', 'Focus', 'Follow what changes on a screen recording: /focus, or /focus top left'],
       ['still', 'Still', 'Hold the frame still again: /still'],
-      ['music', 'Music', 'Put a music bed under it that dips when anyone speaks: /music, /music lofi, /music off'],
+      [
+        'music',
+        'Music',
+        'Put a music bed under it: /music, /music lofi, /music stop under a line, /music change from here, /music off'
+      ],
       ['polish', 'Voice polish', 'Clean up the voice: /polish, /polish light, /polish off'],
       ['onbeat', 'Cut on the beat', 'Land B-roll and held shots on the music’s beats: /onbeat'],
       ['look', 'Look', 'Grade the picture: /look warm, /look contrast 0.2, /look off'],
@@ -371,7 +398,11 @@ const ACTION_COMMANDS: Preset[] = [
         'Chapters',
         'YouTube chapters where the ideas change: /chapters, /chapters 2 Battery life, /chapters off'
       ],
-      ['sfx', 'Sound effect', 'A sound on the cut or word under the playhead: /sfx whoosh, /sfx pop, /sfx transitions'],
+      [
+        'sfx',
+        'Sound effect',
+        'A sound on the cut or word under the playhead: /sfx whoosh, /sfx pop, /sfx transitions, /sfx graphics'
+      ],
       ['premiere', 'Premiere', 'Open this version in Premiere, cut on your own files: /premiere'],
       [
         'angle',
@@ -561,6 +592,24 @@ function recallPlace(): { path: string; screen: 'thread' | 'editor' } | null {
   } catch {
     return null
   }
+}
+
+/**
+ * The friends' edit's sounds, from the person's own folders (main/sfx): the first file named as each kit sound is,
+ * measured so it lands on its moment. A sound not found is left out, and the edit goes on without it.
+ */
+async function gamingKit(): Promise<GamingKit> {
+  const kit: GamingKit = {}
+  for (const [want, names] of Object.entries(GAMING_KIT_NAMES) as [keyof GamingKit, string[]][]) {
+    for (const name of names) {
+      const found = await api.findSounds(name).catch(() => [])
+      if (found.length === 0) continue
+      const facts = await api.readSound(found[0].path).catch(() => null)
+      if (facts && facts.ok) kit[want] = { path: found[0].path, name: found[0].name, leadSec: facts.leadSec, peakDb: facts.peakDb }
+      break
+    }
+  }
+  return kit
 }
 
 export function useCutalong() {
@@ -2417,7 +2466,14 @@ export function useCutalong() {
    * land on it.
    */
   const soundCommand = useCallback(
-    async (command: 'music' | 'polish' | 'onbeat', rest: string, where: 'thread' | 'panel'): Promise<void> => {
+    async (
+      command: 'music' | 'polish' | 'onbeat',
+      rest: string,
+      where: 'thread' | 'panel',
+      beat: string | null = null,
+      at: number | null = null,
+      picked: string[] | null = null
+    ): Promise<void> => {
       const say = (text: string, open = false): void => {
         if (where === 'panel') setPanel({ text })
         else
@@ -2458,13 +2514,66 @@ export function useCutalong() {
         }
       } else if (/^(off|none|no)$/i.test(words)) {
         ops = [{ op: 'music', set: null }]
+      } else if (/^stops\s+(off|none|no)$/i.test(words)) {
+        const stops = cut.music?.stops ?? []
+        if (stops.length === 0) {
+          say('The music has no stops to take out.')
+          return
+        }
+        ops = stops.map((x) => ({ op: 'music-stop', from: x.from, to: x.to, off: true }))
+      } else if (/^stop\b/i.test(words)) {
+        // The music cut dead under a line (edit/bed), and with "riser", a riser as it comes back.
+        if (!cut.music) {
+          say('There is no music to stop yet. /music puts a bed in.')
+          return
+        }
+        const line = stopLine(d, cut, { picked, at })
+        if (!line) {
+          say('Put the playhead on the line to stop the music under, or pick it on the strip.')
+          return
+        }
+        // A riser is one of the person's own where they have one.
+        ops = await api.ownSounds(stopOps(d, cut, line, /\briser\b/i.test(words)))
+      } else if (/^change\b/i.test(words)) {
+        // A different track from the beat at hand on (edit/bed).
+        if (!cut.music) {
+          say('There is no music to change yet. /music puts a bed in.')
+          return
+        }
+        // From a picked stretch's first beat as it plays, else the playhead's.
+        const order = picked?.length ? resolveCut(cut, d.words, d.sources).beats : []
+        const from = order.filter((b) => picked?.includes(b.id)).sort((a, b) => a.outStart - b.outStart)[0]?.id ?? beat
+        if (!from) {
+          say('Open the editor and put the playhead where the new music should come in, then /music change.')
+          return
+        }
+        const name = words.replace(/^change\s*/i, '')
+        let path: string | null
+        if (name) {
+          const found = await api.findMusic(name)
+          if (found.length === 0) {
+            say(`I found no track called “${name}” in your Music folder. /music change on its own lets you choose a file.`)
+            return
+          }
+          path = found[0].path
+        } else path = await api.chooseAudio()
+        if (!path) return
+        if (where === 'panel') setPanel({ text: '', progress: { stage: 'Finding the beat', percent: 40 } })
+        const bed = await musicBed(path)
+        if ('say' in bed) {
+          say(bed.say)
+          return
+        }
+        ops = changeOps(d, cut, from, bedTrack(bed.op, path, bed.bodySec))
       } else if (/^(quieter|softer|down|louder|up)$/i.test(words)) {
         if (!cut.music) {
           say('There is no music yet. /music puts a bed in.')
           return
         }
-        const step = /quieter|softer|down/i.test(words) ? -3 : 3
-        ops = [{ op: 'music', set: { levelDb: Math.min(0, Math.max(-40, cut.music.levelDb + step)) } }]
+        const down = /quieter|softer|down/i.test(words)
+        // Over a picked stretch, that stretch steps (edit/bed); else the whole bed.
+        if (picked?.length) ops = stepOps(d, cut, picked, down ? -SECTION_STEP_DB : SECTION_STEP_DB)
+        else ops = [{ op: 'music', set: { levelDb: Math.min(0, Math.max(-40, cut.music.levelDb + (down ? -3 : 3))) } }]
       } else {
         // A track: chosen by hand, or found by name in the Music folder.
         let path: string | null
@@ -2483,7 +2592,10 @@ export function useCutalong() {
           say(bed.say)
           return
         }
-        ops = [bed.op]
+        // A first bed sits the way this kind of video sits its bed (presets/finish); a swapped track keeps how
+        // the last one sat.
+        const sits = finishFor(profileFor(d, brandNow().niche).id).bed
+        ops = [cut.music ? bed.op : withBed(landing(bed.op, bed.bodySec, !!sits), sits)]
       }
       const done = applyAsVersion(ops, 'The sound has changed.')
       if (!done) {
@@ -2493,7 +2605,7 @@ export function useCutalong() {
       }
       say(`v${done.n} is ready. ${done.summary}`, true)
     },
-    [applyAsVersion, push]
+    [applyAsVersion, brandNow, push]
   )
 
   /**
@@ -2653,9 +2765,13 @@ export function useCutalong() {
     [applyAsVersion, push]
   )
 
-  /** A scene effect command: one fx-add op, on the word under the playhead or the word it names. */
+  /**
+   * A scene effect command: one fx-add op, on the word under the playhead or the word it names. A spot blur with a
+   * box has what it covers followed by the Mac's Vision first (main/spot-follow), and goes in with its path as one
+   * change.
+   */
   const placeEffect = useCallback(
-    (command: string, where: 'thread' | 'panel', rest: string, at: number | null): void => {
+    async (command: string, where: 'thread' | 'panel', rest: string, at: number | null): Promise<void> => {
       const say = (text: string, open = false): void => {
         if (where === 'panel') setPanel({ text })
         else
@@ -2681,9 +2797,18 @@ export function useCutalong() {
         say(trial.rejected[0].reason)
         return
       }
-      const done = applyAsVersion(trial.applied, `${plan.title} is in.`)
+      let ops = trial.applied
+      let note = ''
+      const boxed = plan.op.kind === 'spot' && (plan.op.box?.length ?? 0) === 4 && plan.op.on !== 'frame'
+      if (boxed) {
+        if (where === 'panel') setPanel({ text: '', progress: { stage: 'Following what the blur hides', percent: null }, since: Date.now() })
+        const found = await api.followClips(d, trial.applied).catch(() => ({ ops: [] as unknown[], said: '' }))
+        ops = [...trial.applied, ...(found.ops as Op[])]
+        note = found.said ? ` ${found.said}` : found.ops.length > 0 ? ' It follows what it hides.' : ''
+      }
+      const done = applyAsVersion(ops, `${plan.title} is in.`)
       if (!done) return
-      say(`v${done.n} is ready. ${done.summary}`, true)
+      say(`v${done.n} is ready. ${done.summary}${note}`, true)
     },
     [applyAsVersion, push]
   )
@@ -2751,6 +2876,9 @@ export function useCutalong() {
         }
         const add = { path, name, leadSec: facts.leadSec, peakDb: facts.peakDb }
         ops = [{ op: 'sfx', beats: [read.file.beat], add: read.file.word ? { ...add, word: read.file.word } : add }]
+      } else if (read.ops.some((o) => o.op === 'sfx' && o.add?.motion)) {
+        // Sounds on graphics are the person's own, one of theirs for each graphic's run, as /all's are.
+        ops = await api.ownSounds(read.ops)
       } else ops = read.ops
       const done = applyAsVersion(ops, 'The sounds have changed.')
       if (!done) {
@@ -2895,7 +3023,7 @@ export function useCutalong() {
    * several players recorded shows (shared/pov/choose), as one version.
    */
   const povsCommandRun = useCallback(
-    (ask: PovAsk, where: 'thread' | 'panel'): void => {
+    async (ask: PovAsk, where: 'thread' | 'panel'): Promise<void> => {
       const say = (text: string, open = false): void => {
         if (where === 'panel') setPanel({ text })
         else
@@ -2910,7 +3038,7 @@ export function useCutalong() {
         say('Drop the players’ recordings of one session in together, yours with them, and I’ll line them up.')
         return
       }
-      const plan = planPovs(d, ask)
+      const plan = ask.mode === 'friends' ? planFriends(d, ask, await gamingKit()) : planPovs(d, ask)
       if ('say' in plan) {
         say(plan.say)
         return
@@ -3045,6 +3173,108 @@ export function useCutalong() {
     [applyAsVersion, leftSentence, push]
   )
 
+  /**
+   * /opener: a Short opens stacked, as Varun Mayya and Jeff Su open theirs: about 2.5 s of the picture over the
+   * speaker, a title over the seam (edit/ops opener). The picture is the one named (a3), else the first cutaway the
+   * edit shows, else the newest picture or clip brought in. "plain" sets Jeff Su's look; Varun Mayya's is the usual.
+   */
+  const openerCommand = useCallback(
+    (rest: string, where: 'thread' | 'panel'): void => {
+      const say = (text: string, open = false): void => {
+        if (where === 'panel') setPanel({ text })
+        else
+          push({
+            role: 'assistant',
+            text,
+            actions: open ? [{ kind: 'open-editor', label: 'Open the editor', primary: true }] : undefined
+          })
+      }
+      const d = docRef.current
+      if (!d) {
+        say('Drop your take first, then /opener stacks its start.')
+        return
+      }
+      const cut = currentCut(d)
+      let text = rest.trim()
+      const named = /\b(a\d+)\b/i.exec(text)?.[1]?.toLowerCase()
+      const plain = /(^|\s)plain(\s|$)/i.test(text)
+      text = text.replace(/\b(a\d+)\b/gi, '').replace(/(^|\s)(plain|block)(\s|$)/gi, ' ').trim()
+      const title = text
+        .split('|')
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .slice(0, 2)
+      if (title.length === 0) {
+        say('Say what it opens with: /opener 4 *CLAUDE CODE* | SKILLS YOU NEED. Words in asterisks take the colour.')
+        return
+      }
+      const material = d.assets.filter((a) => a.kind === 'video' || (a.kind === 'image' && a.origin.type !== 'icon'))
+      const shown = cut.beats.map((b) => b.treatment.broll?.path).find((p): p is string => !!p)
+      const path = named ? material.find((a) => a.id === named)?.path : (shown ?? material[material.length - 1]?.path)
+      if (!path) {
+        say(named ? `There is no picture or clip ${named} in this edit.` : 'Bring in a picture or a clip to go on top first.')
+        return
+      }
+      const done = applyAsVersion(
+        [{ op: 'opener', title, picture: { path, inSec: 0, muted: true }, ...(plain ? { look: 'plain' as const } : {}) }],
+        'It opens stacked: the picture over you, the title over the seam, then full frame.'
+      )
+      if (!done) {
+        say(leftSentence() || 'It could not open stacked: its first beat is not you on your own.')
+        return
+      }
+      say(`v${done.n} is ready. ${done.summary}`, true)
+    },
+    [applyAsVersion, leftSentence, push]
+  )
+
+  /**
+   * /loop: a Short that plays round, as HaylsWorld's do (edit/loop): a blurred whip out from 3.1x over its first
+   * 0.3 s and a whip back in over its last two frames, so the join reads as one zoom. "open" whips out only, ending
+   * still, as their other Short does; "off" opens and ends as cut.
+   */
+  const loopCommand = useCallback(
+    (rest: string, where: 'thread' | 'panel'): void => {
+      const say = (text: string, open = false): void => {
+        if (where === 'panel') setPanel({ text })
+        else
+          push({
+            role: 'assistant',
+            text,
+            actions: open ? [{ kind: 'open-editor', label: 'Open the editor', primary: true }] : undefined
+          })
+      }
+      const d = docRef.current
+      if (!d) {
+        say('Drop your take first, then /loop makes the Short play round.')
+        return
+      }
+      const cut = currentCut(d)
+      if (cut.aspect !== 'vertical') {
+        say('A loop is for a Short: a wide video does not play round. Make it upright first.')
+        return
+      }
+      const words = rest.trim().toLowerCase()
+      const off = /^(off|no|none|stop|remove)$/.test(words)
+      const openOnly = /^(open|start|in|opening)( only)?$/.test(words)
+      const set = off ? null : { end: !openOnly }
+      const done = applyAsVersion(
+        [{ op: 'loop', set }],
+        !set
+          ? 'It opens and ends as cut again.'
+          : set.end
+            ? 'It loops: a blurred whip out from close in opens it, and a whip back in ends it, so it plays round as one zoom.'
+            : 'It opens on a blurred whip out from close in, and ends still.'
+      )
+      if (!done) {
+        say(leftSentence() || (off ? 'It does not loop already.' : 'It already loops that way.'))
+        return
+      }
+      say(`v${done.n} is ready. ${done.summary}`, true)
+    },
+    [applyAsVersion, leftSentence, push]
+  )
+
   /** /jumpcuts: punch in on the jump cuts, wide and close in turn, or leave them as they are (shared/edit/jumps). */
   const jumpCutsCommand = useCallback(
     (rest: string, where: 'thread' | 'panel'): void => {
@@ -3145,7 +3375,7 @@ export function useCutalong() {
         if (path) {
           if (where === 'panel') setPanel({ text: '', progress: { stage: 'Finding the beat', percent: 40 } })
           const bed = await musicBed(path)
-          if ('op' in bed) music = bed.op
+          if ('op' in bed) music = landing(bed.op, bed.bodySec, !!finishFor(profile.id).bed)
           else musicNote = bed.say
         }
       }
@@ -3155,8 +3385,16 @@ export function useCutalong() {
       const plan = finishOps(latest, profile.id, music, never)
       // What the never list kept out, in one sentence (shared/never).
       const ruled = neverFinishNote(brandInSentence(target), plan.left)
-      const notes = [musicNote, ...plan.notes, ruled].filter(Boolean).join(' ') || null
-      const done = applyAsVersion(plan.ops, 'The finishing touches are on.', 'all')
+      // Its sounds are the person's own, as the planner's are. Nobody asked for these by name, so where there is none
+      // of theirs it stays quiet rather than reach for a made one, which sounds it.
+      const ops = await api.ownSounds(plan.ops, true)
+      const quiet = plan.ops.some((o) => o.op === 'sfx' && o.add) && !ops.some((o) => o.op === 'sfx' && o.add)
+      const noSounds = quiet
+        ? 'I left sound effects off, since I found none of your own: put some in a Sound Effects folder in Music, or ask for a made one with /sfx whoosh.'
+        : null
+      const notes = [musicNote, ...plan.notes, noSounds, ruled].filter(Boolean).join(' ') || null
+      if (docRef.current?.id !== latest.id) return
+      const done = applyAsVersion(ops, 'The finishing touches are on.', 'all')
       if (!done) {
         say('Everything /all does is already on this cut.', notes)
         return
@@ -3626,7 +3864,7 @@ export function useCutalong() {
           vlog.onBeats(where, true)
           return
         }
-        await soundCommand(command, rest, where)
+        await soundCommand(command, rest, where, beat, at, picked)
         if (command === 'music') vlog.onBeats(where)
         return
       }
@@ -3669,6 +3907,14 @@ export function useCutalong() {
         jumpCutsCommand(rest, where)
         return
       }
+      if (command === 'opener') {
+        openerCommand(rest, where)
+        return
+      }
+      if (command === 'loop') {
+        loopCommand(rest, where)
+        return
+      }
       if (command === 'length') {
         await lengthCommand(rest, where)
         return
@@ -3697,7 +3943,7 @@ export function useCutalong() {
         return
       }
       if (findFxCommand(command)) {
-        placeEffect(command, where, rest, at)
+        await placeEffect(command, where, rest, at)
         return
       }
       if (ACTION_NAMES.has(command)) {
@@ -3782,6 +4028,8 @@ export function useCutalong() {
       finishCommand,
       fillCommand,
       jumpCutsCommand,
+      openerCommand,
+      loopCommand,
       lengthCommand,
       vlog
     ]
@@ -4404,11 +4652,17 @@ export function useCutalong() {
       const heard = await api.listenPovs({ doc: lined }).catch(() => null)
       off()
       const maps = heard && heard.ok ? heard.maps : {}
-      next = { ...next, audio: { ...(next.audio ?? {}), ...maps } }
+      // Where each player's camera sits, for a friends' edit to put it in a corner.
+      const layouts = heard && heard.ok ? (heard.layouts ?? {}) : {}
+      next = {
+        ...next,
+        sources: next.sources.map((s) => (layouts[s.id] ? { ...s, layout: layouts[s.id] } : s)),
+        audio: { ...(next.audio ?? {}), ...maps }
+      }
       setDoc(next)
       const sure = next.sources.filter((s) => povs.some((p) => p.path === s.path && p.sure !== false)).map((s) => s.id)
       const ask: PovAsk = sure.length ? { mode: 'reactions', everyone: true, fill: true, only: sure } : { mode: 'mine', fill: true }
-      const plan = planPovs({ ...lined, audio: next.audio }, ask)
+      const plan = planPovs({ ...lined, sources: next.sources, audio: next.audio }, ask)
       const ops = 'ops' in plan ? [...lines, ...plan.ops] : lines
       const said =
         'ops' in plan
@@ -5412,12 +5666,38 @@ export function useCutalong() {
   }
 }
 
+/**
+ * A read track as one the bed changes to at a section, coming in where it plays at its full level (main/music
+ * bodySec), or else on its first beat, so it lands on the cut.
+ */
+function bedTrack(op: Op, path: string, bodySec: number | null): BedTrack {
+  const set = op.op === 'music' && op.set ? op.set : {}
+  return {
+    path,
+    inSec: bodySec ?? set.beats?.[0] ?? 0,
+    ...(set.durationSec !== undefined ? { durationSec: set.durationSec } : {}),
+    ...(set.lufs !== undefined ? { lufs: set.lufs } : {}),
+    ...(set.bpm !== undefined ? { bpm: set.bpm } : {}),
+    ...(set.beats !== undefined ? { beats: set.beats } : {})
+  }
+}
+
+/**
+ * A bed that has to land at once (the steady bed of presets/finish) starts where its track plays at full level, past
+ * an intro that swells in, so the hook lands on the music.
+ */
+function landing(op: Op, bodySec: number | null, steady: boolean): Op {
+  if (!steady || bodySec === null || op.op !== 'music' || !op.set) return op
+  return { ...op, set: { ...op.set, inSec: bodySec } }
+}
+
 /** A track as a music bed: its length, loudness and beats, read once, or why it could not be read. */
-async function musicBed(path: string): Promise<{ op: Op } | { say: string }> {
+async function musicBed(path: string): Promise<{ op: Op; bodySec: number | null } | { say: string }> {
   const read = await api.analyzeMusic(path)
   if (!read.ok) return { say: read.message }
   const f = read.facts
   return {
+    bodySec: f.bodySec ?? null,
     op: {
       op: 'music',
       set: {
@@ -5465,6 +5745,8 @@ function actsOnBeats(command: string, rest: string): boolean {
   if (command === 'reframe') return /\b(left|right|centre|center|middle)\b/i.test(rest)
   // A chapter started at the stretch.
   if (command === 'chapters') return /^here\b/i.test(rest.trim())
+  // The music stopped under it, changed from it, or stepped over it; any other /music is the whole bed's.
+  if (command === 'music') return /^(stop|change|louder|quieter|softer|up|down)\b/i.test(rest.trim())
   return false
 }
 

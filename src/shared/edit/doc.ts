@@ -260,8 +260,8 @@ export interface CommitResult {
  * Ops a version never keeps, because the version's cut says what they set
  * and Cutalong 0.2.13 cannot open a project with an op it does not know: the
  * brand an edit is made in (Cut.brand), how pictures fill the frame
- * (Cut.fill), the picture as a box (Cut.box), the scene effects (Cut.fx) and whether jump cuts punch in
- * (Cut.punchJumps). Nothing that reads a version's
+ * (Cut.fill), the picture as a box (Cut.box), a streamer's stack (Cut.stack), the scene effects (Cut.fx), whether jump cuts punch in
+ * (Cut.punchJumps) and the camera over the speaker's shots (Cut.operator). Nothing that reads a version's
  * ops (what is learned from them, a vlog joining the next day's clips, why a
  * length cut a line) needs them, and nothing replays saved ops, since every
  * version holds its whole cut.
@@ -270,10 +270,15 @@ const UNSAVED: ReadonlySet<Op['op']> = new Set<Op['op']>([
   'brand',
   'fill',
   'box',
+  'stack',
   'fx-add',
   'fx-update',
   'fx-remove',
   'punch-jumps',
+  // The camera over the speaker's shots (Cut.operator), a loop and a stacked opener: ops 0.2.13 does not know.
+  'operator',
+  'loop',
+  'opener',
   // Layer tracks, and the trim that moves a beat's edge: ops 0.2.13 does not know.
   'track-add',
   'track-update',

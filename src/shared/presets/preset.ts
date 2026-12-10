@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { AspectSchema, CAPTION_POSITIONS, CaptionSpecSchema, TightenSpecSchema } from '../edit/schema'
-import { CAMERA_INFO, type Camera } from '../edit/camera'
+import { CAMERA_INFO, OperatorSchema, type Camera } from '../edit/camera'
 import { FadeSchema } from '../edit/transitions'
 import { LookSchema, NAMED_LOOKS } from '../edit/look'
 import { FxStyleSchema } from '../fx/style'
@@ -38,6 +38,12 @@ export const StyleSpecSchema = z.object({
   bigWords: z.object({ perBeat: z.boolean() }).optional(),
   /** Zoom punched in on alternate shots, which is how a single camera keeps changing. */
   punchIn: z.object({ scale: z.number().min(1).max(1.5) }).optional(),
+  /**
+   * The camera over the speaker's own shots, shot by shot (edit/operator): slow pushes on the longer ones, now and
+   * then a cut that lands closer, and punch-ins on their own curve. It frames the shots in place of punchIn's
+   * alternate punch-ins. Null stands them still again.
+   */
+  operator: OperatorSchema.nullable().optional(),
   loudness: z.object({ lufs: z.number().min(-30).max(-6) }).optional(),
   /** Room kept before and after each beat's words: small numbers make snappy cuts. */
   pad: z.object({ inSec: z.number().min(0).max(1), outSec: z.number().min(0).max(1) }).optional(),
@@ -166,6 +172,16 @@ export const CAPTION_STYLE_PRESETS: Preset[] = [
       'Captions a few words at a time in a heavy slanted face, each word popping up as you say it and lit yellow while you do.',
     builtIn: true,
     style: { captions: { on: true, preset: 'pop', position: 'chest', wordsPerScreen: 3 } },
+    inspiration: null
+  },
+  {
+    // The owner's own tech captions (docs/research/tech-content.md): on in long-form too, at the size they set them.
+    command: 'tech-captions',
+    title: 'Tech captions',
+    summary:
+      'Captions one to three words at a time at the foot, white with a black edge and lower case but names, as your tech videos have them, in long-form too.',
+    builtIn: true,
+    style: { captions: { on: true, preset: 'tech', position: 'bottom', wordsPerScreen: 3 } },
     inspiration: null
   }
 ]

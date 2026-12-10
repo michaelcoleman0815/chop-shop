@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AnchorRefSchema, EndRefSchema, parseAnchor } from '../motion/schema'
+import { AnchorRefSchema, EndRefSchema, FollowSchema, parseAnchor } from '../motion/schema'
 
 /**
  * Scene effects as part of the edit document: work on the picture itself
@@ -20,7 +20,7 @@ import { AnchorRefSchema, EndRefSchema, parseAnchor } from '../motion/schema'
  * schema can include it without a cycle.
  */
 
-export const FX_KINDS = ['scan', 'impact', 'speedlines', 'bgblur'] as const
+export const FX_KINDS = ['scan', 'impact', 'speedlines', 'bgblur', 'spot'] as const
 export const FxKindSchema = z.enum(FX_KINDS)
 export type FxKind = z.infer<typeof FxKindSchema>
 
@@ -113,6 +113,18 @@ export const FX_INFO: Record<FxKind, FxInfo> = {
     lead: 0,
     target: 'subject',
     cutout: 'person'
+  },
+  spot: {
+    title: 'Spot blur',
+    noun: 'a spot blur',
+    about:
+      'Hides a spot in the picture for a stretch: a face that should not be seen, a number plate, a name, an address or an email on a screen. box is the spot as [x, y, width, height] in fractions of the frame, as the frame shows it at its first word; it stays on what it covers as the camera zooms. on subject hides faces instead, following them: every face, or the one nearest at. style blur is a heavy blur; mosaic is big blocks; bar is solid black. strength makes the blur or the blocks heavier. It comes on and goes off on the frame, never fading, so nothing shows through.',
+    styles: ['blur', 'mosaic', 'bar'],
+    color: '',
+    length: 2.5,
+    lead: 0,
+    target: 'frame',
+    cutout: null
   }
 }
 
@@ -123,6 +135,8 @@ const slots = {
   on: z.enum(FX_TARGETS).default('auto'),
   /** A point in the frame as fractions [x, y]: the impact's centre, the clear middle of speed lines. */
   at: point.default([]),
+  /** A spot in the frame as fractions [x, y, width, height]: what a spot blur hides. */
+  box: z.array(z.number().min(0).max(1)).max(4).default([]),
   /** Its variant; empty is its own default. */
   style: z.string().max(24).default(''),
   /** A gradient name or #RRGGBB; empty is its own. */
@@ -136,7 +150,12 @@ export const FxCallSchema = z.object({
   kind: FxKindSchema,
   from: AnchorRefSchema,
   to: EndRefSchema.default(''),
-  ...slots
+  ...slots,
+  /**
+   * What a spot blur's box covers, followed through the recording by the Mac's Vision (main/spot-follow), so the blur
+   * moves with it. No default: absent, the box holds still on the recording.
+   */
+  follow: FollowSchema.optional()
 })
 export type FxCall = z.infer<typeof FxCallSchema>
 export type FxCallInput = z.input<typeof FxCallSchema>
@@ -155,6 +174,9 @@ export const FxChangeSchema = z.object({
   to: EndRefSchema.optional(),
   on: z.enum(FX_TARGETS).optional(),
   at: point.optional(),
+  box: z.array(z.number().min(0).max(1)).max(4).optional(),
+  /** A spot's followed path; null lets it hold still again. A new box drops the path, which was the old box's. */
+  follow: FollowSchema.nullable().optional(),
   style: z.string().max(24).optional(),
   color: z.string().max(16).optional(),
   strength: z.number().min(0).max(2).optional(),

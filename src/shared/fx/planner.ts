@@ -20,6 +20,7 @@ const slots = () => ({
   from: z.string(),
   to: z.string(),
   at: z.array(z.number()),
+  box: z.array(z.number()),
   style: z.string(),
   color: z.string(),
   strength: z.number(),
@@ -48,6 +49,7 @@ export function fromFxPlannerOp(op: PlannerFx): unknown {
         ...(op.to ? { to: op.to } : {}),
         on: op.on,
         ...(op.at.length === 2 ? { at: op.at } : {}),
+        ...(op.box.length === 4 ? { box: op.box } : {}),
         style: op.style,
         color: op.color,
         ...(op.strength > 0 ? { strength: op.strength } : {}),
@@ -59,6 +61,7 @@ export function fromFxPlannerOp(op: PlannerFx): unknown {
         ...(op.to ? { to: op.to } : {}),
         ...(op.on ? { on: op.on } : {}),
         ...(op.at.length === 2 ? { at: op.at } : {}),
+        ...(op.box.length === 4 ? { box: op.box } : {}),
         ...(op.style ? { style: op.style } : {}),
         ...(op.color ? { color: op.color } : {}),
         ...(op.strength > 0 ? { strength: op.strength } : {}),
@@ -79,6 +82,7 @@ const example = (kind: (typeof FX_KINDS)[number], from: string, fill: Record<str
     to: '',
     on: 'auto',
     at: [],
+    box: [],
     style: '',
     color: '',
     strength: 0,
@@ -94,12 +98,13 @@ Effects on the picture itself, under the captions and graphics, for fast gaming 
 - ${example('impact', 'w40', { extra: ['second-ring'] })}: ${FX_INFO.impact.about}
 - ${example('speedlines', 'w38')}: ${FX_INFO.speedlines.about}
 - ${example('bgblur', 'w30', { to: 'w36' })}: ${FX_INFO.bgblur.about}
-- {"op":"fx-update","id":"x1","from":"","to":"","on":"","at":[],"style":"down","color":"","strength":0,"extra":[]}: changes an effect, by its id in <effects>; "", [] and 0 leave a setting as it is; "extra":["none"] takes its extras away.
+- ${example('spot', 'w52', { to: 'w60', box: [0.58, 0.07, 0.36, 0.05] })}: ${FX_INFO.spot.about} Take the box from the frames you are shown; where you cannot see the spot, hide the faces or ask where it is.
+- {"op":"fx-update","id":"x1","from":"","to":"","on":"","at":[],"box":[],"style":"down","color":"","strength":0,"extra":[]}: changes an effect, by its id in <effects>; "", [] and 0 leave a setting as it is; "extra":["none"] takes its extras away.
 - {"op":"fx-remove","ids":["x1"]}: takes effects away.
 "on" is what an effect works on: objects (each thing in the frame, cut out and brought in one by one), subject (the person, cut out), frame (the whole picture), or auto, its own choice. Cut-outs are made on a Mac; without them an effect on the objects or the person does its version on the whole frame or a region, and the reply says so in one sentence.
 "strength" goes from 0.25 to 2; 0 is the usual. "at" is a point as fractions of the frame, [x, y], or [] for the usual place.
 "extra": second-ring, streaks, flash and no-shake for an impact; from-black, flash-objects, fine and chunky for a scan; dense and sparse for speed lines.
-Plain words: "pixel scan", "pixelate in", "make the items pop in", "scan them in one by one" is a scan on objects; "scan me in" a scan on the subject; "speed lines", "anime lines" are speed lines; "shockwave", "impact", "when he lands", "on the hit" an impact on that word, and a landing is style ground; "blur the background behind me", "blur behind me while I fly in" a background blur on the subject over that stretch. "3D chrome text", "a chrome counter", "chrome 1,000,000 that counts up" is a keyword graphic with style chrome (or gold), not an effect.`
+Plain words: "pixel scan", "pixelate in", "make the items pop in", "scan them in one by one" is a scan on objects; "scan me in" a scan on the subject; "speed lines", "anime lines" are speed lines; "shockwave", "impact", "when he lands", "on the hit" an impact on that word, and a landing is style ground; "blur the background behind me", "blur behind me while I fly in" a background blur on the subject over that stretch; "blur his face", "hide their faces", "blur out my email", "hide the number plate", "pixelate it", "censor that" a spot blur over that stretch (pixelate is style mosaic, censor or black out style bar). "3D chrome text", "a chrome counter", "chrome 1,000,000 that counts up" is a keyword graphic with style chrome (or gold), not an effect.`
 }
 
 /** The effects a cut has, one line each, for the request. */
@@ -118,6 +123,7 @@ export function fxLines(cut: Cut, resolved: Resolved, words: Word[]): string[] {
     const slots = [
       x.on !== 'auto' ? `on ${x.on}` : null,
       x.at.length === 2 ? `at ${x.at.map((v) => v.toFixed(2)).join(' ')}` : null,
+      (x.box ?? []).length === 4 ? `box ${x.box.map((v) => v.toFixed(2)).join(' ')}` : null,
       x.style ? `style ${x.style}` : null,
       x.color ? `color ${x.color}` : null,
       x.strength > 0 ? `strength ${x.strength}` : null,

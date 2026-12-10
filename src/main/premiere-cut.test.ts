@@ -10,6 +10,7 @@ import {
   createDoc,
   currentCut,
   resolveCut,
+  stopSpans,
   wordsFromTranscript,
   type EditDoc,
   type Op,
@@ -451,6 +452,48 @@ describe('a Premiere project from an edit, read back', () => {
     const s2 = readSequence(buildPremiereXml(p2, m2))
     expect(s2.audio).toHaveLength(8)
     expect(s2.audio[2][0].gain).toBeCloseTo(Math.pow(10, -30 / 20), 5)
+  })
+
+  it('leaves the music out where it stops, sets each section at its step, and changes track where one does', () => {
+    const c0 = currentCut(doc)
+    const r0 = resolveCut(c0, doc.words, doc.sources)
+    const line = r0.words.filter((w) => w.beat === c0.beats[2].id)
+    const section = c0.beats[4].id
+    const bedded = commit(
+      doc,
+      [
+        { op: 'music', set: { path: '/music/bed.m4a', levelDb: -12, duckDb: 12, lufs: -14 } },
+        { op: 'music-stop', from: line[0].id, to: line[line.length - 1].id },
+        { op: 'music-section', beat: section, db: 6, track: { path: '/music/other.m4a', inSec: 1, lufs: -10 } }
+      ],
+      'Bed.'
+    ).doc
+    const c = currentCut(bedded)
+    const r = resolveCut(c, bedded.words, bedded.sources)
+    const m = new Map(media)
+    m.set('/music/bed.m4a', { durationSec: 60, video: null, channels: 2 })
+    m.set('/music/other.m4a', { durationSec: 60, video: null, channels: 2 })
+    const p = planPremiere({
+      ...{ name: 'Bed', width: 1080, height: 1920, fps: 30, graphics: [] },
+      cut: c,
+      resolved: r,
+      segments: segmentsFor(c, r, sources),
+      shapes: new Map(doc.sources.map((x) => [x.path, x])),
+      media: m,
+      sfxFiles: new Map()
+    })
+    const [stop] = stopSpans(c.music as NonNullable<typeof c.music>, r)
+    expect(p.music.some((x) => x.start < stop.endSec - 1e-6 && x.end > stop.startSec + 1e-6)).toBe(false)
+    const change = r.beats.find((b) => b.id === section)?.outStart as number
+    // Before the section, the bed's own track at its level: -20 - 12 - 12 + 14 = -30 dB.
+    const before = p.music.filter((x) => x.end <= change + 1e-6)
+    expect(before.length).toBeGreaterThan(1)
+    expect(before.every((x) => x.path === '/music/bed.m4a' && Math.abs((x.gainDb ?? 0) + 30) < 1e-6)).toBe(true)
+    // After it, the other track from where it comes in, 6 dB up and set for its louder master: -20 - 12 - 12 + 10 + 6.
+    const after = p.music.filter((x) => x.start >= change - 1e-6)
+    expect(after[0]).toMatchObject({ path: '/music/other.m4a', start: change, inSec: 1 })
+    expect(after[0].gainDb).toBeCloseTo(-28, 6)
+    expect(p.music[p.music.length - 1].end).toBeCloseTo(r.durationSec, 6)
   })
 
   it('points at a Windows file the way Premiere writes it there, and the planner knows the command', () => {

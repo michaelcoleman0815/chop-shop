@@ -11,7 +11,8 @@ vi.mock('electron', async () => {
 vi.mock('./apikey', () => ({ readApiKey: vi.fn(() => null), hasApiKey: () => false }))
 
 import { commit, createDoc, wordsFromTranscript, type EditDoc } from '../shared/edit'
-import { callMost, MAX_OUTPUT, planPrice, PLANNER_PRICE, quoteLines, typicalTokens } from '../shared/setup'
+import { callMost, MAX_OUTPUT, planPrice, PLANNER_PRICE, quoteLines, tokensIn, typicalTokens } from '../shared/setup'
+import { PLAN_TOOL_DESCRIPTION, PLAN_TOOL_INSTRUCTION, PLAN_TOOL_SCHEMA, PLANNER_SYSTEM } from './planner-prompt'
 import { forgetSent, isChange, keptNow, noteSent, planQuote, planSize } from './plan-quote'
 
 /**
@@ -34,11 +35,16 @@ describe('what an edit will cost', () => {
   beforeEach(() => forgetSent())
 
   it('reckons the tokens of a real run to within a tenth', () => {
-    // A 65-second explainer on 2026-11-24: 52,386 tokens read and kept, 4,806 more with the ask.
+    // A 65-second explainer on 2026-11-24: 52,386 tokens read and kept, 4,806 more with the ask. The planner's
+    // instructions were 110,579 characters then (6361156); what they have grown by since is taken out, so this
+    // checks the reckoning, not how long the instructions have become.
+    const THEN = 110_579
+    const now = PLANNER_SYSTEM.length + PLAN_TOOL_INSTRUCTION.length + PLAN_TOOL_DESCRIPTION.length + JSON.stringify(PLAN_TOOL_SCHEMA).length
+    const grown = tokensIn(now - THEN, 'instructions')
     const doc = talk(247, 74)
     const size = planSize({ commands: '', transcript: 'x'.repeat(3155), request: '' }, Array.from({ length: 19 }, () => ({ width: 768, height: 384 })))
-    expect(size.instructions + size.footage).toBeGreaterThan(52386 * 0.9)
-    expect(size.instructions + size.footage).toBeLessThan(52386 * 1.1)
+    expect(size.instructions + size.footage - grown).toBeGreaterThan(52386 * 0.9)
+    expect(size.instructions + size.footage - grown).toBeLessThan(52386 * 1.1)
     expect(doc.words).toHaveLength(247)
   })
 

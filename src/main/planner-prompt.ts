@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { TECH_CAPTION_LOOKS } from '../shared/caption-presets'
 import { scopeLine } from '../shared/scopes/maths'
 import { screenLine } from '../shared/screen'
 import { talkLines, talkStretches } from '../shared/plan-talk'
@@ -31,7 +32,8 @@ import {
   shownTransition,
   KEY_LOOKS,
   type EditDoc,
-  type Note
+  type Note,
+  type Sfx
 } from '../shared/edit'
 import { chaptersOf, clock, describeCamera, describeSpeed, seconds } from '../shared/presets'
 import { drawsCaptions, graphicsGuide, graphicsLines, template, templates } from '../shared/motion'
@@ -41,7 +43,7 @@ import { COMPOSITING_PLANNER_OPS } from '../shared/tracks/compositing-planner'
 import { FAMILY_GUIDES, familyGuides, familyIndex } from './planner-guides'
 import { MIX_PLANNER_OPS, fromMixPlannerOp, mixLines, wantsMix } from '../shared/mix/planner'
 import { searchIcons } from '../shared/assets'
-import { lineName, takesOf } from '../shared/raw/plan'
+import { lineName, takeState, takesOf } from '../shared/raw/plan'
 import { renderPovs } from '../shared/pov/choose'
 import { ordinal } from '../shared/raw/takes'
 import { renderSound } from '../shared/audio/map'
@@ -78,6 +80,9 @@ Edits that all look alike are the commonest failing here. Before choosing graphi
 - For punch, energy or an explainer, something new comes on screen every 6 to 10 seconds. A <talk> block lists the stretches where only the speaker is on screen: spread what you add over them, one thing for about every 10 seconds, so none goes more than 12 with nothing new; footage that changes by itself is something new already. Go through the transcript sentence by sentence before you plan, and think what each could be shown as. Never leave bare a figure, money changing hands, a comparison, a list of things, a change of direction or a line worth quoting.
 - Show real things: a figure, the companies named, a headline that exists, words quoted, what adds up to what. Never draw a figure of speech as an object: "spinning your wheels" is not a wheel, "the AI race" is not a track, "in the background" is not something put behind them. If a stranger would ask why it is there, leave it out.
 - Footage that shows what is being said (a cutaway, a screen, an article) needs no graphic over it. Move the camera in on the part being talked about, or mark the words on it, and otherwise leave it alone.
+- Footage from elsewhere in a tech video (someone's TikTok or Instagram clip, a screen recording, another channel's video) goes on the owner's grey card as they show theirs: a footage graphic over the beats that talk about it, one clip or two side by side, rather than a cutaway filling the frame.
+- A tech Short may open stacked, as Varun Mayya and Jeff Su open theirs, when asked or when its first line names something you can show: split the first beat at the word nearest 2.5 s, set the first part to frame split with the picture as its cutaway and captions false, and put an opener graphic over it with the hook in one or two short lines, the key words in asterisks. It then goes full frame on the cut. Most Shorts open on the talk alone.
+- A Short may loop when asked to loop or play round: {"op":"loop","on":true,"end":true} whips out from close in on its first frames and back in on its last two, so it plays round as one zoom; end false whips out only.
 - The words of an aside build are the ones being said while it is up, in their order, so each lands as it is said: never a summary of something said earlier.
 - A wide video has no captions unless the request asks for them; when it does, they stand small along the foot whatever position is given.
 - Over someone talking, go for aside and band before anything else: they make their own room. A keyword pop, a banner or a plate is a last resort, never more than one in an edit.
@@ -102,7 +107,7 @@ export const PLANNER_SYSTEM = `You are the editor inside Cutalong, a video edito
 - An edit can be cut from several recordings, in the order they were shot. Each <source> names its file. When it says sound="...", that recording's picture plays over the sound of a separate, better recording, already lined up; nothing more needs doing for it.
 - The cut is an ordered list of beats. A beat plays the words from its first id to its last id, inclusive, from one recording. Beats play in list order, so moving a beat moves that moment in the video.
 - Struck words are inside a beat but cut out of it. Words in no beat are not in the video.
-- A beat's treatment: frame (speaker, broll, split, card), bw (black and white), zoom (1 is the full frame; 1.08 to 1.2 is a punch-in), bigWord (the id of one word in that beat shown big on screen), broll (a cutaway from the material: {"asset":"a1","inSec":0} shows material a1 from that second, muted, over the beat's sound), captions (false hides the captions while the beat plays, true shows them again), steady (true holds a shaky handheld shot still in the export, cropping in a little; for a wobbly phone shot or cutaway, not for a steady talking head), mute (true plays the beat with none of its own sound, the music and sound effects still playing: under a title card, or a moment held under the music alone; false brings its sound back), asSaid (true plays the beat as it was said, its pauses and ums kept when the video is tightened: a reaction whose timing is the joke; false tightens it with the rest).
+- A beat's treatment: frame (speaker, broll, split, card), bw (black and white), zoom (1 is the full frame; 1.08 to 1.2 is a punch-in), bigWord (the id of one word in that beat shown big on screen), broll (a cutaway from the material: {"asset":"a1","inSec":0} shows material a1 from that second, muted, over the beat's sound; on a split, "share":0.33 gives the picture a strip across the top a third of the frame high, as split-screen tech Shorts set it, the speaker under it; 0.2 to 0.8, half without it; and "pop":true has the top of the speaker's head break over the seam into the strip, cut out of their picture, as a tech Short's speaker's cap does), captions (false hides the captions while the beat plays, true shows them again), steady (true holds a shaky handheld shot still in the export, cropping in a little; for a wobbly phone shot or cutaway, not for a steady talking head), mute (true plays the beat with none of its own sound, the music and sound effects still playing: under a title card, or a moment held under the music alone; false brings its sound back), asSaid (true plays the beat as it was said, its pauses and ums kept when the video is tightened: a reaction whose timing is the joke; false tightens it with the rest).
 
 ## Material
 A <material> block, when present, lists what the person brought in to use: footage, images and clips, each with an id (a1, a2, ...), its length and where the cut already shows it.
@@ -122,7 +127,7 @@ A <material> block, when present, lists what the person brought in to use: foota
 - {"op":"insert","to":3,"beat":{"source":"s1","from":"","to":"","inSec":61.2,"outSec":62.1}}: a stretch of a recording by its seconds, words or none: a reaction, a laugh, a pause to hold a title over.
 - {"op":"cold-open","bites":[{"from":"w812","to":"w830"},{"from":"w120","to":"w131"}]}: a cold open, as a podcast's: these moments, in this order, played first, ahead of the conversation they come from, hard cut into each other, with a short dip to black into the conversation. A music bed plays under the cold open only. Again, it replaces the cold open there was; "bites":[] takes it out. Add "slug":{"title":"The Diary of a CEO","sec":1.6} for the show's title between the cold open and the conversation, as The Diary of a CEO and Impaulsive cut theirs: a silent beat of white words on black, a hard cut in and out (sec 0.8 to 4; the show's name as title, which it needs).
 - {"op":"treat","beats":["b2","b5"],"set":{"bw":true}}: set treatment fields. A bigWord set names exactly one beat.
-- {"op":"captions","set":{"on":true,"wordsPerScreen":2,"position":"chest","uppercase":false}}: positions are top, middle, chest, bottom. Add "preset":"hierarchy" for drawn captions: two lines a page, a small line and a big one with the key words, each word fading in as it is said, on the speaker's chest. With hierarchy, "keys":["w31","w42"] picks the words that go big, one every page or two, and only they do: a page with none is one small centred line, and a page ends on its key word. "looks":[{"word":"w46","look":"dark"}] sets a key word by its meaning, as The Diary of a CEO does: serif for a tender or grave word ("family", "impact"), dark (red serif) for horror or contempt ("insanity", "Hitler"), punch (heavy capitals) for a word that hits ("CORRUPT", "SENSE"); a word with a look is a key word too. Use looks on a few words a minute, not every key; "preset":"boxed" for drawn captions a few words at a time with the word being said in a solid box of the brand's accent; "preset":"pop" for drawn captions a few words at a time in a heavy slanted face, each word springing up as it is said and lit yellow while it is, with "keys" kept yellow, as the most-watched podcast Shorts move theirs; "preset":"cold-open" is a podcast cold open's captions, plain white semibold three words a page with a soft shadow and no edge, low in a wide frame (position chest), with the key lines as two-tier titles (the title graphic's stair style) while plain captions wait; "preset":"clean" goes back to plain subtitles. "size":1.2 sets any look a fifth bigger, 0.8 a fifth smaller (0.5 to 2; 1 is the look's own size): match a reference's caption height with it.
+- {"op":"captions","set":{"on":true,"wordsPerScreen":2,"position":"chest","uppercase":false}}: positions are top, middle, chest, bottom. Add "preset":"hierarchy" for drawn captions: two lines a page, a small line and a big one with the key words, each word fading in as it is said, on the speaker's chest. With hierarchy, "keys":["w31","w42"] picks the words that go big, one every page or two, and only they do: a page with none is one small centred line, and a page ends on its key word. "looks":[{"word":"w46","look":"dark"}] sets a key word by its meaning, as The Diary of a CEO does: serif for a tender or grave word ("family", "impact"), dark (red serif) for horror or contempt ("insanity", "Hitler"), punch (heavy capitals) for a word that hits ("CORRUPT", "SENSE"); a word with a look is a key word too. Use looks on a few words a minute, not every key; "preset":"boxed" for drawn captions a few words at a time with the word being said in a solid box of the brand's accent; "preset":"pop" for drawn captions a few words at a time in a heavy slanted face, each word springing up as it is said and lit yellow while it is, with "keys" kept yellow, as the most-watched podcast Shorts move theirs; "preset":"cold-open" is a podcast cold open's captions, plain white semibold three words a page with a soft shadow and no edge, low in a wide frame (position chest), with the key lines as two-tier titles (the title graphic's stair style) while plain captions wait; "preset":"tech" is tech captions as the owner's own tech videos have them: one to three words at a time at the foot in white bold with a solid black edge, lower case but names, no punctuation, still; it is the one look that keeps its own size in long-form, so a tech long-form can have it on. For tech Shorts in the big channels' looks, all small and still: "tech-caps" (MKBHD: white capitals, one to three words, low on the chest), "tech-key" (Dave2D: a word or a term at a time under the chin, the key term in amber, with "keys"), "tech-word" (JerryRigEverything: one lower-case word at a time, low), "tech-split" (a split-screen tech Short: one word at a time as said, white and set tight, the "keys" in lemon half as big again, under the seam on a split and high over a picture filling the frame), "split-white" (the same, every word white and lower case in a bolder face, a question mark kept), "news-box" (yellow words on a black plate), "news-pill" (dark words on a grey plate), "tech-small-caps" (a line of small white capitals) and "news-big" (two lines of bigger white words with a black edge, for news). "preset":"clean" goes back to plain subtitles. "size":1.2 sets any look a fifth bigger, 0.8 a fifth smaller (0.5 to 2; 1 is the look's own size): match a reference's caption height with it.
 - {"op":"tighten","set":{"maxGapSec":0.35,"padSec":0.06,"fillers":true}} or {"op":"tighten","set":null}.
 - {"op":"aspect","aspect":"vertical"}: vertical, wide, square or original.
 - {"op":"loudness","lufs":-14}.
@@ -141,12 +146,14 @@ A <material> block, when present, lists what the person brought in to use: foota
 - {"op":"camera","beats":["b4"],"kind":"focus","zoom":0,"to":[],"word":"","sec":0,"regions":[{"at":0,"x":0.1,"y":0.2,"w":0.3,"h":0.25}],"of":""}: glide in on a region of a screen recording at "at" seconds into the beat; x, y, w and h are fractions of the recording.
 - {"op":"camera","beats":["b4"],"kind":"none","zoom":0,"to":[],"word":"","sec":0,"regions":[],"of":""}: hold the frame still again.
 - {"op":"voice","polish":0.6}: clean up the voice: rumble, hiss and harsh esses out, levels evened, presence lifted. 0 leaves it as recorded, 1 is the most.
-- {"op":"music","path":"","set":[{"key":"levelDb","value":-15},{"key":"duckDb","value":12}],"off":false}: change the music bed, naming only the settings that change: levelDb is how far it sits under the voice (-40 to 0), duckDb how much further it dips while anyone speaks (0 to 30, 0 never dips), fadeInSec and fadeOutSec its fades, inSec where in the track it starts. "path" stays "" unless the request names a file to use. "off":true takes the music out.
+- {"op":"music","path":"","set":[{"key":"levelDb","value":-15},{"key":"duckDb","value":12}],"off":false}: change the music bed, naming only the settings that change: levelDb is how far it sits under the voice (-40 to 0), duckDb how much further it dips while anyone speaks (0 to 30, 0 never dips), openDb and endDb how much louder it plays under the opening hook and comes up for the ending (0 to 20), fadeInSec and fadeOutSec its fades, inSec where in the track it starts. "path" stays "" unless the request names a file to use. "off":true takes the music out.
+- {"op":"music-stop","from":"w120","to":"w131","off":false}: cut the music dead under a line, from its first word to its last, as creators do before a payoff: it drops out just before the first word and comes back as the next line starts (0.5 to 5.5 s). Use it for a line that should land in silence, at most one every minute or two, and let the silence land: no riser into it in a long video (creators put none there). In a Short, a riser leading the music back into a new segment is an sfx op, "kind":"riser" on the next line's first word. "off":true takes away the stops on those words.
+- {"op":"music-section","beat":"b14","db":6,"path":"","off":false}: from this beat on, until the next section, the bed sits "db" louder (-20 to 20; 0 is its level, so a section at 0 ends a step) and, with "path", changes to that track on the cut; "path" stays "" unless the request names a file. Step it up for a montage or a section that should lift (the owner steps theirs about 10 dB). "off":true takes the beat's section away.
 - {"op":"look","name":"warm","set":[],"replace":true,"off":false}: a look over the whole picture, under the captions. The named looks are clean (true colour, crisper), warm, cool, cinematic and vintage, with these settings: ${NAMED_LIST}. "name" starts from one of them, or stays "". "set" names only the settings that change: [{"key":"grain","value":0.2}]. Settings: exposure in stops (-2 to 2), contrast, saturation, temperature (warmer above 0) and tint (magenta above 0) from -1 to 1, lift (faded blacks), sharpen, vignette and grain from 0 to 1; 0 takes one away. "replace":false changes the look already there, true starts afresh. "off":true takes the whole look off and a LUT with it; a LUT itself is chosen by the person with /lut.
   For the look, <scopes> measures each recording: luma from black 0 to white 100, how much is clipped, saturation and the cast (u, v). Grade by it: a warm cast wants temperature below 0, a magenta one tint below 0; most of the luma in a narrow band wants contrast; lows clipped want lift, highs clipped exposure down.
   A <screen> block, when present, says what is on screen in each beat it names: a page of words (a screen recording, a slide, a document) and where it lies, the window the speaker is kept in, and the lines on screen that match what is said, each with its box [x, y, width, height]. On those beats the words on screen are the picture: never set words over them, and never white words on a bright picture (luma above 70 in <scopes>). Show what is talked about with a camera "focus" gliding in on its box (a region a little bigger than it, kept to the page). With the speaker in a window, the focus fits its region into the room beside the window and the window stays put, so a region as wide as that room gets no closer, and a push-in on part of a line hides the rest of it: push in only on something at most about half the room's width (a short line, a list, a heading, a button, a figure), starting at the left edge of the page's words. Where the lines being read run the width of the page, leave the camera be: a highlight already shows the place, and three or four moves that help beat one on every line. Set ideas on graphics with their own ground: a board with the speaker's window as its box, so they stay on screen beside it, and cloud, topics, checklist or doc on it, or a keyword pop on its plate. Keep the speaker's window clear. No captions over a page of words: they would cover it.
   A <faces> block, when present, says where the speaker's face is in each beat as it is framed, [x, y, width, height] of the frame, and the room round it. Nothing ever goes over the face, not even for a moment. In a close-up there is no room above it: a title or a keyword pop goes at the bottom, over the chest; logos, pictures and chips go in the room beside the face (place left or right, the side with more). A title style behind sets big words behind them instead.
-- {"op":"sfx","beats":["b4"],"kind":"whoosh","sound":"","word":"","gainDb":0}: a sound effect on a beat: whoosh (peaks in the middle of the transition the beat comes in with, or on its cut), hit (on the cut), riser (ends where the beat comes in), and pop, click or ding (on the cut, or on a word with "word":"w31"). "gainDb" turns one up or down from its usual level (-30 to 12), 0 for the usual. "kind":"none" takes a beat's sounds away. "sound" names one of the person's own from <sounds>, like "s12", when that block is there; "" leaves it to "kind", which then plays one of theirs of that kind if they have one, else one made here. Prefer theirs, and name one when a particular sound suits the moment (paper for a page, a key for typing, a till for money, a boom for a reveal). A video is not improved by a sound on everything: put one where a graphic lands, a board changes or a number is said, usually one every 4 to 10 seconds in a tutorial and more only in a fast edit, never two on the same moment, and none under a quiet or serious line. Sounds for a run of the same thing (cards coming in one after another) are the same sound, quieter as they go.
+- {"op":"sfx","beats":["b4"],"kind":"whoosh","sound":"","word":"","gainDb":0}: a sound effect on a beat: whoosh (peaks in the middle of the transition the beat comes in with, or on its cut), hit (on the cut), riser (ends where the beat comes in), and pop, click or ding (on the cut, or on a word with "word":"w31"). "gainDb" turns one up or down from its usual level (-30 to 12), 0 for the usual. "kind":"none" takes a beat's sounds away. "sound" names one of the person's own from <sounds>, like "s12", when that block is there; "" leaves it to "kind", which then plays one of theirs of that kind if they have one, else one made here. Prefer theirs, and name one when a particular sound suits the moment (paper for a page, a key for typing, a till for money, a boom for a reveal). A video is not improved by a sound on everything: put one where a graphic lands, a board changes or a number is said, usually one every 4 to 10 seconds in a tutorial and more only in a fast edit, never two on the same moment, and none under a quiet or serious line. Theirs already sit low under the voice, so leave gainDb at 0 unless asked. Sounds for a run of the same thing (cards coming in one after another) are takes of one sound where theirs has several, never the same file over and over.
 - {"op":"chapters","set":[{"beat":"b1","title":"Why I switched"},{"beat":"b7","title":"Battery life"},{"beat":"b12","title":"Camera"}]}: YouTube chapters, each starting at a beat; the first plays from 0:00 whatever its beat. YouTube shows them only with three or more, each at least 10 s long, so chapters closer than that are dropped. The set replaces every chapter there is; {"op":"chapters","set":[]} takes them out.
 - {"op":"angle","beats":["b4"],"source":"s2","layout":"full"}: another camera of the same take on beats: "full" shows it instead of the recording, "pip" in a box over it, "side" beside it. The sound stays the recording's. Only a source the transcript marks camera-of the beat's recording; "source":"" shows the beat's own recording again.
 - {"op":"sync","source":"s2","of":"s1","offsetSec":1.25}: lines a camera up with its recording: what s1 shows at t, s2 shows at t + offsetSec. Only when asked to move it; "of":"" takes the camera out of the edit.
@@ -223,7 +230,10 @@ const TreatmentSet = z.object({
   zoom: z.number().optional(),
   bigWord: z.string().nullable().optional(),
   /** Material by id; offerPlan turns it into the file and keeps it muted. */
-  broll: z.object({ asset: z.string(), inSec: z.number() }).nullable().optional(),
+  broll: z
+    .object({ asset: z.string(), inSec: z.number(), share: z.number().optional(), pop: z.boolean().optional() })
+    .nullable()
+    .optional(),
   captions: z.boolean().optional(),
   mute: z.boolean().optional(),
   asSaid: z.boolean().optional()
@@ -255,7 +265,7 @@ const graphicSlots = () => ({
 const ANGLE_WORDS = { full: 'instead', pip: 'in a box', side: 'beside it' } as const
 
 /** The music bed's settings, as the planner names them. */
-const MUSIC_SETTINGS = ['levelDb', 'duckDb', 'inSec', 'fadeInSec', 'fadeOutSec'] as const
+const MUSIC_SETTINGS = ['levelDb', 'duckDb', 'inSec', 'fadeInSec', 'fadeOutSec', 'openDb', 'endDb'] as const
 
 export const PlannerOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('remove'), beats: z.array(z.string()), why: z.string() }),
@@ -284,7 +294,7 @@ export const PlannerOpSchema = z.discriminatedUnion('op', [
       wordsPerScreen: z.number().optional(),
       position: z.enum(['top', 'middle', 'chest', 'bottom']).optional(),
       uppercase: z.boolean().optional(),
-      preset: z.enum(['clean', 'hierarchy', 'boxed', 'pop', 'cold-open']).optional(),
+      preset: z.enum(['clean', 'hierarchy', 'boxed', 'pop', 'cold-open', ...TECH_CAPTION_LOOKS]).optional(),
       keys: z.array(z.string()).optional(),
       looks: z.array(z.object({ word: z.string(), look: z.enum(KEY_LOOKS) })).optional(),
       size: z.number().optional()
@@ -337,6 +347,8 @@ export const PlannerOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('reframe'), on: z.boolean() }),
   z.object({ op: z.literal('framing'), beats: z.array(z.string()), x: z.number() }),
   z.object({ op: z.literal('fill'), mode: z.enum(FILL_MODES) }),
+  // A Short that loops (edit/loop): on false opens and ends it as cut.
+  z.object({ op: z.literal('loop'), on: z.boolean(), end: z.boolean() }),
   z.object({
     op: z.literal('look'),
     name: z.enum(['', ...Object.keys(NAMED_LOOKS)]),
@@ -361,6 +373,8 @@ export const PlannerOpSchema = z.discriminatedUnion('op', [
     set: z.array(z.object({ key: z.enum(MUSIC_SETTINGS), value: z.number() })),
     off: z.boolean()
   }),
+  z.object({ op: z.literal('music-stop'), from: z.string(), to: z.string(), off: z.boolean() }),
+  z.object({ op: z.literal('music-section'), beat: z.string(), db: z.number(), path: z.string(), off: z.boolean() }),
   z.object({
     op: z.literal('camera'),
     beats: z.array(z.string()),
@@ -460,6 +474,9 @@ function withSlots(raw: unknown): unknown {
   }
   return filled
 }
+
+/** A sound placed for a graphic, as the planner reads it: " as m4 lands" (presets/appear). */
+const landsWith = (s: Sfx): string => (s.motion ? ` as ${s.motion} lands` : '')
 
 /**
  * A plan as Claude handed it over, read without a grammar to hold it to the schema. A plan that fits is taken as
@@ -666,6 +683,12 @@ export function fromPlannerOp(op: PlannerOp): unknown {
     case 'music':
       if (op.off) return { op: op.op, set: null }
       return { op: op.op, set: { ...(op.path ? { path: op.path } : {}), ...fieldsOf(op.set) } }
+    case 'music-stop':
+      return { op: op.op, from: op.from, to: op.to, ...(op.off ? { off: true } : {}) }
+    case 'music-section': {
+      const track = op.path ? { track: { path: op.path, inSec: 0 } } : {}
+      return { op: op.op, beat: op.beat, ...(op.db ? { db: op.db } : {}), ...track, ...(op.off ? { off: true } : {}) }
+    }
     case 'camera': {
       if (op.kind === 'none') return { op: op.op, beats: op.beats, move: null, ...of }
       const move = {
@@ -687,6 +710,8 @@ export function fromPlannerOp(op: PlannerOp): unknown {
     case 'fx-update':
     case 'fx-remove':
       return fromFxPlannerOp(op)
+    case 'loop':
+      return { op: op.op, set: op.on ? { end: op.end } : null }
     case 'track':
     case 'clip-add':
     case 'clip-update':
@@ -766,34 +791,26 @@ export function renderTranscript(doc: EditDoc): string {
  * The takes Cutalong found, one line per line said more than once, and the
  * false starts it struck. Compact on purpose: ids and a few words each.
  */
+/**
+ * What a picture of a page says, read on this computer (Asset.text): its lines in order, so an article graphic can
+ * quote the words the speaker reads off it. Kept to the first 900 characters.
+ */
+export function readsLine(text: { lines: { text: string }[] } | undefined): string {
+  if (!text || text.lines.length === 0) return ''
+  const all = text.lines.map((l) => l.text.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' / ')
+  return ` | reads: "${all.length > 900 ? `${all.slice(0, 900)}…` : all}"`
+}
+
 export function renderTakes(doc: EditDoc): string {
   const cut = currentCut(doc)
   const struck = new Set(cut.removed)
-  // Each take is labelled by what of it the cut plays: its words in a beat and not struck. A take whose beat was
-  // removed is left out, and two takes can both play.
-  const order = new Map(doc.words.map((w, i) => [w.id, i]))
-  const inBeat = new Set<string>()
-  for (const b of cut.beats) {
-    const i = b.from ? order.get(b.from) : undefined
-    const j = b.to ? order.get(b.to) : undefined
-    if (i !== undefined && j !== undefined) for (let k = i; k <= j; k++) inBeat.add(doc.words[k].id)
-  }
-  const stateOf = (from: string, to: string): string => {
-    const i = order.get(from)
-    const j = order.get(to)
-    if (i === undefined || j === undefined) return 'left out'
-    const ids = doc.words.slice(i, j + 1).map((w) => w.id)
-    const playing = ids.filter((id) => inBeat.has(id) && !struck.has(id)).length
-    if (playing === ids.length) return 'plays'
-    if (playing > 0) return 'plays in part'
-    return ids.some((id) => inBeat.has(id)) ? 'struck' : 'left out'
-  }
   const lines: string[] = []
   const starts: string[] = []
   for (const a of takesOf(doc)) {
     for (const g of a.groups) {
       const takes = g.takes.map((t, i) => {
-        const state = stateOf(t.from, t.to)
+        // By what of it the cut plays: a take whose beat was removed is left out, and two takes can both play.
+        const state = takeState(doc, cut, t)
         const issues: string[] = [...new Set(t.issues.filter((x) => x !== 'filler'))]
         const fillers = t.issues.filter((x) => x === 'filler').length
         if (fillers) issues.push(fillers === 1 ? 'a filler' : `${fillers} fillers`)
@@ -890,6 +907,11 @@ export function renderRequest(
   if (cut.voice?.room) settings.push('the room under the voice taken down, by as much as it would be heard')
   if (cut.look) settings.push(`look ${describeLook(cut.look)}`)
   if (cut.reframe) settings.push('follows the speaker')
+  // The camera over the speaker's shots (edit/operator): the planner adds only the punch-ins.
+  if (cut.operator)
+    settings.push(
+      "the camera frames the speaker's shots itself (longer shots push in slowly, now and then a cut lands closer): add no push-in, drift or zoom on the speaker's beats, only a punch-in on two or three words a minute that earn it, word set and zoom and sec 0, which lands on the owner's own 1.15 over 1.3 s"
+    )
   // An edit made before the fill says none, and is cropped.
   const fill = fillMode(cut)
   if (fill === 'black') settings.push('pictures of another shape between black bars')
@@ -900,7 +922,18 @@ export function renderRequest(
   if (cut.music) {
     const name = cut.music.path.split(/[\\/]/).pop()
     const bpm = cut.music.bpm ? `, ${Math.round(cut.music.bpm)} BPM` : ''
-    settings.push(`music ${name}${bpm} at ${cut.music.levelDb} dB under the voice, dipping ${cut.music.duckDb} dB`)
+    const { openDb = 0, endDb = 0 } = cut.music
+    const lifts = openDb > 0 || endDb > 0 ? `, up ${openDb} dB for the opening and ${endDb} dB for the ending` : ''
+    const sections = (cut.music.sections ?? []).map((x) => {
+      const step = x.db ? ` ${x.db > 0 ? '+' : ''}${x.db} dB` : ' at its level'
+      return `${x.beat}${step}${x.track ? ` on ${fileName(x.track.path)}` : ''}`
+    })
+    const steps = sections.length ? `, sections from ${sections.join(', ')}` : ''
+    const stops = (cut.music.stops ?? []).map((x) => `${x.from} to ${x.to}`)
+    const stopped = stops.length ? `, stopped dead under ${stops.join(', ')}` : ''
+    settings.push(
+      `music ${name}${bpm} at ${cut.music.levelDb} dB under the voice, dipping ${cut.music.duckDb} dB${lifts}${steps}${stopped}`
+    )
   }
   if (cut.fade && (cut.fade.inSec > 0 || cut.fade.outSec > 0)) {
     const ends = [
@@ -938,7 +971,7 @@ export function renderRequest(
       t.broll ? `cutaway ${assetFor(t.broll.path)} from ${t.broll.inSec.toFixed(1)} s` : null,
       t.grid ? gridLine(t.grid) : null,
       beat.sfx?.length
-        ? `sounds ${beat.sfx.map((s) => `${sfxName(s)}${s.word ? ` on ${s.word}` : ''}`).join(', ')}`
+        ? `sounds ${beat.sfx.map((s) => `${sfxName(s)}${s.word ? ` on ${s.word}` : ''}${landsWith(s)}`).join(', ')}`
         : null
     ]
       .filter(Boolean)
@@ -979,18 +1012,21 @@ export function renderRequest(
       for (const p of beat.treatment.grid?.panels ?? [])
         if (doc.assets.some((a) => a.id === p.show)) shows.set(p.show, [...(shows.get(p.show) ?? []), beat.id])
     }
-    // A picture a graphic shows is shown by that graphic.
+    // A picture a graphic shows, or footage it plays, is shown by that graphic.
     for (const m of cut.motion ?? [])
-      for (const id of template(m.kind)?.pictures?.(m) ?? []) shows.set(id, [...(shows.get(id) ?? []), m.id])
+      for (const id of [...(template(m.kind)?.pictures?.(m) ?? []), ...(template(m.kind)?.footage?.(m) ?? [])])
+        shows.set(id, [...(shows.get(id) ?? []), m.id])
     parts.push('<material>')
     for (const a of doc.assets) {
       const size = a.width && a.height ? ` ${a.width}x${a.height}` : ''
       const length = a.durationSec ? `, ${a.durationSec.toFixed(1)} s` : ''
       const where = shows.get(a.id)
       // A picture far taller than wide is a page: it goes in a screenshot graphic, not a cutaway.
-      const page = a.kind === 'image' && a.width && a.height && a.height > a.width * 1.6 ? ', a page' : ''
+      const page = a.kind === 'image' && ((a.width && a.height && a.height > a.width * 1.6) || a.text) ? ', a page' : ''
+      // A picture whose subject was lifted from its background (main/lift) can pop onto the chest as a cut-out.
+      const cut = !page && a.kind === 'image' && a.cutout ? ', cut out' : ''
       parts.push(
-        `${a.id} ${a.kind}${size}${length}${page}: ${a.title}${where ? ` | shown on ${where.join(' ')}` : ' | not in the cut yet'}`
+        `${a.id} ${a.kind}${size}${length}${page}${cut}: ${a.title}${where ? ` | shown on ${where.join(' ')}` : ' | not in the cut yet'}${readsLine(a.text)}`
       )
     }
     parts.push('</material>')

@@ -36,6 +36,64 @@ describe('faces through an edit', () => {
     expect(through(unread as EditDoc)).toEqual([])
   })
 
+  it('keeps off a stream’s whole camera where its faces were never read, and off it grown on a big reaction', () => {
+    const doc = talk()
+    const layout = { cam: { x: 0, y: 0.556, w: 0.33, h: 0.444 }, face: { x: 0.1, y: 0.6, w: 0.1, h: 0.18 }, score: 0.5, seen: 1 }
+    const stream = { ...doc, sources: doc.sources.map(({ faces: _faces, ...s }) => ({ ...s, layout })) } as EditDoc
+    const plain = through(stream, [{ op: 'aspect', aspect: 'wide' }])
+    expect(plain[2].faces).toHaveLength(1)
+    expect(plain[2].faces[0].x).toBeCloseTo(0, 2)
+    expect(plain[2].faces[0].h).toBeCloseTo(0.444, 2)
+    // The player's own camera grown 1.3 times from the bottom left corner it sits in, once their reaction starts.
+    const beats = currentCut(stream).beats.map((b) => b.id)
+    const grown = through(stream, [
+      { op: 'aspect', aspect: 'wide' },
+      { op: 'treat', beats, set: { player: { color: '#E5484D', cam: 's1', grow: 0 } } }
+    ])
+    expect(grown[2].faces).toHaveLength(1)
+    expect(grown[2].faces[0].x).toBeCloseTo(0, 3)
+    expect(grown[2].faces[0].w).toBeCloseTo(0.33 * 1.3, 3)
+    expect(grown[2].faces[0].y + grown[2].faces[0].h).toBeCloseTo(1, 3)
+    // Before it, the box as recorded.
+    const later = through(stream, [
+      { op: 'aspect', aspect: 'wide' },
+      { op: 'treat', beats, set: { player: { color: '#E5484D', cam: 's1', grow: 500 } } }
+    ])
+    expect(later[2].faces[0].w).toBeCloseTo(0.33, 3)
+  })
+
+  it('finds the faces in a cutaway filling the frame where it was read, and a stream’s camera across the top', () => {
+    const doc = talk()
+    const beat = currentCut(doc).beats[0].id
+    const cut = applyOps(
+      currentCut(doc),
+      [
+        { op: 'aspect', aspect: 'vertical' },
+        { op: 'treat', beats: [beat], set: { frame: 'broll', broll: { path: '/stage.mp4', inSec: 10, muted: true } } }
+      ],
+      { words: doc.words, sources: doc.sources, assets: doc.assets }
+    ).cut
+    const resolved = resolveCut(cut, doc.words, doc.sources)
+    const size = designSize(cut.aspect, doc.sources[0])
+    // Someone on a stage, in the middle of a wide clip, read every half second from 10 s.
+    const stage = { everySec: 0.5, samples: Array.from({ length: 20 }, (_, i) => ({ t: 10 + i * 0.5, faces: [[0.45, 0.15, 0.1, 0.17] as [number, number, number, number]] })) }
+    const pictures = { size: () => ({ width: 1920, height: 1080 }), faces: () => stage, layout: () => null }
+    const shown = resolved.pieces.find((p) => p.beat === beat)!
+    const at = (through: ReturnType<typeof facesThrough>) => through.find((s) => s.t >= shown.outStart + 0.2)!.faces
+    // Cropped upright from the middle of the wide clip, the face fills a third of the width at the same height.
+    const [face] = at(facesThrough(cut, resolved, doc.sources, size, pictures))
+    expect(face.x).toBeCloseTo((0.45 - (1 - 0.3164) / 2) / 0.3164, 2)
+    expect(face.w).toBeCloseTo(0.1 / 0.3164, 2)
+    expect(face.y).toBeCloseTo(0.15, 3)
+    // Without the cutaways read, the speaker's own faces go and nothing stands for them.
+    expect(at(facesThrough(cut, resolved, doc.sources, size))).toEqual([])
+    // A streamer's clip with their camera top right is stacked: the camera's band across the top is the face.
+    const stream = { ...pictures, layout: () => ({ cam: { x: 0.737, y: 0.015, w: 0.257, h: 0.25 }, face: null, score: 0.6, seen: 1 }) }
+    const [band] = at(facesThrough(cut, resolved, doc.sources, size, stream))
+    expect(band).toMatchObject({ x: 0, y: 0, w: 1 })
+    expect(band.h).toBeCloseTo(0.31, 2)
+  })
+
   it('tells the planner where the face is and the room round it', () => {
     const line = faceLine(through(talk(), [{ op: 'aspect', aspect: 'wide' }]), 1, 4)!
     expect(line).toBe("the speaker's face is at [0.40, 0.06, 0.18, 0.40]; room: left of it to 0.40, right of it from 0.58, above it to 0.06, below it from 0.46")

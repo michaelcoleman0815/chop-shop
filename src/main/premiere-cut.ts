@@ -3,6 +3,8 @@ import { spawn } from 'child_process'
 import { promises as fs } from 'fs'
 import { basename, dirname, join } from 'path'
 import {
+  bedParts,
+  bedSections,
   CAMERA_INFO,
   captionedWords,
   captionPages,
@@ -12,6 +14,7 @@ import {
   RECORDED_VOICE_LUFS,
   resolveCut,
   sfxGainDb,
+  stopSpans,
   TRANSITION_INFO,
   type Cut,
   type EditDoc,
@@ -164,11 +167,19 @@ function fitScale(frame: { width: number; height: number }, shape: { width: numb
   return Math.min(frame.width / shape.width, frame.height / shape.height) * 100
 }
 
-/** What the music does in Cutalong that a level in Premiere does not: its rise between lines and its fades. */
+/** What the music does in Cutalong that a level in Premiere does not: its rise between lines, its lifts and fades. */
 function musicLeftOut(bed: NonNullable<Cut['music']>): string | null {
   const fades = bed.fadeInSec > 0 || bed.fadeOutSec > 0
-  if (bed.duckDb > 0) return fades ? 'the music’s fades and its rise between lines' : 'the music rising between lines'
-  return fades ? 'the music’s fades' : null
+  const said =
+    bed.duckDb > 0
+      ? fades
+        ? 'the music’s fades and its rise between lines'
+        : 'the music rising between lines'
+      : fades
+        ? 'the music’s fades'
+        : null
+  if ((bed.openDb ?? 0) <= 0 && (bed.endDb ?? 0) <= 0) return said
+  return said ? `${said}, and its lift for the opening and the ending` : 'the music’s lift for the opening and the ending'
 }
 
 /** Turns the edit into tracks and markers. Pure, so it can be checked without Premiere or ffmpeg. */
@@ -262,6 +273,11 @@ export function planPremiere(input: PremiereInput): PremierePlan {
     if (treatment.reverse || broll?.reverse) mark(id, 'reverse', at, 'Backwards', 'Cutalong plays this backwards.')
     const camera = t?.camera ?? (s.broll && broll?.camera ? broll.camera : undefined)
     if (camera) mark(id, 'camera', at, named(CAMERA_INFO[camera.kind].label), 'A camera move in Cutalong.')
+    // The edit's camera over the speaker's shot (edit/operator), where it moves or holds closer, from where it does.
+    else if (s.shot && s.shot.offset < 1e-6) {
+      const kind = s.shot.keys.length > 1 ? 'push-in' : 'hold'
+      mark(id, 'camera', at, named(CAMERA_INFO[kind].label), 'A camera move in Cutalong.')
+    }
     if (s.broll && t?.frame === 'split') {
       mark(id, 'split', at, 'Split screen', 'Cutalong shows the cutaway on top and the speaker below.')
     }
@@ -275,21 +291,43 @@ export function planPremiere(input: PremiereInput): PremierePlan {
       mark(id, 'side', at, 'Cameras side by side', 'Cutalong shows another camera beside this.')
   })
 
-  // The music, from where the bed starts, looped as the export loops it, at
-  // the level it sits under speech: Premiere has the recording's own
-  // loudness, as the preview assumes, not the export's.
+  // The music, each track from where it comes in, looped as the export loops
+  // it, at the level it sits under speech in each section, and left out
+  // where it is stopped dead: Premiere has the recording's own loudness, as
+  // the preview assumes, not the export's.
   const music: PremiereClip[] = []
   const bed = cut.music
-  const bedLength = bed ? (input.media.get(bed.path)?.durationSec ?? 0) : 0
-  if (bed && bedLength > bed.inSec + 0.05) {
-    const gainDb = RECORDED_VOICE_LUFS + bed.levelDb - bed.duckDb - (bed.lufs ?? TYPICAL_TRACK_LUFS)
-    let at = 0
-    let inSec = bed.inSec
-    while (at < resolved.durationSec - EPS) {
-      const end = Math.min(resolved.durationSec, at + bedLength - inSec)
-      music.push({ path: bed.path, start: at, end, inSec, gainDb, origin: { outStart: at, srcStart: inSec } })
-      at = end
-      inSec = 0
+  if (bed) {
+    const sections = bedSections(bed, resolved)
+    const stops = stopSpans(bed, resolved)
+    const stepAt = (t: number): number => [...sections].reverse().find((x) => x.startSec <= t + EPS)?.db ?? 0
+    for (const part of bedParts(bed, resolved)) {
+      const length = input.media.get(part.track.path)?.durationSec ?? 0
+      if (length <= part.track.inSec + 0.05) continue
+      const gainDb = RECORDED_VOICE_LUFS + bed.levelDb - bed.duckDb - (part.track.lufs ?? TYPICAL_TRACK_LUFS)
+      // The part, cut where a section steps and where a stop starts and ends.
+      const marks = [
+        part.startSec,
+        part.endSec,
+        ...sections.map((x) => x.startSec),
+        ...stops.flatMap((x) => [x.startSec, x.endSec])
+      ]
+        .filter((t) => t >= part.startSec && t <= part.endSec)
+        .sort((a, b) => a - b)
+      for (let i = 1; i < marks.length; i++) {
+        const [from, to] = [marks[i - 1], marks[i]]
+        const mid = (from + to) / 2
+        if (to - from <= EPS || stops.some((x) => mid > x.startSec && mid < x.endSec)) continue
+        let at = from
+        while (at < to - EPS) {
+          const into = (part.track.inSec + at - part.startSec) % length
+          const inSec = length - into < 1e-3 ? 0 : into
+          const end = Math.min(to, at + length - inSec)
+          const clip = { path: part.track.path, start: at, end, inSec, gainDb: gainDb + stepAt(mid) }
+          music.push({ ...clip, origin: { outStart: at, srcStart: inSec } })
+          at = end
+        }
+      }
     }
   }
 
@@ -300,7 +338,7 @@ export function planPremiere(input: PremiereInput): PremierePlan {
     const path = p.sfx.kind ? input.sfxFiles.get(p.sfx.kind) : p.sfx.path
     const length = path ? input.media.get(path)?.durationSec : undefined
     if (!path || !length || length - p.trimSec < 0.02) continue
-    const end = Math.min(resolved.durationSec, p.startSec + length - p.trimSec)
+    const end = Math.min(resolved.durationSec, p.startSec + Math.min(length - p.trimSec, p.playSec ?? Infinity))
     sounds.push({
       path,
       start: p.startSec,
@@ -882,6 +920,7 @@ export async function premierePlanFor(
   )
   const segments = cameraSegments(cut, resolved, sources, sizes, true, frameSize(cut.aspect, first))
   if (cut.music) await read(cut.music.path)
+  for (const section of cut.music?.sections ?? []) if (section.track) await read(section.track.path)
   const sfxFiles = new Map<string, string>()
   for (const p of placeSfx(cut.beats, resolved)) {
     const kind = p.sfx.kind

@@ -1,6 +1,7 @@
 import { basename, join } from 'path'
 import { pageRoom, windowDuring } from '../shared/screen'
 import {
+  EXCERPT_FADES,
   BACKDROP_LEVEL,
   BACKDROP_SIGMA,
   backdropSize,
@@ -16,10 +17,16 @@ import {
   cutawayAt,
   cutawayClock,
   cutawaySteps,
-  duckingKeys,
+  bedKeys,
+  bedParts,
+  CHANGE_IN_SEC,
+  CHANGE_OUT_SEC,
   grainStrength,
   insetFor,
   pieceFraming,
+  headOverSeam,
+  headPop,
+  headTop,
   lookMatrix,
   outToSrc,
   pictureSpan,
@@ -34,6 +41,14 @@ import {
   vignetteAngle,
   viewThroughAngles,
   jumpZooms,
+  operatorZooms,
+  beatMove,
+  shotPlan,
+  loopMoves,
+  popRows,
+  splitShare,
+  type Point,
+  type ShotZoom,
   type FrameKey,
   type SpeedStep,
   type Aspect,
@@ -50,11 +65,18 @@ import {
   type Treatment,
   type TransitionKind
 } from '../shared/edit'
+import { loopPoint } from '../shared/faces'
 import { LABEL_FADE } from '../shared/motion/grid-plate'
 import type { MotionTheme } from '../shared/motion/theme'
 import { prepareGrids } from './grid-render'
-import { captionSeams, captionStyleFor, sentenceStarts, shownWords } from '../shared/subtitles'
+import { preparePops } from './pop-render'
+import { captionSeams, captionStyleFor, onPictureCuts, sentenceStarts, shownWords } from '../shared/subtitles'
 import { boxRect } from '../shared/edit/box'
+import { stackZooms } from '../shared/edit/cutaway-camera'
+import { cutawayStack, stackRects } from '../shared/edit/stack'
+import { pictureCuts, slideDrop, splitSlides } from '../shared/edit/slide'
+import type { CutawayPictures } from '../shared/faces'
+import { anchorOf, BLUR_KEYS, BLUR_OF_WIDTH, fillsAsIs, GROW_KEYS, GROW_STEP_SEC, ownCamera, CAM_RIM, TILT_KEYS, tiltSign } from '../shared/edit/player-cam'
 import type { TranscriptWord } from '../shared/types'
 import type { ToolSaid } from '../shared/failure'
 import { bt601Style, buildAss } from './captions'
@@ -66,7 +88,7 @@ import { bedVolume, limiter, roomClean, voiceFinish, voicePolish, type RoomClean
 import { busChains, effectChains, levelFilters, mixPlan, panFilters, type MixPlan } from './render/mix'
 import type { MixKey } from '../shared/mix'
 import { measureSound, pauseKeys, planSound, printRuns, writePrint, type SoundSpan } from './render/levels'
-import { cropMove, perspectiveFor } from './render/camera'
+import { blurredMove, cropMove, frameMoveChains, perspectiveFor, planShutter } from './render/camera'
 import { changesSpeed, reverseSlices, speedPts, speedSound } from './render/speed'
 import { platform } from './platform'
 import { encodeArgs, X264, type Encoder } from './render/encoder'
@@ -74,6 +96,7 @@ import { renderFilm } from './render/film'
 import { weaveFilter } from '../shared/edit/film'
 import { hasFilm } from '../shared/edit/look'
 import { overlayChains, pictureFxChains, type FxOverlayFile, type FxPass } from '../shared/fx/ffmpeg'
+import type { CutoutTrack } from '../shared/fx/masks'
 import { outputRate } from '../shared/fx/apply'
 
 /**
@@ -115,6 +138,26 @@ export interface RenderSource extends Source {
 }
 
 /** One input stretch and how it should look. */
+/** How long the sound eases in and out where it jumps: under any consonant's onset, over any click. */
+export const DECLICK_SEC = 0.005
+
+/**
+ * Whether the sound jumps where segment `k` begins: the first segment, after the last, or between two that do not
+ * carry on from each other in the recording, joined by a hard cut. A transition's crossfade, and two pieces of one
+ * stretch (a beat split for a graphic, a seam), are left as they are.
+ */
+export function jumpsAt(segments: Segment[], k: number): boolean {
+  if (k <= 0 || k >= segments.length) return true
+  const a = segments[k - 1]
+  const b = segments[k]
+  if (b.transition) return false
+  if (a.hold || b.hold || a.reverse || b.reverse || !a.hasAudio || !b.hasAudio) return true
+  const pathOf = (s: Segment): string => s.audio?.path ?? s.path
+  const offsetOf = (s: Segment): number => s.audio?.offsetSec ?? 0
+  if (pathOf(a) !== pathOf(b) || offsetOf(a) !== offsetOf(b)) return true
+  return Math.abs(a.startSec + (a.srcSec ?? a.durationSec) - b.startSec) > 0.002
+}
+
 export interface Segment {
   path: string
   /** Where the sound starts in the source. */
@@ -140,6 +183,13 @@ export interface Segment {
     convert?: string | null
     /** Shown whole, on a blurred copy of itself or between black bars (edit/fill). Absent: cropped to fill. */
     fill?: 'blur' | 'black'
+    /**
+     * A stream's clip filling the frame (edit/stack cutawayStack): its camera's crop across the top `topPx` of the
+     * frame and the rest of the stream's under it, both as shares of the clip's frame.
+     */
+    stack?: { topPx: number; cam: { x: number; y: number; w: number; h: number }; game: { x: number; y: number; w: number; h: number } }
+    /** A slow zoom inside each part of that stack (edit/cutaway-camera stackZooms), the line between them still. */
+    stackZoom?: { cam: ShotZoom; game: ShotZoom }
   } | null
   /**
    * Sound read apart from the picture: another recording of the same take, or
@@ -176,6 +226,8 @@ export interface Segment {
   hold?: boolean
   /** A camera move over the speaker's picture. */
   camera?: SegmentCamera
+  /** The edit's camera over this shot of the speaker (edit/operator), on the picture once it has the frame's shape. */
+  shot?: ShotZoom
   /**
    * Another camera of the same take, in a box over the picture or beside it
    * (edit/angles): its file, read from startSec as the picture is read.
@@ -193,6 +245,23 @@ export interface Segment {
    * picture clock (edit/reframe). Absent: the middle.
    */
   framing?: FrameKey[]
+  /**
+   * Where the window's top sits on a picture taller than its box, as a share of its height: over the speaker's head
+   * (edit/reframe headTop). Absent: the middle.
+   */
+  headTop?: number
+  /**
+   * Under a split's seam, the speaker's head over it (Broll.pop, edit/reframe headPop and popRows): `headTop` is then
+   * the lower window's top, `band` how many rows over the seam the person is drawn, `from` where that band starts
+   * down the picture, as a share of its height, and `mask` the cut-out they are drawn through, gray, frame for frame
+   * from the segment's first (main/pop-render). Without a mask the head is not drawn over the seam.
+   */
+  pop?: { band: number; from: number; mask?: string }
+  /**
+   * A split sliding in over the speaker's own picture at its start and back out at its end (edit/slide): seconds of
+   * each, eased, and how many rows the speaker's picture moves down from the whole frame to its place under the seam.
+   */
+  slide?: { in: number; out: number; drop: number }
   /**
    * A camera cut in the recording right at the end of the speaker's picture:
    * its first frame, in source seconds, which the picture stops short of.
@@ -234,6 +303,22 @@ export interface Segment {
    * speaker, then set at its height.
    */
   box?: { width: number; height: number; y: number }
+  /**
+   * A streamer's Short (edit/stack): the camera's crop across the top `topPx` of the frame and the game's crop
+   * under it, both as shares of the recording's frame, both from its one picture.
+   */
+  stack?: { topPx: number; cam: { x: number; y: number; w: number; h: number }; game: { x: number; y: number; w: number; h: number } }
+  /**
+   * Friends playing together (pov/friends): the camera of the player whose view is on screen, where their own
+   * recording has it (`box`, shares of the frame, which the picture fills as it is), bordered in their colour; and,
+   * on a big reaction of theirs, growing from the corner of the frame it sits in from `growSec` into the segment
+   * (below zero: grown from its first frame), as Jelly's do (edit/player-cam).
+   */
+  face?: {
+    box: { x: number; y: number; w: number; h: number }
+    color: string
+    growSec: number | null
+  }
 }
 
 /**
@@ -330,6 +415,8 @@ export interface GraphOptions {
   overlays?: OverlaySpan[] | null
   /** The layer tracks' pictures (main/layers-render), over the effects and under the captions. */
   layers?: OverlaySpan[] | null
+  /** Motion graphics that go under the captions (MotionScene.under: a page, a pop on the chest), over the layer tracks. */
+  under?: OverlaySpan[] | null
   /** The layer tracks' sounds, mixed with the finished voice like the sound effects. */
   sounds?: ClipSoundOptions[]
   /**
@@ -344,6 +431,11 @@ export interface GraphOptions {
    * captions.
    */
   fx?: { passes: FxPass[]; overlays: FxOverlayFile[] } | null
+  /**
+   * A Short that loops (edit/loop): its whips over the first frames and, with `end`, the last, about these points
+   * of the frame, on the joined picture after the effects and under the look, the captions and the graphics.
+   */
+  loop?: { end: boolean; first: Point; last: Point } | null
   /** An ASS file to burn in over the joined picture. */
   assPath: string | null
   /**
@@ -396,6 +488,8 @@ export interface SfxOptions {
   path: string
   startSec: number
   trimSec: number
+  /** Only this much of the file, faded at its ends; absent, the rest of it. */
+  playSec?: number
   gainDb: number
 }
 
@@ -413,6 +507,11 @@ export interface BedOptions {
   fadeOutSec: number
   /** Where it ends, fading out to it, when it stops before the video does (under a cold open only). */
   untilSec?: number
+  /**
+   * When it changes track at a section (edit/bed): each track in turn, from `startSec` to `endSec` on the video's
+   * clock, coming in at its own `inSec`, at its own gain. Absent, the one track above plays throughout.
+   */
+  parts?: { path: string; inSec: number; gainDb: number; startSec: number; endSec: number }[]
 }
 
 const even = (n: number): number => Math.max(2, Math.round(n / 2) * 2)
@@ -460,6 +559,9 @@ export const TO_YUVA = `format=gbrap,scale=out_color_matrix=bt709:out_range=tv,f
 const STILL_TO_YUV = `format=gbrap,scale=out_color_matrix=bt709:out_range=tv,format=yuva444p,${AS_BT709}`
 /** The scene effects go into RGB and back, and lay their overlays on, as everything else does (shared/fx/ffmpeg). */
 const FX_COLOUR = { toRgb: TO_RGB, toYuv: TO_YUV, toYuva: TO_YUVA }
+/** A crop to a rectangle given as shares of the picture, its sides even: half of a stack (edit/stack). */
+const cropShare = (r: { x: number; y: number; w: number; h: number }): string =>
+  `crop=w=trunc(iw*${r.w.toFixed(5)}/2)*2:h=trunc(ih*${r.h.toFixed(5)}/2)*2:x=trunc(iw*${r.x.toFixed(5)}):y=trunc(ih*${r.y.toFixed(5)}),`
 /** What the encoder writes in the file, so a player reads it as BT.709 too. */
 const TAGS = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv']
 
@@ -520,6 +622,8 @@ export function segmentsFor(
   const bySource = new Map(sources.map((s) => [s.id, s]))
   // Jump cuts hidden with a punch-in, wide and close in turn (edit/jumps), as the preview shows them.
   const jumps = jumpZooms(cut, resolved, sources)
+  // The edit's camera over the speaker's shots, as the preview has it (edit/operator).
+  const shots = operatorZooms(cut, resolved, sources)
   /** A move as this piece's picture plays it, from when the picture starts. */
   const moving = (move: Camera, beat: string, from: number, size: { width: number; height: number }): SegmentCamera => {
     const clock = cameraClock(resolved, beat, from, move.word) ?? { t: 0, length: 1, wordAt: null }
@@ -545,6 +649,8 @@ export function segmentsFor(
       outStart: p.outStart
     }
     if (!pictured(source)) segment.noPicture = true
+    const shot = shots[i]
+    if (shot) segment.shot = shot
     // A muted beat plays its picture with none of its own sound: the music and the effects still play.
     if (t.mute) {
       segment.hasAudio = false
@@ -598,8 +704,10 @@ export function segmentsFor(
         segment.broll.camera = moving(t.broll.camera, p.beat, picture.outStart, sizes.get(t.broll.path) ?? WIDE)
       }
     }
-    if (t.camera) {
-      segment.camera = moving(t.camera, p.beat, picture.outStart, pictured(source) ? source : WIDE)
+    // A punch-in the edit's camera runs is part of the shot instead (edit/operator).
+    const own = beatMove(cut, t)
+    if (own) {
+      segment.camera = moving(own, p.beat, picture.outStart, pictured(source) ? source : WIDE)
       // On a screen recording with the speaker in a window, the move goes over the page and leaves them be.
       const keep = source.screen && !showsCutaway ? windowDuring(source.screen, p.srcStart, p.srcEnd) : null
       if (keep) {
@@ -625,12 +733,14 @@ export function cameraSegments(
   sources: RenderSource[],
   sizes: Map<string, { width: number; height: number }> = new Map(),
   zscale = true,
-  frame: { width: number; height: number } | null = null
+  frame: { width: number; height: number } | null = null,
+  cutaways: CutawayPictures | null = null
 ): Segment[] {
   const seen = viewThroughAngles(cut, resolved, sources)
   const segments = segmentsFor(cut, seen.resolved, seen.sources, sizes, zscale)
   const beats = new Map(cut.beats.map((b) => [b.id, b]))
   const bySource = new Map(seen.sources.map((s) => [s.id, s]))
+  const slides = splitSlides(cut, seen.resolved, seen.sources)
   seen.resolved.pieces.forEach((p, i) => {
     const inset = p.reverse ? null : insetFor(cut, p, seen.sources)
     if (inset) {
@@ -641,35 +751,156 @@ export function cameraSegments(
     const source = bySource.get(p.source)
     const framing = beat ? pieceFraming(cut, beat.treatment, p, source?.subject) : null
     if (framing) segments[i].framing = framing
+    // Cropped top and foot (a portrait take under a split's picture), it keeps the speaker's head.
+    const head = source && !p.reverse ? headTop(source, pictureSpan(p)) : null
+    if (head !== null) segments[i].headTop = head
+    // A split sliding in over the speaker's picture or out of it (edit/slide), where the picture under the seam is
+    // the whole frame's moved down. It keeps the head under the seam, which would otherwise have to move with it.
+    const tr = beat?.treatment
+    const slide = slides[i]
+    const sliding = slide.in > 0 || slide.out > 0
+    const drop = frame && source && tr && sliding ? slideDrop(source, frame, tr.broll?.share, head ?? undefined) : null
+    if (drop !== null) segments[i].slide = { in: slide.in, out: slide.out, drop }
+    // Under a split's seam with the head over it, from lower down, the top of the head drawn over the seam cut out.
+    const pops = drop === null && !!frame && !!source && !!tr && !p.reverse && p.hold === undefined && headOverSeam(tr)
+    const popped = pops && source ? headPop(source, pictureSpan(p)) : null
+    const part = frame && tr ? { width: frame.width, height: frame.height - even(frame.height * splitShare(tr.broll)) } : null
+    const rows = popped && source && part ? popRows(popped, source, part) : null
+    if (rows && source && part) {
+      segments[i].headTop = rows.top
+      segments[i].pop = { band: rows.band, from: rows.top - (rows.band * source.width) / (part.width * source.height) }
+    }
     const stop = pictureStopFor(p, source)
     if (stop !== undefined && !p.reverse && p.hold === undefined) segments[i].pictureStop = stop
     // A box on black, for the speaker's own picture: a cutaway, a second camera or a camera move fills the frame.
     const plain = !segments[i].broll && !segments[i].inset && !segments[i].noPicture
-    if (frame && beat && cut.box && beat.treatment.frame === 'speaker' && !beat.treatment.camera && plain) {
+    const face = frame && beat && !p.reverse && plainFace(segments[i]) ? facecamFor(beat, resolved.pieces[i], source, frame) : null
+    if (face) segments[i].face = face
+    const stacked = cut.stack && source && cut.stack.source === source.id && source.width > 0 && source.height > 0
+    if (frame && beat && stacked && cut.stack && source && beat.treatment.frame === 'speaker' && !beat.treatment.camera && plain) {
+      segments[i].stack = stackRects(cut.stack, source, frame)
+    } else if (frame && beat && cut.box && beat.treatment.frame === 'speaker' && !beat.treatment.camera && plain) {
       segments[i].box = boxRect(cut.box, frame)
     } else if (frame && beat) {
       const fit = pictureFit(cut, beat, source && pictured(source) ? source : null, frame)
       if (fit !== 'cover' && !segments[i].noPicture) segments[i].fill = fit
       const b = segments[i].broll
-      const cutaway = b ? cutawayFit(cut, beat, sizes.get(b.path) ?? null, frame) : 'cover'
-      if (b && cutaway !== 'cover') b.fill = cutaway
+      const size = b ? (sizes.get(b.path) ?? null) : null
+      // A stream's clip filling the frame: its camera across the top and the rest of it under (edit/stack).
+      const stack = b && !b.hold && cutaways ? cutawayStack(beat.treatment, cutaways.layout(b.path), size, frame) : null
+      if (b && stack && size) {
+        b.stack = stackRects(stack, size, frame)
+        // Its slow zoom, from how far into the beat's picture this piece starts.
+        const zooms = stackZooms(beat.treatment.broll?.camera, b.stack.cam, stack.face)
+        const clock = b.camera ?? { offset: 0, length: 1 }
+        if (zooms) {
+          const on = (z: typeof zooms.cam): ShotZoom => ({ ...z, offset: clock.offset, length: clock.length })
+          b.stackZoom = { cam: on(zooms.cam), game: on(zooms.game) }
+        }
+        delete b.camera
+      } else {
+        const cutaway = b ? cutawayFit(cut, beat, size, frame) : 'cover'
+        if (b && cutaway !== 'cover') b.fill = cutaway
+      }
     }
   })
   return segments
 }
 
 /**
+ * Whether a split segment draws the speaker's head over its seam (Segment.pop): with its cut-out made, the speaker
+ * under the cutaway, and no camera move or punch-in over them to move the head and the rest apart.
+ */
+const headDrawnOver = (s: Segment): boolean =>
+  !!s.pop?.mask &&
+  !!s.broll &&
+  s.treatment?.frame === 'split' &&
+  !s.treatment.broll?.below &&
+  !s.camera &&
+  !s.shot &&
+  (s.treatment.zoom ?? 1) <= 1.001
+
+/** A segment a friend's camera can sit over: the picture alone, no cutaway, grid, box or second camera. */
+const plainFace = (s: Segment): boolean => !s.broll && !s.grid && !s.inset && !s.noPicture && !s.hold
+
+/**
+ * The camera of the player whose view a beat shows (Treatment.player), as Jelly's friends' edits show it: the box
+ * their own recording has it in, bordered in their colour, and the moment it grows, counted from the segment's first
+ * frame (`home`, the beat's own recording, keeps the clock the moment is on). None for another player's recording, a
+ * camera keyed over the game, or a picture that doesn't fill the frame as it is.
+ */
+export function facecamFor(
+  beat: Cut['beats'][number],
+  home: Piece,
+  shown: RenderSource | undefined,
+  frame: { width: number; height: number }
+): Segment['face'] | null {
+  const player = beat.treatment.player
+  const t = beat.treatment
+  if (!player?.cam || t.frame !== 'speaker' || t.grid || t.camera || (t.zoom ?? 1) > 1.001) return null
+  // The recording on screen is the player's own: the beat's, or theirs seen through it (edit/angle-view).
+  if (!shown || (shown.id !== player.cam && !shown.id.endsWith(`@${player.cam}`))) return null
+  const box = ownCamera(shown.layout)
+  if (!box || !fillsAsIs(shown, frame)) return null
+  const grow = player.grow ?? null
+  return { box, color: player.color, growSec: grow === null ? null : grow - (home.picture ?? home).srcStart }
+}
+
+/**
+ * Keys a 60th of a second apart, from `at` seconds (an ffmpeg expression) on, as an expression that runs straight
+ * between them: the first before, the last after.
+ */
+function keysExpr(keys: readonly number[], at: string): string {
+  let e = keys[keys.length - 1].toFixed(4)
+  for (let i = keys.length - 2; i >= 0; i--) {
+    const from = (i * GROW_STEP_SEC).toFixed(5)
+    const to = ((i + 1) * GROW_STEP_SEC).toFixed(5)
+    e = `if(lt(${at},${to}),${keys[i].toFixed(4)}+(${(keys[i + 1] - keys[i]).toFixed(4)})*(${at}-${from})/${GROW_STEP_SEC.toFixed(5)},${e})`
+  }
+  return `if(lt(${at},0),${keys[0].toFixed(4)},${e})`
+}
+
+/**
+ * Blurs that make each frame of a growth as blurred as its key (shares of `sigma`, a 60th of a second apart from
+ * `from` seconds): one gaussian per level, each on the frames at or above it, so blurs stacked on a frame add up to
+ * its level.
+ */
+function blurStages(keys: readonly number[], from: number, sigma: number): string {
+  const levels = [...new Set(keys.filter((k) => k > 0))].sort((a, b) => a - b)
+  let below = 0
+  let out = ''
+  for (const level of levels) {
+    const frames = keys.map((k, i) => (k >= level ? i : -1)).filter((i) => i >= 0)
+    const spans: [number, number][] = []
+    for (const i of frames) {
+      const last = spans[spans.length - 1]
+      if (last && last[1] === i - 1) last[1] = i
+      else spans.push([i, i])
+    }
+    const when = spans
+      .map(([a, b]) => `between(t,${fixed(from + (a - 0.5) * GROW_STEP_SEC)},${fixed(from + (b + 0.5) * GROW_STEP_SEC)})`)
+      .join('+')
+    out += `gblur=sigma=${(sigma * Math.sqrt(level * level - below * below)).toFixed(2)}:enable='${when}',`
+    below = level
+  }
+  return out
+}
+
+/**
  * Where a piece's picture must stop: the first frame of a camera cut in its
  * recording at the picture's end, or up to a frame past it, which the read
- * would otherwise run on into (Segment.pictureStop). Cut times are kept to the
- * millisecond, so the frame itself may be half a millisecond either side.
+ * would otherwise run on into (Segment.pictureStop). So too at a cut the speaker
+ * made before it came here (Source.cuts), where the next take's first frame
+ * showed at the zoom the last one ended on (the news Short, 9 December
+ * 2026, 33.48 s and 46.45 s). Cut times are kept to the millisecond, so the
+ * frame itself may be half a millisecond either side.
  */
 export function pictureStopFor(
   piece: Piece,
-  source: { fps?: number; subject?: { cuts?: number[]; shots?: number[] } } | undefined
+  source: { fps?: number; cuts?: number[]; subject?: { cuts?: number[]; shots?: number[] } } | undefined
 ): number | undefined {
-  const cuts = source?.subject?.shots ?? source?.subject?.cuts
-  if (!cuts?.length) return undefined
+  const cuts = [...(source?.subject?.shots ?? source?.subject?.cuts ?? []), ...(source?.cuts ?? [])]
+  if (!cuts.length) return undefined
   const end = pictureSpan(piece).srcEnd
   const frame = 1 / Math.max(1, source?.fps ?? 30)
   const c = cuts.find((t) => t > end - 0.0015 && t < end + frame + 0.002)
@@ -713,7 +944,35 @@ export function filterPath(path: string): string {
 /** How thick the line along a split's seam is (Broll.seam), in pixels of a 1080-wide frame's height. */
 const SEAM_PX = 6
 
+/**
+ * How far a sliding split is in at the segment's `t`, 0 to 1, as an ffmpeg expression (edit/slide slideAt): eased in
+ * and out on a cube over its slides, the glide's curve, so it sets off and lands softly; 1 between them. `from` is
+ * where in its piece the segment's first frame falls (its grid shift), so it slides on the output's clock, as a
+ * graphic in its strip does: started 3.3 ms late on a 60 fps grid, the footage showed under the card as it went.
+ */
+export function slideExpr(slide: { in: number; out: number }, length: number, from = 0): string {
+  const glide = (v: string): string => `if(lt(${v},0.5),4*pow(${v},3),1-pow(2-2*(${v}),3)/2)`
+  const clip = (v: string): string => `min(1,max(0,${v}))`
+  const at = Math.abs(from) < 1e-9 ? 't' : from > 0 ? `(t+${exact(from)})` : `(t-${exact(-from)})`
+  let e = '1'
+  if (slide.out > 0) {
+    const left = glide(clip(`(${exact(length)}-${at})/${exact(slide.out)}`))
+    e = `if(gt(${at},${exact(length - slide.out)}),${left},${e})`
+  }
+  if (slide.in > 0) e = `if(lt(${at},${exact(slide.in)}),${glide(clip(`${at}/${exact(slide.in)}`))},${e})`
+  return e
+}
+
 const fixed = (n: number): string => n.toFixed(3)
+/**
+ * Where a read of a recording starts and ends, in the whole milliseconds -ss and -t are written in: never after the
+ * moment it is read for, and never short of where it ends, so a trim after it can cut the rest away to the sample.
+ * Rounded to the nearest, a read could start up to half a millisecond after the sound it was for and stop as much
+ * short: the voice under a cutaway brought in two of the recording's frames before the speaker's own cut, off the
+ * millisecond grid, slid 0.4 ms and jumped at both its joins (the news Short, 2.47 to 6.38 s, 9 December 2026).
+ */
+const readFrom = (start: number): number => Math.floor(Math.max(0, start) * 1000 + 1e-6) / 1000
+const readTo = (end: number): number => Math.ceil(end * 1000 - 1e-6) / 1000
 /** Times that must land on a frame or a sample: microseconds, which ffmpeg reads exactly. */
 const exact = (n: number): string => n.toFixed(6)
 
@@ -848,7 +1107,10 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     // A still has no timeline to seek: it is looped for as long as it shows.
     if (GIF.test(path)) inputs.push('-stream_loop', '-1', '-t', fixed(duration), '-i', path)
     else if (STILL.test(path)) inputs.push('-loop', '1', '-t', fixed(duration), '-i', path)
-    else inputs.push('-ss', fixed(Math.max(0, start)), '-t', fixed(duration), '-i', path)
+    else {
+      const at = readFrom(start)
+      inputs.push('-ss', fixed(at), '-t', fixed(readTo(Math.max(0, start) + duration) - at), '-i', path)
+    }
     return next++
   }
 
@@ -895,6 +1157,8 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
    * first frame rather than where it starts: either puts the move a frame
    * late, and that frame shows the new camera cropped for the old one.
    */
+  /** Each blurred camera move's links are named apart (render/camera blurredMove). */
+  let blurs = 0
   const look = (
     w: number,
     h: number,
@@ -902,12 +1166,18 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     zoom: boolean,
     framing?: FrameKey[],
     fill?: { fit: 'blur' | 'black'; name: string },
-    clock?: number
+    clock?: number,
+    shot?: ShotZoom,
+    head?: number
   ): string => {
-    // Cropped to the frame's shape: in the middle, or where the speaker is.
+    // Cropped to the frame's shape: in the middle, or where the speaker is, and from over their head when it is
+    // cropped top and foot (headTop), on even rows.
+    const top = head !== undefined ? `'trunc(min(${head.toFixed(4)}*ih,ih-${h})/2)*2'` : `(ih-${h})/2`
     const crop = framing?.length
-      ? `crop=${w}:${h}:x='${framingX(framing, w, clock ?? 0)}':y=(ih-${h})/2`
-      : `crop=${w}:${h}`
+      ? `crop=${w}:${h}:x='${framingX(framing, w, clock ?? 0)}':y=${top}`
+      : head !== undefined
+        ? `crop=${w}:${h}:x=(iw-${w})/2:y=${top}`
+        : `crop=${w}:${h}`
     const cover = `scale=${w}:${h}:force_original_aspect_ratio=increase,${crop},setsar=1`
     let f = fill
       ? `fps=${fps},${whole(w, h, fill.fit, fill.name)}`
@@ -923,8 +1193,25 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     const y = at !== undefined ? `:x=(iw-ow)/2:y=trunc((ih-oh)*${at.toFixed(4)}/2)*2` : ''
     if (zoom && z > 1.001)
       f += `,crop=trunc(iw/${z.toFixed(4)}/2)*2:trunc(ih/${z.toFixed(4)}/2)*2${y},scale=${w}:${h},setsar=1`
+    if (zoom && shot) f += shotOver(shot, w, h)
     if (t?.bw) f += ',hue=s=0'
     return f
+  }
+
+  /**
+   * The edit's camera over a shot of the speaker (edit/operator): on the picture once it is the frame's shape, so
+   * it zooms about the top of their face wherever a crop following them has put it. Sampled between pixels by
+   * perspective, as a camera move is, so a slow push glides.
+   */
+  function shotOver(shot: ShotZoom, w: number, h: number): string {
+    const plan = shotPlan(shot)
+    const size = { width: w, height: h }
+    // Blurred where it moves fast, as the owner's punches are (edit/shutter).
+    const shutter = planShutter(plan, shot.offset, fps, size)
+    const label = `cam${blurs++}`
+    if (opts.perspective === false)
+      return `,${blurredMove((o) => cropMove(plan, o, fps, size, size), shot.offset, shutter, label, false)},setsar=1`
+    return `,${blurredMove((o, on) => perspectiveFor(plan, o, fps, w / h, on), shot.offset, shutter, label)},setsar=1`
   }
 
   /**
@@ -937,13 +1224,17 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     if (!cam) return ''
     const plan = cameraPlan(cam.move, cam.length, cam.wordAt, cam.size.width / Math.max(1, cam.size.height), w / h, cam.room ?? roomBeside(cam.keep))
     const read = even(Math.min(cam.size.width, Math.ceil((w * maxZoom(plan)) / plan.fw)))
+    // Blurred where it moves fast (edit/shutter).
+    const shutter = planShutter(plan, cam.offset, fps, { width: w, height: h })
+    const label = `cam${blurs++}`
     if (opts.perspective === false) {
       // An ffmpeg without its GPL parts, as a phone's: the same window, scaled and cropped.
       const picture = { width: read, height: even((read * cam.size.height) / Math.max(1, cam.size.width)) }
-      const move = cropMove(plan, cam.offset, fps, picture, { width: w, height: h })
+      const move = blurredMove((o) => cropMove(plan, o, fps, picture, { width: w, height: h }), cam.offset, shutter, label, false)
       return `fps=${fps},scale=${picture.width}:${picture.height},${move},setsar=1,`
     }
-    return `fps=${fps},scale=${read}:-2,${perspectiveFor(plan, cam.offset, fps, w / h)},scale=${w}:${h},setsar=1,`
+    const move = blurredMove((o, on) => perspectiveFor(plan, o, fps, w / h, on), cam.offset, shutter, label)
+    return `fps=${fps},scale=${read}:-2,${move},scale=${w}:${h},setsar=1,`
   }
 
   // Frames are counted on the clock the segments share, then made relative to
@@ -1040,9 +1331,13 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     const length = len - lead
     if (length <= 0.01) return null
     if (!reverse) {
-      const ext = input(lined.path, Math.max(0, from), length)
+      const at = Math.max(0, from)
+      const ext = input(lined.path, at, length)
+      // Cut from where the read really starts, to the sample (readFrom).
+      const skip = at - readFrom(at)
+      const cut = skip > 1e-6 ? `atrim=start=${exact(skip)},asetpts=PTS-STARTPTS,` : ''
       // adelay leaves the timestamps where they were; counting samples puts them right.
-      return lead > 0 ? `[${ext}:a]adelay=${Math.round(lead * 1000)}:all=1,asetpts=N/SR/TB,` : `[${ext}:a]`
+      return lead > 0 ? `[${ext}:a]${cut}adelay=${Math.round(lead * 1000)}:all=1,asetpts=N/SR/TB,` : `[${ext}:a]${cut}`
     }
     const slices = reverseSlices(Math.max(0, from), length)
     const ins = slices.map((sl) => input(lined.path, sl.start, sl.len))
@@ -1071,11 +1366,13 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     const showFor = s.picture ? s.picture.durationSec : s.durationSec
     // Where the speaker's picture looks when cropped; a camera move frames it itself.
     const aim = s.camera ? undefined : s.framing
+    // And how far down it is cropped when it is taller than its box; a camera move frames that itself too.
+    const head = s.camera ? undefined : s.headTop
     // How far the speaker picture's timestamps run behind its piece's own clock (look's `clock`), where
     // they keep the recording's timing: read from a seek, which keeps each frame's time from the seek point,
     // and not retimed. Where they don't, the crop keeps the output's clock as before.
     let clock: number | undefined
-    const seekPoint = (start: number): number => Number(fixed(Math.max(0, start)))
+    const seekPoint = (start: number): number => Number(fixed(readFrom(start)))
     const timed = !!aim && !changesSpeed(pic.steps) && !s.noPicture
 
     // The speaker: its picture ready for a look, built only if something
@@ -1145,9 +1442,11 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
       if (timed) clock = differs(picAt, picSec) ? picAt - pic.startSec : seek - pic.startSec
       speaker = () => `${sourcePicture(main, s.convert)}${cutPicture}${steady}${retime(pic.steps)}`
       if (s.hasAudio) {
-        const cutSound = differs(s.startSec, soundSrc)
-          ? `atrim=start=${exact(s.startSec - inStart)}:duration=${exact(soundSrc)},asetpts=PTS-STARTPTS,`
-          : ''
+        // From where the read really starts (seekPoint), to the sample.
+        const cutSound =
+          differs(s.startSec, soundSrc) || s.startSec - seek > 1e-6
+            ? `atrim=start=${exact(Math.max(0, s.startSec - seek))}:duration=${exact(soundSrc)},asetpts=PTS-STARTPTS,`
+            : ''
         sound = `[${main}:a]${cutSound}`
       }
     }
@@ -1210,16 +1509,45 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
       }
       chains.push(`[${under}]format=yuv420p,${AS_BT709},${frames}[${v}]`)
     } else if (s.broll && t.frame === 'split') {
-      // The cutaway over the speaker, or under it (Broll.below), with a line along the seam when asked.
-      const half = even(H / 2)
+      // The cutaway over the speaker, or under it (Broll.below), taking its share of the height (Broll.share), with
+      // a line along the seam when asked.
+      const half = even(H * splitShare(t.broll))
       const below = !!t.broll?.below
       chains.push(`${cutaway()}${moveOver(s.broll.camera, W, half)}${look(W, half, t, false)}[${v}t]`)
-      chains.push(`${speaker()}${moveOver(s.camera, W, H - half)}${look(W, H - half, t, true, aim, undefined, clock)}[${v}b]`)
       const seamAt = below ? H - half : half
       const seam = t.broll?.seam
         ? `,drawbox=x=0:y=${seamAt - SEAM_PX / 2}:w=${W}:h=${SEAM_PX}:color=0x${t.broll.seam.slice(1)}:t=fill`
         : ''
-      chains.push(`${below ? `[${v}b][${v}t]` : `[${v}t][${v}b]`}vstack${seam},format=yuv420p,${AS_BT709},${frames}[${v}]`)
+      // The speaker's head over the seam (Broll.pop): their picture read taller, from `band` rows higher, its top
+      // drawn over the cutaway through the cut-out of them, the rest under the seam as always. Not under a camera
+      // move or a punch-in, which would move the two apart.
+      const pop = headDrawnOver(s) ? s.pop : null
+      if (pop?.mask) {
+        const band = pop.band
+        chains.push(`${speaker()}${look(W, H - half + band, t, true, aim, undefined, clock, undefined, pop.from)},split=2[${v}tall][${v}top]`)
+        chains.push(`[${v}tall]crop=${W}:${H - half}:0:${band}[${v}b]`)
+        chains.push(`[${v}top]crop=${W}:${band}:0:0,format=yuva420p[${v}hb]`)
+        chains.push(`[${input(pop.mask, 0, showFor)}:v]format=gbrp,extractplanes=r,setpts=PTS-STARTPTS[${v}hm]`)
+        chains.push(`[${v}hb][${v}hm]alphamerge[${v}h]`)
+        chains.push(`[${v}t][${v}b]vstack${seam}[${v}s]`)
+        chains.push(`[${v}s][${v}h]overlay=x=0:y=${half - band}:eof_action=pass,format=yuv420p,${AS_BT709},${frames}[${v}]`)
+      } else if (s.slide && !below && !s.camera && !s.fill) {
+        // Sliding in over the speaker's own picture, or out of it (edit/slide): the cutaway comes down from over the
+        // frame's top while the whole frame of the speaker moves down under it, `drop` rows, to the very window the
+        // split crops below its seam; and back. The seam's line rides on the cutaway's foot.
+        const e = slideExpr(s.slide, showFor, gridShift(k))
+        const line = t.broll?.seam
+          ? `,pad=${W}:${half + SEAM_PX / 2}:0:0:black,drawbox=x=0:y=${half - SEAM_PX / 2}:w=${W}:h=${SEAM_PX}:color=0x${t.broll.seam.slice(1)}:t=fill`
+          : ''
+        chains.push(`${speaker()}${look(W, H, t, true, aim, undefined, clock, undefined, head)},setpts=PTS-STARTPTS[${v}b]`)
+        chains.push(`[${v}t]setpts=PTS-STARTPTS${line}[${v}tp]`)
+        chains.push(`color=c=black:s=${W}x${H}:r=${fps}:d=${fixed(showFor + 1)}[${v}k]`)
+        chains.push(`[${v}k][${v}b]overlay=x=0:y='${s.slide.drop}*(${e})':eval=frame[${v}kb]`)
+        chains.push(`[${v}kb][${v}tp]overlay=x=0:y='${half}*(${e})-${half}':eval=frame,format=yuv420p,${AS_BT709},${frames}[${v}]`)
+      } else {
+        chains.push(`${speaker()}${moveOver(s.camera, W, H - half)}${look(W, H - half, t, true, aim, undefined, clock, s.shot, head)}[${v}b]`)
+        chains.push(`${below ? `[${v}b][${v}t]` : `[${v}t][${v}b]`}vstack${seam},format=yuv420p,${AS_BT709},${frames}[${v}]`)
+      }
     } else if (s.broll && t.frame === 'card') {
       // A card: the picture centred on Cutalong's ground, at most 60% of the
       // frame, with the speaker's voice carrying on underneath.
@@ -1229,6 +1557,16 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
         `${cutaway()}fps=${fps},scale=${box}:${box}:force_original_aspect_ratio=decrease,setsar=1${t.bw ? ',hue=s=0' : ''}[${v}i]`
       )
       chains.push(`[${v}g][${v}i]overlay=(W-w)/2:(H-h)/2:shortest=1,format=yuv420p,${AS_BT709},${frames}[${v}]`)
+    } else if (s.broll?.stack) {
+      // A stream's clip filling the frame, as the streamer's own Shorts are: the clip read twice, its camera's crop
+      // across the top and the rest of the stream under it.
+      const st = s.broll.stack
+      const zooms = s.broll.stackZoom
+      const push = (z: ShotZoom | undefined, h: number): string => (z ? shotOver(z, W, h) : '')
+      chains.push(`${cutaway()}split[${v}sc][${v}sg]`)
+      chains.push(`[${v}sc]${cropShare(st.cam)}${look(W, st.topPx, t, false)}${push(zooms?.cam, st.topPx)}[${v}st]`)
+      chains.push(`[${v}sg]${cropShare(st.game)}${look(W, H - st.topPx, t, false)}${push(zooms?.game, H - st.topPx)}[${v}sb]`)
+      chains.push(`[${v}st][${v}sb]vstack,format=yuv420p,${AS_BT709},${frames}[${v}]`)
     } else if (s.broll) {
       // The cutaway fills the frame, or shows whole in it; the speaker's input is only heard.
       const fill = s.broll.fill ? { fit: s.broll.fill, name: `${v}fb` } : undefined
@@ -1248,20 +1586,27 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
         const across = W > H
         const [aw, ah] = across ? [even(W / 2), H] : [W, even(H / 2)]
         const [bw, bh] = across ? [W - aw, H] : [W, H - ah]
-        chains.push(`${speaker()}${moveOver(s.camera, aw, ah)}${look(aw, ah, t, true, aim, undefined, clock)}[${v}a]`)
+        chains.push(`${speaker()}${moveOver(s.camera, aw, ah)}${look(aw, ah, t, true, aim, undefined, clock, s.shot, head)}[${v}a]`)
         chains.push(`${other()}${look(bw, bh, t, false)}[${v}b]`)
         chains.push(`[${v}a][${v}b]${across ? 'hstack' : 'vstack'},format=yuv420p,${AS_BT709},${frames}[${v}]`)
       } else {
         const box = pipBox({ width: W, height: H }, inset.size)
-        chains.push(`${speaker()}${moveOver(s.camera, W, H)}${look(W, H, t, true, aim, undefined, clock)}[${v}m]`)
+        chains.push(`${speaker()}${moveOver(s.camera, W, H)}${look(W, H, t, true, aim, undefined, clock, s.shot, head)}[${v}m]`)
         chains.push(`${other()}${look(box.width, box.height, t, false)}[${v}p]`)
         chains.push(`[${v}m][${v}p]overlay=x=${box.x}:y=${box.y},format=yuv420p,${AS_BT709},${frames}[${v}]`)
       }
+    } else if (s.stack && !s.camera) {
+      // A streamer's Short: the one picture read twice, the camera's crop across the top and the game's under it.
+      const st = s.stack
+      chains.push(`${speaker()}split[${v}sc][${v}sg]`)
+      chains.push(`[${v}sc]${cropShare(st.cam)}${look(W, st.topPx, t, false)}[${v}st]`)
+      chains.push(`[${v}sg]${cropShare(st.game)}${look(W, H - st.topPx, t, true)}[${v}sb]`)
+      chains.push(`[${v}st][${v}sb]vstack,format=yuv420p,${AS_BT709},${frames}[${v}]`)
     } else if (s.box && !s.camera) {
       // The speaker as a box on black: cropped to the box, following them, then set at its height in the frame.
       const b = s.box
       chains.push(
-        `${speaker()}${look(b.width, b.height, t, true, aim, undefined, clock)},pad=${W}:${H}:0:${b.y}:black,format=yuv420p,${AS_BT709},${frames}[${v}]`
+        `${speaker()}${look(b.width, b.height, t, true, aim, undefined, clock, s.shot, head)},pad=${W}:${H}:0:${b.y}:black,format=yuv420p,${AS_BT709},${frames}[${v}]`
       )
     } else if (s.camera?.keep) {
       // The move over the page, and the speaker's window laid back where it was, from the picture as it stands.
@@ -1289,10 +1634,53 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
       chains.push(`[${v}mv]${out}${moveOver(s.camera, W, H)}${look(W, H, t, true, aim, fill, clock)}[${v}m]`)
       chains.push(`[${v}st]${look(W, H, t, true, aim, still, clock)},crop=${w}:${h}:${x}:${y}[${v}k]`)
       chains.push(`[${v}m][${v}k]overlay=x=${x}:y=${y},format=yuv420p,${AS_BT709},${frames}[${v}]`)
+    } else if (s.face && !s.camera?.keep) {
+      // The player's own camera, where their recording has it, bordered in their colour; on a big reaction of
+      // theirs, grown from the frame's corner nearest it as Jelly's grow (edit/player-cam): 1.3 times over 6 frames
+      // at 60, blurred on the 1st to the 4th, tipping out and back, then held to the segment's end. Cut from the
+      // picture itself, so the grown camera is the very frame under it.
+      const f = s.face
+      const bx = Math.round(f.box.x * W)
+      const by = Math.round(f.box.y * H)
+      const bw = Math.min(W - bx, even(f.box.w * W))
+      const bh = Math.min(H - by, even(f.box.h * H))
+      const rim = Math.max(2, Math.round(CAM_RIM * W))
+      const rimmed = `drawbox=x=${bx}:y=${by}:w=${bw}:h=${bh}:color=0x${f.color.slice(1)}:t=${rim}`
+      const fill = s.fill ? { fit: s.fill, name: `${v}fs` } : undefined
+      if (f.growSec === null) {
+        chains.push(`${speaker()}${look(W, H, t, true, aim, fill, clock)},${rimmed},format=yuv420p,${AS_BT709},${frames}[${v}]`)
+      } else {
+        // On the frame grid, so the frame after it is the curve's first step, as in his.
+        const g = Math.round(f.growSec * fps) / fps
+        const at = `(t-${fixed(g)})`
+        // Room round it for the tip: 3.5 degrees needs 6% more each way.
+        const cw = even(bw * 1.08)
+        const ch = even(bh * 1.08)
+        const a = anchorOf(f.box)
+        const ax = a.right ? bx + bw : bx
+        const ay = a.bottom ? by + bh : by
+        const x = `${ax}-overlay_w*${((a.right ? 1 + bw / cw : 1 - bw / cw) / 2).toFixed(5)}`
+        const y = `${ay}-overlay_h*${((a.bottom ? 1 + bh / ch : 1 - bh / ch) / 2).toFixed(5)}`
+        const sigma = Math.max(1, bw * BLUR_OF_WIDTH)
+        const blur = blurStages(BLUR_KEYS, g, sigma)
+        const scale = keysExpr(GROW_KEYS, at)
+        const tip = keysExpr(TILT_KEYS, at)
+        chains.push(`${speaker()}${look(W, H, t, true, aim, fill, clock)},${rimmed},setpts=PTS-STARTPTS,split[${v}gm][${v}gs]`)
+        chains.push(
+          `[${v}gs]crop=${bw}:${bh}:${bx}:${by},format=yuva420p,` +
+            blur +
+            // Clear round it: rotate's "none" leaves the room unpainted, and an earlier frame shows through.
+            `rotate=a='${tiltSign(f.box)}*(${tip})*PI/180':c=black@0:ow=${cw}:oh=${ch},` +
+            `scale=w='trunc(${cw}*(${scale})/2)*2':h='trunc(${ch}*(${scale})/2)*2':eval=frame[${v}gc]`
+        )
+        chains.push(
+          `[${v}gm][${v}gc]overlay=x='${x}':y='${y}':eval=frame:enable='gte(t,${fixed(g)})',format=yuv420p,${AS_BT709},${frames}[${v}]`
+        )
+      }
     } else {
       const fill = s.fill ? { fit: s.fill, name: `${v}fs` } : undefined
       chains.push(
-        `${speaker()}${moveOver(s.camera, W, H)}${look(W, H, t, true, aim, fill, clock)},format=yuv420p,${AS_BT709},${frames}[${v}]`
+        `${speaker()}${moveOver(s.camera, W, H)}${look(W, H, t, true, aim, fill, clock, s.shot, head)},format=yuv420p,${AS_BT709},${frames}[${v}]`
       )
     }
 
@@ -1300,7 +1688,15 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     // speed, which atempo changes without changing the pitch, then padded
     // with silence and trimmed, so the join never drifts out of sync.
     const both = s.soundChannel === undefined ? '' : `pan=stereo|c0=c${s.soundChannel}|c1=c${s.soundChannel},`
-    const shape = `${both}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${exact(s.durationSec)},asetpts=PTS-STARTPTS`
+    // Where the sound jumps, its edges ease in and out over a few milliseconds, so a cut that lands on a breath or
+    // the dip between two words said together starts and stops without a click.
+    const ease = [
+      jumpsAt(segments, k) ? `afade=t=in:st=0:d=${exact(DECLICK_SEC)}` : null,
+      jumpsAt(segments, k + 1) ? `afade=t=out:st=${exact(Math.max(0, s.durationSec - DECLICK_SEC))}:d=${exact(DECLICK_SEC)}` : null
+    ].filter((x) => x !== null)
+    const shape =
+      `${both}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${exact(s.durationSec)},asetpts=PTS-STARTPTS` +
+      ease.map((x) => `,${x}`).join('')
     if (sound !== null && changesSpeed(s.steps)) {
       chains.push(`${sound}anull[${a}c]`)
       chains.push(speedSound(s.steps, `${a}c`, `${a}t`, a))
@@ -1443,6 +1839,14 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     chains.push(...fx.chains)
     vOut = fx.out
   }
+  // ---- A loop's whips (edit/loop): the camera over the whole picture, under the look and everything drawn on it ----
+  const loop = opts.loop
+  if (loop) {
+    const moves = loopMoves({ loop: { end: loop.end } }, fps, totalFrames, (t) => (t < 1 ? loop.first : loop.last))
+    const whips = frameMoveChains(moves, vOut, fps, totalFrames, { width: W, height: H }, opts.perspective !== false)
+    chains.push(...whips.chains)
+    vOut = whips.out
+  }
   // The look goes over the whole picture, cutaways and cards included, and
   // under the captions and the logo, which keep their own colours. Its LUT,
   // colour and vignette work in RGB as BT.709, the RGB the preview grades.
@@ -1533,6 +1937,15 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     vOut = `vly${i}`
   }
   // ---- end of layer tracks ----
+  // Graphics the captions stay over (a page, a pop on the chest), placed on the output's frames as the rest are.
+  for (const [i, o] of (opts.under ?? []).entries()) {
+    inputs.push('-i', o.path)
+    const k = next++
+    const first = Math.round(o.startSec * fps)
+    chains.push(`[${k}:v]${TO_YUVA},settb=1/${fps},setpts=N+${first}[mu${i}]`)
+    chains.push(`[${vOut}][mu${i}]overlay=0:0:eof_action=pass[vmu${i}]`)
+    vOut = `vmu${i}`
+  }
   if (opts.assPath) {
     // Straight onto the picture, tagged BT.709: 7.0 colours captions by the tag, and on 6.0 and 6.1, which
     // colour them with BT.601, the file's colours were moved to land on BT.709 (main/captions). A colour no
@@ -1685,8 +2098,14 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
       )
       for (const i of uses) {
         const e = effects[i]
+        const { in: up, out: down } = EXCERPT_FADES
+        const part = e.playSec === undefined ? '' : `:duration=${exact(e.playSec)}`
+        const fades =
+          e.playSec === undefined
+            ? ''
+            : `afade=t=in:d=${up},afade=t=out:st=${exact(Math.max(0, e.playSec - down))}:d=${exact(Math.min(down, e.playSec))},`
         chains.push(
-          `[fx${i}s]atrim=start=${exact(e.trimSec)},asetpts=PTS-STARTPTS,volume=${e.gainDb.toFixed(2)}dB,` +
+          `[fx${i}s]atrim=start=${exact(e.trimSec)}${part},asetpts=PTS-STARTPTS,${fades}volume=${e.gainDb.toFixed(2)}dB,` +
             `adelay=delays=${Math.round(e.startSec * 48000)}S:all=1,asetpts=N/SR/TB,apad,atrim=duration=${exact(totalSec)}[fx${i}]`
         )
         labels.push(`[fx${i}]`)
@@ -1746,8 +2165,6 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     // The track loops for as long as the video runs, sits at its gain, dips
     // along its keys, and fades; then the two are mixed without either being
     // turned down, and peaks the bed adds are caught.
-    inputs.push('-stream_loop', '-1', '-ss', fixed(bed.inSec), '-t', fixed(totalSec + 1), '-i', bed.path)
-    const m = next++
     // A bed that stops early (under a cold open) fades out to its end, and silence carries it to the video's.
     const ends = Math.min(totalSec, bed.untilSec ?? totalSec)
     const out = Math.min(bed.fadeOutSec, ends)
@@ -1756,10 +2173,39 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
       out > 0 ? `afade=t=out:st=${exact(Math.max(0, ends - out))}:d=${exact(out)}` : null,
       ends < totalSec ? `atrim=duration=${exact(ends)},apad,atrim=duration=${exact(totalSec)}` : null
     ].filter(Boolean)
-    chains.push(
-      `[${m}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration=${exact(totalSec)},asetpts=PTS-STARTPTS,` +
-        `asetnsamples=n=480,${bedVolume(bed.gainDb, bed.keys)}${fades.length ? `,${fades.join(',')}` : ''}[abed]`
-    )
+    const parts = (bed.parts ?? []).filter((p) => p.startSec < ends && p.endSec > p.startSec)
+    if (parts.length > 1) {
+      // A bed that changes track: each track read from its own start, cut to its stretch and the old one's tail,
+      // delayed to where its section starts, at its own gain; then together they dip along the keys and fade.
+      const labels: string[] = []
+      parts.forEach((p, i) => {
+        const last = i === parts.length - 1
+        const len = Math.max(0.05, (last ? totalSec : p.endSec + CHANGE_OUT_SEC) - p.startSec)
+        inputs.push('-stream_loop', '-1', '-ss', fixed(p.inSec), '-t', fixed(len + 1), '-i', p.path)
+        const m = next++
+        const shape = [
+          i > 0 ? `afade=t=in:st=0:d=${exact(CHANGE_IN_SEC)}` : null,
+          last ? null : `afade=t=out:st=${exact(p.endSec - p.startSec)}:d=${exact(CHANGE_OUT_SEC)}`,
+          p.startSec > 0 ? `adelay=delays=${Math.round(p.startSec * 1000)}:all=1` : null
+        ].filter(Boolean)
+        chains.push(
+          `[${m}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration=${exact(len)},asetpts=PTS-STARTPTS,` +
+            `volume=${p.gainDb.toFixed(2)}dB,${shape.join(',')}${shape.length ? ',' : ''}apad,atrim=duration=${exact(totalSec)}[abed${i}]`
+        )
+        labels.push(`[abed${i}]`)
+      })
+      chains.push(
+        `${labels.join('')}amix=inputs=${labels.length}:duration=longest:normalize=0,atrim=duration=${exact(totalSec)},` +
+          `asetpts=PTS-STARTPTS,asetnsamples=n=480,${bedVolume(0, bed.keys)}${fades.length ? `,${fades.join(',')}` : ''}[abed]`
+      )
+    } else {
+      inputs.push('-stream_loop', '-1', '-ss', fixed(bed.inSec), '-t', fixed(totalSec + 1), '-i', bed.path)
+      const m = next++
+      chains.push(
+        `[${m}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration=${exact(totalSec)},asetpts=PTS-STARTPTS,` +
+          `asetnsamples=n=480,${bedVolume(bed.gainDb, bed.keys)}${fades.length ? `,${fades.join(',')}` : ''}[abed]`
+      )
+    }
     // The music's strip in the mixer, when it has one: its effects, fader and pan, after its own level and fades.
     const bedOut = mix?.music ? 'abedmix' : 'abed'
     if (mix?.music) chains.push(...busChains(mix.music, 'abed', bedOut, totalSec))
@@ -1819,15 +2265,43 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
   ]
 }
 
+/**
+ * The longest command line ffmpeg is handed as it is: Windows takes 32,767 characters, a Mac about a megabyte with
+ * the environment. Past it the filter graph goes to ffmpeg in a file (graphInFile).
+ */
+export function mostArgs(os: string): number {
+  return os === 'win32' ? 24_000 : 400_000
+}
+
+/**
+ * The arguments with a filter graph too long for a command line moved into a file, as -filter_complex_script,
+ * which the app's ffmpeg 6.0 and the newer ones read alike: a blurred camera move repeats its expressions once for
+ * each moment of its shutter (render/camera blurredMove), and an edit with many of them ran past what a Mac lets a
+ * program be started with (spawn E2BIG). `done` removes the file.
+ */
+export async function graphInFile(args: string[]): Promise<{ args: string[]; done: () => Promise<void> }> {
+  const i = args.indexOf('-filter_complex')
+  const total = args.reduce((n, a) => n + a.length + 1, 0)
+  if (i < 0 || i + 1 >= args.length || total <= mostArgs(platform().os)) return { args, done: async () => undefined }
+  const dir = await platform().files.tempDir('graph')
+  const file = `${dir}/graph.txt`
+  await platform().files.writeText(file, args[i + 1])
+  return {
+    args: [...args.slice(0, i), '-filter_complex_script', file, ...args.slice(i + 2)],
+    done: () => platform().files.remove(dir).catch(() => undefined)
+  }
+}
+
 /** Runs ffmpeg, reporting 0 to 1 against the expected output length. */
 export async function runRender(
   ffmpeg: string,
-  args: string[],
+  given: string[],
   durationSec: number,
   onProgress: (fraction: number) => void = () => undefined,
   signal?: AbortSignal
 ): Promise<void> {
   let stderr = ''
+  const { args, done } = await graphInFile(given)
   const r = await platform().run(ffmpeg, ['-nostats', '-progress', 'pipe:1', ...args], {
     signal,
     onStdout: (text) => {
@@ -1837,7 +2311,7 @@ export async function runRender(
       }
     },
     onStderr: (text) => (stderr = (stderr + text).slice(-8000))
-  })
+  }).finally(done)
   if (r.code !== 0) {
     // Its last lines, and how it stopped when a signal stopped it: that leaves no line of its own.
     const said = stderr.trim().split('\n').slice(-6)
@@ -1887,6 +2361,8 @@ export interface RenderCutOptions {
   brand?: { colors: { text: string; accent: string }; logo: LogoMark | null } | null
   /** Motion graphics from renderCutMotion, laid over the joined picture in the last pass. */
   overlays?: OverlaySpan[] | null
+  /** Its graphics that go under the captions, laid on before they are burned in. */
+  under?: OverlaySpan[] | null
   /**
    * The layer tracks from renderCutLayers: pictures under the captions, and
    * sounds mixed in. `overBase` draws the stretches where a layer blends with
@@ -1899,6 +2375,11 @@ export interface RenderCutOptions {
   } | null
   /** Scene effects from renderCutFx (main/fx-render), worked into the joined picture in the last pass. */
   fx?: GraphOptions['fx']
+  /**
+   * The person cut out of the recordings (main/cutout), for a speaker's head drawn over a split's seam (Broll.pop);
+   * without them the head is not drawn over it.
+   */
+  cutouts?: CutoutTrack[]
   /** Where the built-in sound effects are kept once made; the work folder when absent. */
   sfxDir?: string
   /**
@@ -1908,6 +2389,8 @@ export interface RenderCutOptions {
   captionWords?: Resolved['words']
   /** Where some words' captions sit instead of the look's own height, by id (shared/subtitles captionSits): the seams when absent. */
   captionSits?: Record<string, number>
+  /** What the cutaways filling the frame show (main/cut-work readCutaways): a stream's clip stacks its camera over the rest. */
+  cutaways?: CutawayPictures | null
   /** Who says each word, by id, where speakers are told apart: a look may set other voices apart. */
   speakers?: Record<string, number>
   /** How the picture is encoded: x264 when absent, as on a computer. */
@@ -1938,7 +2421,9 @@ export function inputsFor(s: Segment): number {
   const inset = s.inset && !s.broll ? 1 : 0
   if (!s.broll) return speaker + sound + inset
   const reads = s.broll.steps ? srcLength(s.broll.steps) : (s.picture?.durationSec ?? s.durationSec)
-  return speaker + sound + (s.broll.reverse ? reverseSlices(s.broll.startSec, reads).length : 1)
+  // The cut-out the speaker's head is drawn through over a split's seam.
+  const pop = headDrawnOver(s) ? 1 : 0
+  return speaker + sound + (s.broll.reverse ? reverseSlices(s.broll.startSec, reads).length : 1) + pop
 }
 
 /**
@@ -2019,14 +2504,24 @@ export function bedFor(music: Music, resolved: Resolved, loudness: number | null
   // Under a cold open only, unless it was set to play under everything: to the end of the cold open's last moment.
   const lastOpen = music.coldOpenOnly === false ? undefined : [...(cut?.beats ?? [])].reverse().find((b) => b.coldOpen)
   const untilSec = lastOpen ? resolved.beats.find((b) => b.id === lastOpen.id)?.outEnd : undefined
+  const gainOf = (lufs: number | undefined): number => voice + music.levelDb - (lufs ?? TYPICAL_TRACK_LUFS)
+  // Each track at the same level against the voice, whatever it was mastered at.
+  const parts = bedParts(music, resolved).map((p) => ({
+    path: p.track.path,
+    inSec: p.track.inSec,
+    gainDb: gainOf(p.track.lufs),
+    startSec: p.startSec,
+    endSec: p.endSec
+  }))
   return {
-    path: music.path,
-    inSec: music.inSec,
-    gainDb: voice + music.levelDb - (music.lufs ?? TYPICAL_TRACK_LUFS),
-    keys: duckingKeys(resolved.words, music.duckDb, resolved.durationSec),
+    path: parts[0].path,
+    inSec: parts[0].inSec,
+    gainDb: parts[0].gainDb,
+    keys: bedKeys(music, resolved, cut),
     fadeInSec: music.fadeInSec,
     fadeOutSec: music.fadeOutSec,
-    ...(untilSec !== undefined ? { untilSec } : {})
+    ...(untilSec !== undefined ? { untilSec } : {}),
+    ...(parts.length > 1 ? { parts } : {})
   }
 }
 
@@ -2055,7 +2550,7 @@ async function sfxFor(cut: Cut, resolved: Resolved, ffmpeg: string, dir: string)
   const out: SfxOptions[] = []
   for (const p of placed) {
     const path = p.sfx.kind ? await makeSfx(ffmpeg, p.sfx.kind, dir) : (p.sfx.path as string)
-    out.push({ path, startSec: p.startSec, trimSec: p.trimSec, gainDb: sfxGainDb(p.sfx) })
+    out.push({ path, startSec: p.startSec, trimSec: p.trimSec, playSec: p.playSec, gainDb: sfxGainDb(p.sfx) })
   }
   return out
 }
@@ -2211,7 +2706,11 @@ export async function renderCut(
     })
   )
   const zscale = await hasZscale(opts.ffmpeg)
-  const segments = cameraSegments(cut, resolved, sources, sizes, zscale, { width, height })
+  const segments = cameraSegments(cut, resolved, sources, sizes, zscale, { width, height }, opts.cutaways ?? null)
+  // The speaker's head over a split's seam (Broll.pop): the cut-outs it is drawn through (main/pop-render).
+  if (opts.cutouts?.length && segments.some((s) => s.pop)) {
+    await preparePops(segments, { tracks: opts.cutouts, width, fps, ffmpeg: opts.ffmpeg, workDir: opts.workDir, signal: opts.signal })
+  }
   // Beats shown as a grid (edit/grid): every panel, the ground and the labels, before the sound is read.
   if (cut.beats.some((b) => b.treatment.grid)) {
     await prepareGrids(segments, {
@@ -2253,7 +2752,8 @@ export async function renderCut(
     const live = path ? channels.get(path) : null
     if (live !== null && live !== undefined) s.soundChannel = live
   }
-  await checkInputs(segments, opts.brand?.logo ?? null, [cut.music?.path, cut.look?.lut?.path], cut)
+  const sectionTracks = (cut.music?.sections ?? []).map((x) => x.track?.path)
+  await checkInputs(segments, opts.brand?.logo ?? null, [cut.music?.path, ...sectionTracks, cut.look?.lut?.path], cut)
   const total = resolved.durationSec
   const progress = opts.onProgress ?? (() => undefined)
   await platform().files.mkdir(opts.workDir)
@@ -2278,13 +2778,14 @@ export async function renderCut(
   // A cut's own words, read for where its sentences start (shared/subtitles), when the pass has not said which are shown.
   const shown = opts.captionWords ?? sentenceStarts(resolved.words)
   if (cut.captions.on && shown.length > 0) {
-    const words: TranscriptWord[] = shownWords(
+    const said: TranscriptWord[] = shownWords(
       shown,
       cut.captions,
       resolved.words,
       opts.captionSits ? new Map(Object.entries(opts.captionSits)) : captionSeams(cut, resolved.words),
       new Map(Object.entries(opts.speakers ?? {}))
     )
+    const words = onPictureCuts(said, pictureCuts(cut, resolved, sources), fps)
     const style = captionStyleFor(cut.captions, width, opts.brand?.colors ?? null, height)
     // libass colours captions in YUV, with BT.709 on 7.0 and BT.601 on 6.0 and 6.1, where the colours are
     // moved to the ones BT.601 turns into BT.709's values. Going through RGB instead is exact everywhere
@@ -2329,9 +2830,17 @@ export async function renderCut(
     outputPath: opts.outputPath,
     logo: opts.brand?.logo ?? null,
     overlays: opts.overlays ?? null,
+    under: opts.under ?? null,
     layers: opts.layers?.overlays ?? null,
     sounds: opts.layers?.sounds ?? [],
-    fx: opts.fx ?? null
+    fx: opts.fx ?? null,
+    loop: cut.loop
+      ? {
+          end: cut.loop.end,
+          first: cut.loop.at ?? loopPoint(cut, resolved, sources, 0, { width, height }),
+          last: cut.loop.at ?? loopPoint(cut, resolved, sources, Math.max(0, resolved.durationSec - 1 / fps), { width, height })
+        }
+      : null
   }
   // One pass over several pieces holds pictures it has not reached yet: the
   // loudness filter looks 3 s ahead, the sound opens the next pieces' inputs

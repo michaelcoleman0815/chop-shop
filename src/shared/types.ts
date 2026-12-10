@@ -234,8 +234,19 @@ export interface CaptionStyle {
    * as interview shows caption a phrase ("Even at 120 million views", "biggest show ever in India?").
    */
   bare?: boolean
+  /** With `bare`: the closing comma or full stop kept, and only a broken-off word's dash, a lone quote mark and an "uh" left off. */
+  stops?: boolean
   /** Where this look puts a named position's foot, as a share of the height, when it sits other than the usual. */
   positions?: Partial<Record<'top' | 'middle' | 'chest' | 'bottom', number>>
+  /**
+   * Where this look sits over a split and over a cutaway filling the frame, in place of a split's seam and its own
+   * height (motion/captions splitSits): `split` on the speaker under the picture, as a share of the speaker's part
+   * from its top; `cutaway` as a share of the frame's height to the foot. A tech Short sets its one word on the
+   * chest under a strip of product and high over the product when it fills the frame.
+   */
+  sits?: { split?: number; cutaway?: number }
+  /** Letters set closer (negative) or further apart, in ems: the tight display tracking of a tech Short's word. */
+  tracking?: number
   /**
    * Builds the sentence as it is said: each group is laid out whole from its first word, and a word shows
    * from the moment it is said until the group clears, so the lines fill in place and never move. The
@@ -263,6 +274,13 @@ export interface CaptionStyle {
   wrapFrac?: number
   /** Every word in lower case, as The Life Church sets its quiet captions. */
   lowercase?: boolean
+  /**
+   * The look as a channel sets it in its own long-form, measured on its frames: the capitals' height and the
+   * baseline (foot) as shares of the frame's height, and the outline as a share of the capitals' height. A wide frame
+   * sets the look by these, in place of the long-form defaults (WIDE_CAPTION_SCALE, WIDE_POSITION_FRAC and the
+   * thinner edge), so a look taken from a channel's own long-form looks as it does there.
+   */
+  measured?: { cap: number; foot: number; outlineOfCap: number }
   /**
    * Pages hold to the count (wordsPerGroup), never running a word or two over to finish a sentence: three
    * words at a time means three, as Lecrae's and The Life Church's quiet captions are set. A sentence's end or

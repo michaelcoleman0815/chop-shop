@@ -21,6 +21,7 @@ import { drawAdjustment } from './adjust'
 import { drawMap } from '../maps/paint'
 import { drawParticles } from '../particles/draw'
 import { keyedPicture } from './chroma'
+import { flatPicture } from './flat'
 import { drawCut, isCut } from './roto'
 import type {
   Anim,
@@ -224,6 +225,8 @@ function drawPlain(ctx: Ctx, layer: Layer, t0: number, parentOpacity: number, st
   const opacity = parentOpacity * tf.opacity
   if (opacity <= 0.002 || Math.abs(tf.sx) < 1e-4 || Math.abs(tf.sy) < 1e-4) return
 
+  // One drawn only with a cut-out cannot be cut here, so it is not drawn.
+  if (layer.matte?.only === 'with' && !st.res.createCanvas) return
   // Masks and a matte: drawn whole on a canvas of its own, cut there, and laid on (shared/motion/roto).
   if (st.cutting !== layer && st.res.createCanvas && isCut(layer, st.res)) {
     const cut = drawCut({
@@ -836,16 +839,71 @@ function drawShape(ctx: Ctx, layer: ShapeLayer, local: number, length: number, o
     }
     if (layer.stroke && strokeW > 0) {
       applyStroke(ctx, layer.stroke, local, length, strokeW, override)
-      if (layer.stroke.dash?.length) {
-        // Dashed, whole: trim draws with dashes of its own, so the two do not mix.
-        ctx.setLineDash(layer.stroke.dash)
-        ctx.beginPath()
-        tracePath(ctx, cmds)
-        ctx.stroke()
-        ctx.setLineDash([])
-      } else strokeTrimmed(ctx, cmds, trimA, trimB)
+      if (layer.stroke.dash?.length) dashedTrimmed(ctx, cmds, layer.stroke.dash, trimA, trimB)
+      else strokeTrimmed(ctx, cmds, trimA, trimB)
     }
   })
+}
+
+/**
+ * A dashed stroke drawn on: the dashes stay where they are along the path and only those inside the trim show, as a
+ * dashed line being drawn rather than a pattern crawling. Each subpath starts its dashes afresh, as canvas does.
+ */
+function dashedTrimmed(ctx: Ctx, cmds: Cmd[], dash: number[], a: number, b: number): void {
+  const lo = Math.max(0, Math.min(a, b))
+  const hi = Math.min(1, Math.max(a, b))
+  if (hi - lo <= 1e-4) return
+  if (lo <= 1e-4 && hi >= 1 - 1e-4) {
+    ctx.setLineDash(dash)
+    ctx.beginPath()
+    tracePath(ctx, cmds)
+    ctx.stroke()
+    ctx.setLineDash([])
+    return
+  }
+  const pattern = (dash.length % 2 ? [...dash, ...dash] : dash).map((d) => Math.max(0.01, d))
+  const subs = subpaths(cmds)
+  const lengths = subpathLengths(cmds)
+  const total = lengths.reduce((n, l) => n + l, 0)
+  if (total <= 0) return
+  const from = lo * total
+  const to = hi * total
+  let at = 0
+  subs.forEach((sub, i) => {
+    const len = lengths[i] ?? 0
+    const u0 = Math.max(0, from - at)
+    const u1 = Math.min(len, to - at)
+    at += len
+    if (u1 - u0 <= 0.01) return
+    // The pattern's dashes cut to the trim, as dash and gap lengths from the first one shown, offset to it; the
+    // last gap runs past the path's end and round to its start, so nothing before the first shows.
+    const out: number[] = []
+    let first = 0
+    let end = 0
+    let pos = 0
+    for (let k = 0; pos < u1 && k < 20000; k++) {
+      const d = pattern[k % pattern.length]
+      const s0 = Math.max(pos, u0)
+      const s1 = Math.min(pos + d, u1)
+      if (k % 2 === 0 && s1 > s0) {
+        if (out.length === 0) {
+          first = s0
+          out.push(s1 - s0)
+        } else out.push(s0 - end, s1 - s0)
+        end = s1
+      }
+      pos += d
+    }
+    if (out.length === 0) return
+    out.push(len + first + 2)
+    ctx.setLineDash(out)
+    ctx.lineDashOffset = -first
+    ctx.beginPath()
+    tracePath(ctx, sub)
+    ctx.stroke()
+    ctx.lineDashOffset = 0
+  })
+  ctx.setLineDash([])
 }
 
 function commandBox(cmds: Cmd[]): Box {
@@ -943,12 +1001,15 @@ function drawImageLayer(
     return
   }
   const key = layer.asset ?? (layer.file ? `file:${layer.file}` : undefined)
-  const img = key ? st.res.images?.get(key) : undefined
-  const { width: iw, height: ih } = img ? imageSize(img) : { width: 0, height: 0 }
-  if (!img || !iw || !ih) {
+  const shown = key ? st.res.images?.get(key) : undefined
+  const { width: iw, height: ih } = shown ? imageSize(shown) : { width: 0, height: 0 }
+  if (!shown || !iw || !ih) {
     drawFallback(ctx, layer)
     return
   }
+  // Only its outline: with no canvas to fill it on, nothing, for the picture itself would give away who it is.
+  const img = layer.flat ? flatPicture(shown, iw, ih, layer.flat, st.res.createCanvas) : shown
+  if (!img) return
   if (layer.key) {
     // The key's colour taken out first (shared/motion/chroma), kept for the next frame.
     const keyed = keyedPicture(img, iw, ih, layer.key, st.res.createCanvas, st.res.keySize, true)
@@ -1015,7 +1076,8 @@ function markCmds(slug: string, path: string): Cmd[] {
 /**
  * A brand mark: on a tile in the brand's colour with the mark in white (or
  * ink, on a light colour), or bare in the brand's colour, white when that
- * colour is too dark to read on a picture.
+ * colour is too dark to read on a picture; on a light ground of its own (a
+ * white disc), dark stays dark and only a pale colour turns ink.
  */
 function drawLogo(ctx: Ctx, layer: ImageLayer, mark: LogoMark, local: number, length: number): void {
   const hex = `#${mark.hex}`
@@ -1024,7 +1086,7 @@ function drawLogo(ctx: Ctx, layer: ImageLayer, mark: LogoMark, local: number, le
   const own = layer.color !== undefined ? sampleColor(layer.color, local, length, '#FFFFFF') : null
   // White on the brand's colour, as app icons are, unless the colour is pale.
   const onTile = own ?? (luminance(hex) > 0.5 ? '#15161A' : '#FFFFFF')
-  const bare = own ?? (luminance(hex) > 0.12 ? hex : '#FFFFFF')
+  const bare = own ?? (layer.ground === 'light' ? (luminance(hex) > 0.8 ? '#15161A' : hex) : luminance(hex) > 0.12 ? hex : '#FFFFFF')
   const size = layer.tile ? side * (layer.tile === 'round' ? 0.54 : 0.58) : side
   withEffects(ctx, layer.effects, (pass, override) => {
     if (layer.tile) {
@@ -1155,12 +1217,13 @@ function drawScene3DLayer(ctx: Ctx, layer: Scene3DLayer, local: number, opacity:
 
 // ---------- Text ----------
 
-/** A unit of text away from rest: opacity, offset, scale, rotation, blur, tracking, wipe, and a colour mixed in. */
+/** A unit of text away from rest: opacity, offset, scale, width, rotation, blur, tracking, wipe, and a colour mixed in. */
 interface Unit {
   opacity: number
   x: number
   y: number
   scale: number
+  scaleX: number
   rotation: number
   blur: number
   tracking: number
@@ -1174,6 +1237,7 @@ const rest = (): Unit => ({
   x: 0,
   y: 0,
   scale: 1,
+  scaleX: 1,
   rotation: 0,
   blur: 0,
   tracking: 0,
@@ -1236,6 +1300,7 @@ function applyAnimator(a: Animator, units: Unit[], starts: (number | null)[], lo
     if (f.x !== undefined) u.x += f.x * q
     if (f.y !== undefined) u.y += f.y * q
     if (f.scale !== undefined) u.scale *= Math.max(0, f.scale + (1 - f.scale) * p)
+    if (f.scaleX !== undefined) u.scaleX *= Math.max(0, f.scaleX + (1 - f.scaleX) * p)
     if (f.rotation !== undefined) u.rotation += f.rotation * q
     if (f.blur !== undefined) u.blur += Math.max(0, f.blur * q)
     if (f.tracking !== undefined) u.tracking += f.tracking * q
@@ -1332,10 +1397,10 @@ export function countText(c: NonNullable<TextLayer['count']>, local: number, len
 
 function unitTransform(ctx: Ctx, u: Unit, px: number, py: number): void {
   if (u.x || u.y) ctx.translate(u.x, u.y)
-  if (u.scale !== 1 || u.rotation) {
+  if (u.scale !== 1 || u.scaleX !== 1 || u.rotation) {
     ctx.translate(px, py)
     if (u.rotation) ctx.rotate((u.rotation * Math.PI) / 180)
-    if (u.scale !== 1) ctx.scale(u.scale, u.scale)
+    if (u.scale !== 1 || u.scaleX !== 1) ctx.scale(u.scale * u.scaleX, u.scale)
     ctx.translate(-px, -py)
   }
 }
@@ -1547,7 +1612,7 @@ function drawText(ctx: Ctx, layer: TextLayer, local: number, length: number, opa
             const gi = word.charStart + ci
             const cu = frame.chars[gi]
             const a = alpha * cu.opacity
-            if (a <= 0.002 || cu.scale === 0) return
+            if (a <= 0.002 || cu.scale === 0 || cu.scaleX === 0) return
             // Tracking spreads characters out from the middle of their line. A tabular
             // digit is centred in its column, as faces with tabular figures draw them.
             const column = layer.font.tabular && /\d/.test(c.ch) ? (c.w - st.measure(word.font, c.ch)) / 2 : 0
@@ -1795,7 +1860,8 @@ function drawTextOnPath(
         ctx.rotate(p.angle)
         ctx.translate(cu.x + wu.x + lu.x, cu.y + wu.y + lu.y)
         const s = cu.scale * wu.scale * lu.scale
-        if (s !== 1) ctx.scale(s, s)
+        const sx = s * cu.scaleX * wu.scaleX * lu.scaleX
+        if (s !== 1 || sx !== 1) ctx.scale(sx, s)
         ctx.globalAlpha = a
         ctx.font = word.font
         const style = typeof fill === 'string' ? tinted(fill, cu) : fill

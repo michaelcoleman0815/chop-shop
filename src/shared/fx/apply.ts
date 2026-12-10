@@ -68,6 +68,13 @@ export function checkFx(call: FxCall, ctx: FxOpContext): string | null {
   if (color && !isGradient(color.toLowerCase()) && !/^#[0-9a-fA-F]{6}$/.test(color))
     return `${color} is not a colour I can use; name a gradient like gold or caribbean, or give #RRGGBB.`
   if (call.at.length === 1) return 'A point in the frame needs both its across and its down, like [0.5, 0.4].'
+  // An effect kept from before spots had boxes has none.
+  const box = call.box ?? []
+  if (box.length > 0 && box.length < 4)
+    return 'A spot needs where it starts and how big it is, like [0.6, 0.2, 0.2, 0.08]: across, down, wide and tall.'
+  if (box.length === 4 && (box[2] < 0.01 || box[3] < 0.01)) return 'A spot that small would hide nothing.'
+  if (call.kind === 'spot' && box.length !== 4 && call.on !== 'subject' && call.on !== 'auto')
+    return 'A spot blur needs the spot, as a box [x, y, width, height], or on subject to hide the faces.'
   if (call.strength > 0 && call.strength < 0.25) return 'An effect that faint would not show; 0.25 is the least.'
   const unknown = call.extra.find((e) => !(FX_EXTRAS as readonly string[]).includes(e.trim().toLowerCase()))
   if (unknown) return `${unknown} is not something an effect can add; it can take ${FX_EXTRAS.join(', ')}.`
@@ -106,9 +113,14 @@ export function updateFx(cut: Cut, id: string, raw: unknown, ctx: FxOpContext): 
   if (!parsed.success)
     return { ok: false, reason: `That change is not shaped right: ${parsed.error.issues[0]?.message}` }
   const change: FxChange = parsed.data
-  const was = fx[i]
+  const { follow: followed, ...was } = fx[i]
+  // A new box is a new spot: the path followed for the old one goes, unless the change brings its own.
+  const boxed = change.box !== undefined && (change.box.length === 0 || change.box.length === 4)
+  const follow = change.follow !== undefined ? (change.follow ?? undefined) : boxed ? undefined : followed
   const next: FxItem = tidy({
     ...was,
+    ...(boxed ? { box: change.box } : {}),
+    ...(follow ? { follow } : {}),
     ...(change.from?.trim() ? { from: change.from.trim() } : {}),
     ...(change.to !== undefined ? { to: change.to } : {}),
     ...(change.on !== undefined ? { on: change.on } : {}),

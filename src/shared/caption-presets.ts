@@ -636,6 +636,256 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
       positions: { chest: 0.72 }
     }
   },
+  // Tech (docs/research/tech-content.md, measured on every frame). Every one is still: a page shows whole on one
+  // frame and is replaced on one frame, with nothing growing or lighting as it is said. Sizes are libass's (the
+  // face's Windows ascent and descent together) in a 1080 by 1920 frame, worked from the capitals' height.
+  {
+    // The owner's own tech videos: one to three words a page ("a Pixel", "the phone connection"), lower case but
+    // names, no punctuation, white Montserrat Bold (its stems match theirs; SemiBold's are a fifth thinner) with a
+    // solid black edge a quarter of the capitals' height, no shadow, no box. In their long-form the capitals stand
+    // 5.3% of the height with the baseline 0.90 down, and the look keeps that there (measured), as the owner asked
+    // for their own tech long-form (2026-11-29). In a Short its capitals stand 3% of the height.
+    id: 'tech',
+    name: 'Tech',
+    style: {
+      ...BASE,
+      fontFamily: 'Montserrat Bold',
+      wordsPerGroup: 3,
+      exact: true,
+      fontSizePx: 113,
+      textColor: '#FFFFFF',
+      activeColor: '#FFFFFF',
+      outlineColor: '#000000',
+      outlinePx: 14,
+      shadowPx: 0,
+      uppercase: false,
+      activeScale: 1,
+      plain: true,
+      measured: { cap: 0.053, foot: 0.9, outlineOfCap: 0.25 }
+    }
+  },
+  {
+    // MKBHD's Shorts: one to three words in white capitals of a bold geometric sans (Poppins-like; Figtree Bold runs
+    // as wide for its height, where Montserrat ran 10% wider), a thin black edge (0.046 of the capitals) and a small
+    // hard shadow, punctuation kept. Capitals 2.8% of the height, the baseline 0.773 down.
+    id: 'tech-caps',
+    name: 'Tech capitals',
+    style: {
+      ...BASE,
+      fontFamily: 'Figtree Bold',
+      wordsPerGroup: 3,
+      exact: true,
+      fontSizePx: 94,
+      textColor: '#FFFFFF',
+      activeColor: '#FFFFFF',
+      outlineColor: '#000000',
+      outlinePx: 3,
+      shadowPx: 2,
+      uppercase: true,
+      activeScale: 1,
+      steady: true,
+      positions: { chest: 0.782, bottom: 0.782 }
+    }
+  },
+  {
+    // Dave2D's Shorts: a word or a term a page in white sentence case with a soft shadow and no edge, under the
+    // chin (the baseline 0.512 down), the key term in amber #FFBA12. Capitals 2.4% of the height. His face is a
+    // wide rounded one, wider than any bundled; Montserrat Bold is the nearest, set a little large to meet it.
+    id: 'tech-key',
+    name: 'Tech key word',
+    style: {
+      ...BASE,
+      fontFamily: 'Montserrat Bold',
+      wordsPerGroup: 2,
+      exact: true,
+      fontSizePx: 96,
+      textColor: '#FFFFFF',
+      activeColor: '#FFFFFF',
+      outlineColor: '#000000',
+      outlinePx: 0,
+      shadowPx: 3,
+      uppercase: false,
+      activeScale: 1,
+      steady: true,
+      keyColor: '#FFBA12',
+      ownKey: true,
+      positions: { chest: 0.522, middle: 0.522 }
+    }
+  },
+  {
+    // JerryRigEverything's Shorts: one word at a time in lower case, as said, white semibold with a soft shadow
+    // and no edge, low (the baseline 0.821 down). Tall letters 4.6% of the height in a face narrower than Inter, so
+    // set between his height and his width.
+    id: 'tech-word',
+    name: 'Tech one word',
+    style: {
+      ...BASE,
+      fontFamily: 'Inter SemiBold',
+      wordsPerGroup: 1,
+      fontSizePx: 132,
+      textColor: '#FFFFFF',
+      activeColor: '#FFFFFF',
+      outlineColor: '#000000',
+      outlinePx: 0,
+      shadowPx: 3,
+      uppercase: false,
+      activeScale: 1,
+      steady: true,
+      lowercase: true,
+      positions: { chest: 0.835, bottom: 0.835 }
+    }
+  },
+  {
+    // The split-screen tech Short (pictures in a strip across the top, the speaker under it): one word a page as
+    // said, white bold grotesque set tight with a soft shadow, the key word lemon #F9FD61 half as big again on the
+    // same baseline. Lower case 3% of the height; the baseline 0.585 down on a split, 0.33 over a picture filling
+    // the frame, 0.63 over the speaker alone. Its face is narrower than Inter, so Inter is set closer to meet it.
+    id: 'tech-split',
+    name: 'Tech split word',
+    style: {
+      ...BASE,
+      fontFamily: 'Inter SemiBold',
+      wordsPerGroup: 1,
+      exact: true,
+      fontSizePx: 87,
+      tracking: -0.06,
+      textColor: '#FFFFFF',
+      activeColor: '#FFFFFF',
+      outlineColor: '#000000',
+      outlinePx: 0,
+      shadowPx: 3,
+      uppercase: false,
+      activeScale: 1,
+      steady: true,
+      keyColor: '#F9FD61',
+      ownKey: true,
+      keyFace: 'Inter SemiBold',
+      keyScale: 1.5,
+      positions: { chest: 0.64, middle: 0.64, bottom: 0.64 },
+      sits: { split: 0.4, cutaway: 0.34 }
+    }
+  },
+  {
+    // The owner's pick for their split Shorts (8 and 9 December 2026, their "brightness," and "available"), on the whole
+    // time: one word a page in lower case, its comma or full stop kept, no word picked out, in a white bold Helvetica set
+    // so tight the letters touch. TeX Gyre Heros Bold, sized and tracked over their "available": 0.083 em closer, a
+    // pixel or two off their letters at 1080p. Its baseline is the split word's.
+    id: 'split-white',
+    name: 'Split word, white',
+    style: {
+      ...BASE,
+      fontFamily: 'TeXGyreHeros-Bold',
+      wordsPerGroup: 1,
+      exact: true,
+      fontSizePx: 171,
+      letterEm: 0.35,
+      tracking: -0.058,
+      textColor: '#FFFFFF',
+      activeColor: '#FFFFFF',
+      outlineColor: '#000000',
+      outlinePx: 0,
+      shadowPx: 2,
+      uppercase: false,
+      activeScale: 1,
+      steady: true,
+      lowercase: true,
+      bare: true,
+      stops: true,
+      positions: { chest: 0.6455, middle: 0.6455, bottom: 0.6455 },
+      sits: { split: 0.4055, cutaway: 0.3455 }
+    }
+  },
+  {
+    // Varun Mayya's news Shorts: two to four words in yellow sentence case on a black rounded plate, small
+    // (capitals 1.7% of the height), the baseline 0.744 down, on the pages too.
+    id: 'news-box',
+    name: 'News box',
+    style: {
+      ...BASE,
+      fontFamily: 'Inter SemiBold',
+      wordsPerGroup: 4,
+      exact: true,
+      fontSizePx: 58,
+      textColor: '#FFFF00',
+      activeColor: '#FFFF00',
+      outlineColor: '#000000',
+      outlinePx: 12,
+      shadowPx: 0,
+      uppercase: false,
+      activeScale: 1,
+      steady: true,
+      boxColor: '#000000',
+      positions: { chest: 0.75, bottom: 0.75 }
+    }
+  },
+  {
+    // Jeff Su's Shorts: two to four words in dark sentence case on a light grey rounded plate, small (letters 1.9%
+    // of the height), the plate from 0.751 to 0.788 down.
+    id: 'news-pill',
+    name: 'News pill',
+    style: {
+      ...BASE,
+      fontFamily: 'Inter SemiBold',
+      wordsPerGroup: 4,
+      exact: true,
+      fontSizePx: 57,
+      textColor: '#1A1A1A',
+      activeColor: '#1A1A1A',
+      outlineColor: '#B4B4B4',
+      outlinePx: 7,
+      shadowPx: 0,
+      uppercase: false,
+      activeScale: 1,
+      steady: true,
+      boxColor: '#B4B4B4',
+      positions: { chest: 0.784, bottom: 0.784 }
+    }
+  },
+  {
+    // Cleo Abram's Shorts: three to five words on one line in small white grotesque capitals (Instrument Sans Bold
+    // runs as wide for its height), no plate, a faint shadow; capitals 1.6% of the height, the baseline 0.799 down.
+    id: 'tech-small-caps',
+    name: 'Tech small capitals',
+    style: {
+      ...BASE,
+      fontFamily: 'Instrument Sans Bold',
+      wordsPerGroup: 4,
+      exact: true,
+      fontSizePx: 58,
+      textColor: '#FFFFFF',
+      activeColor: '#FFFFFF',
+      outlineColor: '#000000',
+      outlinePx: 0,
+      shadowPx: 2,
+      uppercase: true,
+      activeScale: 1,
+      steady: true,
+      positions: { chest: 0.807, bottom: 0.807 }
+    }
+  },
+  {
+    // TechLinked's news Shorts: two lines of two to four words in white heavy sentence case with a black edge,
+    // bigger than the rest (capitals 3.2% of the height), lines up to 0.79 of the width, the last baseline 0.792 down.
+    // Their letters are set tight; Inter's run wider, so it is set a little smaller on a wider line to break the same.
+    id: 'news-big',
+    name: 'News big',
+    style: {
+      ...BASE,
+      fontFamily: 'Inter ExtraBold',
+      wordsPerGroup: 4,
+      fontSizePx: 96,
+      wrapFrac: 0.9,
+      textColor: '#FFFFFF',
+      activeColor: '#FFFFFF',
+      outlineColor: '#000000',
+      outlinePx: 7,
+      shadowPx: 0,
+      uppercase: false,
+      activeScale: 1,
+      steady: true,
+      positions: { chest: 0.8, bottom: 0.8 }
+    }
+  },
   {
     id: 'clean',
     name: 'Clean',
@@ -664,6 +914,9 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
     }
   }
 ]
+
+/** The tech looks the planner may name (docs/research/tech-content.md): the owner's own, then the big channels' Shorts. */
+export const TECH_CAPTION_LOOKS = ['tech', 'tech-caps', 'tech-key', 'tech-word', 'tech-split', 'split-white', 'news-box', 'news-pill', 'tech-small-caps', 'news-big'] as const
 
 export function presetById(id: string): CaptionPreset {
   return CAPTION_PRESETS.find((p) => p.id === id) ?? CAPTION_PRESETS[0]

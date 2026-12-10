@@ -40,8 +40,14 @@ export const MOTION_KINDS = [
   'steps',
   'sticker',
   'logo',
+  'pop',
+  'subscribe',
+  'badge',
   'market',
   'screenshot',
+  'article',
+  'footage',
+  'opener',
   'device',
   'chips',
   'video-cards',
@@ -58,7 +64,8 @@ export const MOTION_KINDS = [
   'headline',
   'clock',
   'dial',
-  'layers'
+  'layers',
+  'named'
 ] as const
 export const MotionKindSchema = z.enum(MOTION_KINDS)
 export type MotionKind = z.infer<typeof MotionKindSchema>
@@ -232,6 +239,7 @@ const UnitStateSchema = z.object({
   x: n.optional(),
   y: n.optional(),
   scale: n.optional(),
+  scaleX: n.optional(),
   rotation: n.optional(),
   blur: n.optional(),
   tracking: n.optional(),
@@ -353,6 +361,7 @@ const ImageLayerSchema = z.object({
   logo: z.string().max(64).optional(),
   file: z.string().max(1024).optional(),
   tile: z.enum(['square', 'round']).optional(),
+  ground: z.literal('light').optional(),
   fallback: z.object({ text: z.string().max(4), family: z.string().max(64), color: ColorSchema.optional() }).optional(),
   w: z.number().positive().max(10_000),
   h: z.number().positive().max(10_000),

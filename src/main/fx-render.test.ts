@@ -183,7 +183,10 @@ describe.skipIf(!FFMPEG)('the picture work is the same in the preview and the ex
       at: 2.6
     },
     { name: 'a speed blur behind the person', fx: { kind: 'bgblur', from: 'w2', style: 'motion' }, at: 1.1, wide: true },
-    { name: 'a soft blur around the middle, with no cut-out', fx: { kind: 'bgblur', from: 'w2', style: 'soft', on: 'frame' }, at: 1.1 }
+    { name: 'a soft blur around the middle, with no cut-out', fx: { kind: 'bgblur', from: 'w2', style: 'soft', on: 'frame' }, at: 1.1 },
+    { name: 'a spot hidden under a heavy blur', fx: { kind: 'spot', from: 'w2', box: [0.3, 0.2, 0.4, 0.2] }, at: 1.1, wide: true },
+    { name: 'a spot hidden in a mosaic', fx: { kind: 'spot', from: 'w2', box: [0.3, 0.2, 0.4, 0.2], style: 'mosaic' }, at: 1.1 },
+    { name: 'a spot blacked out', fx: { kind: 'spot', from: 'w2', box: [0.3, 0.2, 0.4, 0.2], style: 'bar', on: 'frame' }, at: 1.1 }
   ]
 
   for (const c of cases) {

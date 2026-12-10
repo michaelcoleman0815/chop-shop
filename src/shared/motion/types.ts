@@ -42,6 +42,8 @@ export const EASE_NAMES = [
   // Exits that leave faster and faster: a collage falling out of frame.
   'in-quad',
   'in-cubic',
+  // Faster still at the last: a pop shrinking away, as the owner's chest pops leave (half its size in the last frame).
+  'in-expo',
   'back-out',
   'overshoot',
   'bounce',
@@ -237,6 +239,11 @@ export interface LayerMatte {
   from: string
   mode: 'alpha' | 'luma'
   invert?: boolean
+  /**
+   * Drawn only with the cut-out there (cut to it), or only without it (whole, as when there is none): two layers so
+   * kept apart show one look where the cut-outs are made and another where they are not.
+   */
+  only?: 'with' | 'without'
 }
 
 /** A colour taken out of a picture (shared/motion/chroma). Each setting is 0 to 1. */
@@ -338,6 +345,8 @@ export interface UnitState {
   x?: number
   y?: number
   scale?: number
+  /** Width alone, round the unit's middle: a typed letter coming in narrow and opening to its width. */
+  scaleX?: number
   rotation?: number
   blur?: number
   /** Extra space between characters. */
@@ -485,6 +494,11 @@ export interface ImageLayer<T = number> extends Base<T> {
   file?: string
   /** A tile it sits on: an app icon (square) or a coin (round). A logo's colour fills it; a picture is cut to it. */
   tile?: 'square' | 'round'
+  /**
+   * The ground a bare logo sits on: light (a white disc or app tile) keeps a dark brand's own colour, which over a
+   * picture is drawn white, and turns only a pale one to ink.
+   */
+  ground?: 'light'
   /** Drawn instead when the logo or picture is not there: a letter or two, on the tile when there is one, in `color` (white when absent). */
   fallback?: { text: string; family: string; color?: string }
   w: number
@@ -501,6 +515,11 @@ export interface ImageLayer<T = number> extends Base<T> {
   trim?: { start?: Anim<number>; end?: Anim<number> }
   /** Cut from a picture's sides before it is fitted. */
   crop?: Crop
+  /**
+   * The picture's own outline filled with this colour, with nothing of the picture in it (motion/flat): someone cut
+   * out who is not shown yet.
+   */
+  flat?: Color
   /** Drawn as a mosaic of square blocks this many of the layer's pixels across: a teaser that hides what it is. */
   pixelate?: number
 }

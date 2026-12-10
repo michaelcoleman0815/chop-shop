@@ -4,7 +4,7 @@ export type WhisperModel = 'base.en' | 'small.en' | 'medium.en' | 'large-v3-turb
 
 /**
  * Each model's file in whisper.cpp's model repository, and the alignment preset whisper-cli knows it by
- * for word onsets (--dtw). Turbo is the large-v3 model with four decoder layers instead of thirty-two,
+ * for word times (--dtw). Turbo is the large-v3 model with four decoder layers instead of thirty-two,
  * kept here in its 5-bit form: a third of the full file's size, the same words on the GPU.
  */
 export const WHISPER_MODELS: Record<WhisperModel, { file: string; dtw: string }> = {
@@ -50,7 +50,7 @@ export function whisperArgs(o: {
    */
   greedy?: boolean
   /**
-   * Word onsets from the attention alignment, as the verbatim pass has them. Without it a word's time is
+   * Word times from the attention alignment, as the verbatim pass has them. Without it a word's time is
    * Whisper's guess from its segment, which on a sermon clip put half the captions a quarter-second or
    * more early and the worst nearly six; with it, within a tenth of a second, for a third more time.
    */
@@ -81,7 +81,7 @@ export function whisperArgs(o: {
   const prompt = o.verbatim.prompt ?? whisperPrompt(o.verbatim.names)
   return [
     ...args,
-    // Each token with how sure Whisper was of it, and its aligned onset.
+    // Each token with how sure Whisper was of it, and when it is over by the alignment (whisper-parse).
     '-ojf',
     // The verbatim prompt on every window, and a context budget it fills, so
     // no text is carried from one window to the next: carried text is what
@@ -91,7 +91,7 @@ export function whisperArgs(o: {
     '--carry-initial-prompt',
     '-mc',
     String(contextBudget(prompt)),
-    // Word onsets from the attention alignment. whisper-cli turns flash
+    // Word times from the attention alignment. whisper-cli turns flash
     // attention on by default, and whisper.cpp quietly turns the alignment
     // off when it is on; that is why an earlier -dtw trial changed nothing.
     '--dtw',

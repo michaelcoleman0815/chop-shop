@@ -38,6 +38,11 @@ export type CameraKind = (typeof CAMERA_KINDS)[number]
 
 /** Closest any move goes: past 3x a 1080p recording turns to mush. */
 export const MAX_CAMERA_ZOOM = 3
+/**
+ * The closest any view is drawn, a move asked for or not: a loop's whip opens at 3.1x (edit/loop). The export's
+ * expressions clip to it too (render/camera).
+ */
+export const MAX_VIEW_ZOOM = 3.2
 
 const fraction = z.number().min(0).max(1)
 export const PointSchema = z.object({ x: fraction, y: fraction })
@@ -74,9 +79,66 @@ export const CameraSchema = z.object({
    * it too, since a glide runs on through the beats of one take. Absent, it is there already, and stays.
    */
   in: z.number().min(-60).max(600).optional(),
-  back: z.number().min(-60).max(600).optional()
+  back: z.number().min(-60).max(600).optional(),
+  /**
+   * How a punch-in eases: out, quick and settling (the usual), or punch, the owner's own (docs/research/tech-content.md):
+   * eased off the mark, fast through the middle and a long settle, as their Premiere punch to 115% runs.
+   */
+  ease: z.enum(['out', 'punch']).optional()
 })
-export type Camera = z.infer<typeof CameraSchema>
+export type Camera = z.infer<typeof CameraSchema> & {
+  /**
+   * The move worked out already, on the beat's own clock, where it follows someone (edit/cutaway-camera): never saved,
+   * and played as it is. `stacked`: over a stream stacked over itself, inside each of its parts, `face` where the
+   * streamer's is in it, as shares of the recording.
+   */
+  keys?: Key[]
+  stacked?: boolean
+  face?: { x: number; y: number; w: number; h: number }
+}
+
+/**
+ * The camera over the speaker's own shots, shot by shot, as a camera operator and editor frame a talking head
+ * (edit/operator): each shot starts at the usual framing, a longer one pushes in slowly, now and then a cut lands
+ * closer and holds, and a punch-in on a word runs on its own curve. Measured on the owner's tech videos per frame
+ * (docs/research/tech-content.md). A shot with a move of its own keeps it. With a push, every cutaway filling the
+ * frame zooms slowly too (edit/cutaway-camera).
+ */
+export const OperatorSchema = z.object({
+  /** A shot at least `minSec` long pushes in to `zoom` over `sec`, eased in and out, cut short where the shot ends. */
+  push: z.object({ zoom: z.number().min(1).max(1.5), sec: z.number().min(0.5).max(30), minSec: z.number().min(0).max(60) }).optional(),
+  /** One cut in `every` from one shot of the speaker to another lands at `zoom`, held still; the next goes back. */
+  tight: z.object({ zoom: z.number().min(1).max(1.6), every: z.number().int().min(1).max(20) }).optional(),
+  /** A punch-in asked for on a word, unless it says otherwise: how close and how long, on the punch curve. */
+  punch: z.object({ zoom: z.number().min(1).max(2), sec: z.number().min(0.1).max(5) }).optional()
+})
+export type Operator = z.infer<typeof OperatorSchema>
+
+/**
+ * The owner's own camera on their tech videos (Googlebook and Tech Expensive, measured per frame on 3 December
+ * 2026): about two thirds of the shots on them still at the usual framing; shots of 3 s or more pushed to 1.10 over
+ * about 5.5 s, eased both ends (2.7% a second at its fastest; 5.5 s fits their twelve longest pushes best); one cut in four or five to a framing 1.15 closer, held;
+ * and 2.4 punch-ins a minute to 1.15 over 1.3 s, on the cut or on a word. Every zoom keeps the top of the face where
+ * it was.
+ */
+export const OWN_CAMERA: Operator = {
+  push: { zoom: 1.1, sec: 5.5, minSec: 3 },
+  tight: { zoom: 1.15, every: 4 },
+  punch: { zoom: 1.15, sec: 1.3 }
+}
+
+/**
+ * A Short that loops, as HaylsWorld's do (measured per frame on two of theirs, 3 December 2026;
+ * docs/research/tech-content.md): it opens on a whip out from 3.1x to the whole frame in 0.3 s, blurred, and with
+ * `end` it ends on a whip back in over its last two frames, so the join from the end to the start reads as one zoom
+ * through (edit/loop). `at` is the point it zooms about, as shares of the frame; absent, the top of the speaker's
+ * face where there is one, or the middle.
+ */
+export const LoopSchema = z.object({
+  end: z.boolean(),
+  at: PointSchema.optional()
+})
+export type Loop = z.infer<typeof LoopSchema>
 
 export interface CameraInfo {
   /** As a person would say it: "a slow push-in". */
@@ -108,7 +170,7 @@ export const CAMERA_INFO: Record<CameraKind, CameraInfo> = {
   glide: { label: 'a glide to one side', zoom: 1.2, sec: 2.2 }
 }
 
-export type Ease = 'linear' | 'in-out' | 'out' | 'glide'
+export type Ease = 'linear' | 'in-out' | 'out' | 'glide' | 'punch'
 
 /** The frame at a moment: how close, and where it is centred, as fractions of the recording. */
 export interface View {
@@ -149,10 +211,25 @@ export function coverWindow(sourceAspect: number, frameAspect: number): { fw: nu
     : { fw: 1, fh: sourceAspect / frameAspect }
 }
 
+/**
+ * The owner's punch-in curve, cubic-bezier(0.5, 0, 0, 1): measured on their 1.15 punches to within 3% of the way
+ * at every frame. Along the curve's own parameter s, the time is 2.5s³ - 3s² + 1.5s and the height a smoothstep of
+ * s; the time is solved for s in closed form (it climbs all the way, so it has one root), so the export's ffmpeg
+ * expression (render/camera) gives the very same numbers.
+ */
+export function punchEase(u: number): number {
+  const v = Math.min(1, Math.max(0, u))
+  const q = 0.112 - 0.4 * v
+  const d = Math.sqrt((q * q) / 4 + 0.000064)
+  const s = Math.min(1, Math.max(0, 0.4 + Math.cbrt(-q / 2 + d) + Math.cbrt(-q / 2 - d)))
+  return s * s * (3 - 2 * s)
+}
+
 export function ease(kind: Ease, u: number): number {
   const v = Math.min(1, Math.max(0, u))
   if (kind === 'linear') return v
   if (kind === 'out') return 1 - (1 - v) ** 3
+  if (kind === 'punch') return punchEase(v)
   // In and out on a cube: it sets off and lands so softly that neither end is seen.
   if (kind === 'glide') return v < 0.5 ? 4 * v ** 3 : 1 - (2 - 2 * v) ** 3 / 2
   return v * v * (3 - 2 * v)
@@ -221,6 +298,7 @@ export function cameraPlan(
   room?: Room | null
 ): CameraPlan {
   const { fw, fh } = coverWindow(sourceAspect, frameAspect)
+  if (move.keys && move.keys.length > 0) return { keys: move.keys, shake: null, fw, fh }
   const info = CAMERA_INFO[move.kind]
   const zoom = Math.min(MAX_CAMERA_ZOOM, Math.max(1, move.zoom ?? info.zoom))
   const len = Math.max(0.04, length)
@@ -279,7 +357,7 @@ export function cameraPlan(
       const sec = Math.min(move.sec ?? info.sec ?? 0.25, Math.max(0.04, len - start))
       keys = [
         key(start, at(move.from ?? move.to, 1)),
-        key(start + sec, at(move.to ?? { x: 0.5, y: 0.45 }, zoom), 'out')
+        key(start + sec, at(move.to ?? { x: 0.5, y: 0.45 }, zoom), move.ease ?? 'out')
       ]
       break
     }
@@ -342,7 +420,7 @@ export function shakeAt(shake: Shake, t: number): { dx: number; dy: number } {
 
 /** Keeps a view's frame inside the recording. */
 export function clampView(v: View, fw: number, fh: number): View {
-  const zoom = Math.min(MAX_CAMERA_ZOOM, Math.max(1, v.zoom))
+  const zoom = Math.min(MAX_VIEW_ZOOM, Math.max(1, v.zoom))
   const ex = fw / (2 * zoom)
   const ey = fh / (2 * zoom)
   return { zoom, x: Math.min(1 - ex, Math.max(ex, v.x)), y: Math.min(1 - ey, Math.max(ey, v.y)) }

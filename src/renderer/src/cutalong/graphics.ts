@@ -1,5 +1,9 @@
 import antonUrl from '../../../../resources/fonts/Anton-Regular.ttf?url'
 import archivoUrl from '../../../../resources/fonts/ArchivoBlack-Regular.ttf?url'
+import lilitaUrl from '../../../../resources/fonts/LilitaOne-Regular.ttf?url'
+import gochiUrl from '../../../../resources/fonts/GochiHand-Regular.ttf?url'
+import montserratUrl from '../../../../resources/fonts/Montserrat-Bold.ttf?url'
+import herosUrl from '../../../../resources/fonts/TeXGyreHeros-Bold.otf?url'
 import soraUrl from '../../../../resources/fonts/Sora.ttf?url'
 import cinzelUrl from '../../../../resources/fonts/Cinzel.ttf?url'
 import fellUrl from '../../../../resources/fonts/IMFellEnglish-Regular.ttf?url'
@@ -12,6 +16,7 @@ import instrumentItalicUrl from '../../../../resources/fonts/InstrumentSerif-Ita
 import instrumentSansUrl from '../../../../resources/fonts/InstrumentSans-Bold.ttf?url'
 import archivoWideUrl from '../../../../resources/fonts/ArchivoExpanded-Black.ttf?url'
 import barlowUrl from '../../../../resources/fonts/BarlowCondensed-ExtraBold.ttf?url'
+import robotoCondUrl from '../../../../resources/fonts/RobotoCondensed-Bold.ttf?url'
 import frauncesUrl from '../../../../resources/fonts/Fraunces-Soft.ttf?url'
 import frauncesBoldUrl from '../../../../resources/fonts/Fraunces-SoftSemiBold.ttf?url'
 import frauncesHeavyUrl from '../../../../resources/fonts/Fraunces-SoftBold.ttf?url'
@@ -32,6 +37,10 @@ import { MEDIA_CORS } from './api'
 const URLS: Record<string, string> = {
   'Anton-Regular.ttf': antonUrl,
   'ArchivoBlack-Regular.ttf': archivoUrl,
+  'LilitaOne-Regular.ttf': lilitaUrl,
+  'GochiHand-Regular.ttf': gochiUrl,
+  'Montserrat-Bold.ttf': montserratUrl,
+  'TeXGyreHeros-Bold.otf': herosUrl,
   'Sora.ttf': soraUrl,
   'Cinzel.ttf': cinzelUrl,
   'IMFellEnglish-Regular.ttf': fellUrl,
@@ -44,6 +53,7 @@ const URLS: Record<string, string> = {
   'InstrumentSans-Bold.ttf': instrumentSansUrl,
   'ArchivoExpanded-Black.ttf': archivoWideUrl,
   'BarlowCondensed-ExtraBold.ttf': barlowUrl,
+  'RobotoCondensed-Bold.ttf': robotoCondUrl,
   'Fraunces-Soft.ttf': frauncesUrl,
   'Fraunces-SoftSemiBold.ttf': frauncesBoldUrl,
   'Fraunces-SoftBold.ttf': frauncesHeavyUrl,

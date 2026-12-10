@@ -1,5 +1,6 @@
 import { beatsFromWords, commit, currentCut, wordsFromTranscript } from '../edit/doc'
 import { resolveCut } from '../edit/resolve'
+import type { Stack } from '../edit/stack'
 import {
   DEFAULT_CAPTIONS,
   DEFAULT_LOUDNESS,
@@ -55,6 +56,11 @@ export interface ClipDocInput {
   variant?: number
   /** The line that hooks a stranger, for a look that puts one on screen. */
   hook?: string
+  /**
+   * A stream's camera over its game (edit/stack), where one was found in its box: the clip is then a streamer's
+   * own Short, the camera across the top, the game under it and the hook said once at the join.
+   */
+  stack?: Stack | null
   at?: string
 }
 
@@ -190,7 +196,7 @@ export function clipSummary(
 
 /** The ops that make a clip a finished short. */
 export function finishClipOps(
-  input: Pick<ClipDocInput, 'profile' | 'captions' | 'reframe' | 'music' | 'variant' | 'hook'>,
+  input: Pick<ClipDocInput, 'profile' | 'captions' | 'reframe' | 'music' | 'variant' | 'hook' | 'stack'>,
   cut: Cut,
   /** The words the speaker leans on, by id, for a caption look that picks them out. */
   keys: string[] = [],
@@ -201,6 +207,7 @@ export function finishClipOps(
   // This clip's turn among the looks its kind takes, so no two in a row look alike.
   const turn = turnOf(input)
   if (cut.aspect !== 'vertical') ops.push({ op: 'aspect', aspect: 'vertical' })
+  if (input.stack) return [...ops, ...stackedOps(input, input.stack, cut)]
   ops.push({
     op: 'captions',
     // The brand's own look, whole, when it has one; otherwise the look clips of this kind wear.
@@ -259,6 +266,57 @@ export function finishClipOps(
       }
     })
   }
+  return ops
+}
+
+/**
+ * A hook as a streamer's own Short says it ("Jynxzi hits no look 1 tap"): in sentence case, not a title's. A
+ * word keeps its capital where the clip says it so mid-sentence (a name, a game), and capitals stay capitals
+ * ("MVP", "1V5").
+ */
+export function streamLine(hook: string, words: { text: string }[]): string {
+  const named = new Set<string>()
+  words.forEach((w, i) => {
+    const t = w.text.replace(/[^\p{L}\p{N}'’]/gu, '')
+    const after = i > 0 && !/[.!?]$/.test(words[i - 1].text.trim())
+    if (after && /^\p{Lu}/u.test(t)) named.add(t.toLowerCase())
+  })
+  let first = true
+  return hook
+    .trim()
+    .split(/\s+/)
+    .map((w) => {
+      const bare = w.replace(/[^\p{L}\p{N}'’]/gu, '')
+      // Capitals kept, and "I", "I'm", "I'll" as English writes them.
+      const keep = (bare.length > 1 && bare === bare.toUpperCase() && /\p{L}/u.test(bare)) || /^I(['’]\p{L}+)?$/u.test(bare)
+      const out = first ? w.charAt(0).toUpperCase() + (keep ? w.slice(1) : w.slice(1).toLowerCase()) : keep || named.has(bare.toLowerCase()) ? w : w.toLowerCase()
+      first = false
+      return out
+    })
+    .join(' ')
+}
+
+/**
+ * A streamer's own Short (docs/research/gaming-streaming.md): the camera over the game, one line said once at the
+ * join for the whole clip, no running captions and nothing added to the sound, as Jynxzi's and CaseOh's are.
+ */
+function stackedOps(input: Pick<ClipDocInput, 'profile' | 'hook'>, stack: Stack, cut: Cut): Op[] {
+  const ops: Op[] = [{ op: 'stack', set: stack }]
+  ops.push({ op: 'captions', set: { on: false } })
+  if (input.profile.tighten) ops.push({ op: 'tighten', set: input.profile.tighten })
+  if (cut.loudness !== DEFAULT_LOUDNESS) ops.push({ op: 'loudness', lufs: DEFAULT_LOUDNESS })
+  const hook = input.hook?.trim()
+  if (hook)
+    ops.push({
+      op: 'motion-add',
+      kind: 'banner',
+      from: 'start',
+      to: 'end',
+      text: [hook],
+      style: 'stream',
+      // Under the strip a game keeps along its top (a score, a timer), as Jynxzi's line sits.
+      place: (stack.top + 0.065).toFixed(3)
+    } as Op)
   return ops
 }
 

@@ -1,7 +1,8 @@
 import { presetById } from './caption-presets'
 import { captionedWords, type Resolved } from './edit/resolve'
 import type { CaptionSpec } from './edit/schema'
-import { fontInfo, fontString, OPEN_SEC, SEAM_FRAC, type MotionScene } from './motion'
+import { isFiller } from './fillers'
+import { fontInfo, fontString, graphicBands, OPEN_SEC, SEAM_FRAC, splitSits, type MotionScene } from './motion'
 import type { CaptionStyle, TranscriptWord } from './types'
 import { groupWords } from './words'
 
@@ -105,12 +106,36 @@ export function captionStyleFor(
   if (!wide) return style
   // Long-form: still lines, the word being said in the words' own colour, and a thinner edge.
   const text = style.textColor
+  const still = { ...style, activeColor: text, activeScale: 1, steady: true }
+  if (base.measured) return { ...still, ...measuredWide(base, base.measured, spec, height ?? 1080) }
   return {
-    ...style,
-    activeColor: text,
-    activeScale: 1,
-    steady: true,
+    ...still,
     outlinePx: style.outlinePx > 0 ? Math.max(1, Math.round(style.outlinePx * 0.6)) : 0
+  }
+}
+
+/**
+ * A look taken from a channel's own long-form, on a wide frame: its capitals as tall as theirs, its baseline where
+ * theirs sits, and its outline as thick against the capitals (CaptionStyle.measured). libass sizes a face by its
+ * Windows ascent and descent together, so the size is the capitals' height over the face's cap share of that.
+ * Only the top stays the long-form's own place.
+ */
+function measuredWide(
+  base: CaptionStyle,
+  measured: NonNullable<CaptionStyle['measured']>,
+  spec: CaptionSpec,
+  height: number
+): Pick<CaptionStyle, 'fontSizePx' | 'positionFrac' | 'outlinePx' | 'shadowPx'> {
+  const face = fontInfo(base.fontFamily)
+  const cap = measured.cap * height * (spec.size ?? 1)
+  const size = Math.max(8, Math.round((cap * (face.winAscent + face.winDescent)) / face.cap))
+  // libass stands a bottom line's box on the margin, and the box runs the face's descent below the baseline.
+  const descent = (size * face.winDescent) / (face.winAscent + face.winDescent) / height
+  return {
+    fontSizePx: size,
+    positionFrac: spec.position === 'top' ? WIDE_POSITION_FRAC.top : measured.foot + descent,
+    outlinePx: base.outlinePx > 0 ? Math.max(1, Math.round(cap * measured.outlineOfCap)) : 0,
+    shadowPx: Math.round((base.shadowPx * cap) / (base.fontSizePx * (face.cap / (face.winAscent + face.winDescent))))
   }
 }
 
@@ -123,7 +148,7 @@ export function subtitleWords(
   cut: { beats: { id: string; treatment: { captions?: boolean } }[]; captions?: CaptionSpec },
   resolved: Resolved,
   scene: {
-    items: Pick<MotionScene['items'][number], 'start' | 'end' | 'covers' | 'band'>[]
+    items: Pick<MotionScene['items'][number], 'start' | 'end' | 'covers' | 'band' | 'bands'>[]
     frame?: { width: number; height: number }
   }
 ): Resolved {
@@ -132,7 +157,7 @@ export function subtitleWords(
   // A graphic across the picture where the subtitles sit (a keyword pop, a title over the chest) holds them
   // too, while it is up, unless they drop below it (captionsUnder).
   const own = cut.captions && scene.frame ? subtitleBand(cut.captions, scene.frame) : null
-  const across = own ? scene.items.filter((i) => i.band && i.band.top < own.bottom && i.band.bottom > own.top) : []
+  const across = own ? graphicBands(scene.items).filter((b) => b.top < own.bottom && b.bottom > own.top) : []
   const under = across.length ? captionsUnder(cut, resolved.words, scene) : new Map<string, number>()
   const during = (w: { outStart: number; outEnd: number }, c: { start: number; end: number }) => w.outEnd > c.start && w.outStart < c.end
   // A sentence's capital is read from every word said, before any are left out: a bite after one hidden under
@@ -167,18 +192,18 @@ const LOWEST_FOOT = 0.9
 export function captionsUnder(
   cut: { captions?: CaptionSpec },
   words: { id: string; outStart: number; outEnd: number }[],
-  scene: { items: Pick<MotionScene['items'][number], 'start' | 'end' | 'band'>[]; frame?: { width: number; height: number } }
+  scene: { items: Pick<MotionScene['items'][number], 'start' | 'end' | 'band' | 'bands'>[]; frame?: { width: number; height: number } }
 ): Map<string, number> {
   const out = new Map<string, number>()
   if (!cut.captions || !scene.frame) return out
   const own = subtitleBand(cut.captions, scene.frame)
   const size = captionStyleFor(cut.captions, scene.frame.width, null, scene.frame.height).fontSizePx
-  for (const item of scene.items) {
-    if (!item.band || item.band.top >= own.bottom || item.band.bottom <= own.top) continue
-    const foot = (item.band.bottom + size * UNDER_SIZES) / scene.frame.height
+  for (const band of graphicBands(scene.items)) {
+    if (band.top >= own.bottom || band.bottom <= own.top) continue
+    const foot = (band.bottom + size * UNDER_SIZES) / scene.frame.height
     if (foot > LOWEST_FOOT) continue
     for (const w of words) {
-      if (w.outEnd > item.start && w.outStart < item.end) out.set(w.id, Math.max(out.get(w.id) ?? 0, foot))
+      if (w.outEnd > band.start && w.outStart < band.end) out.set(w.id, Math.max(out.get(w.id) ?? 0, foot))
     }
   }
   return out
@@ -191,9 +216,9 @@ export function captionsUnder(
 export function captionSits(
   cut: Parameters<typeof captionSeams>[0] & { captions?: CaptionSpec },
   words: { id: string; beat: string; outStart: number; outEnd: number }[],
-  scene: Parameters<typeof captionsUnder>[2]
+  scene: Parameters<typeof captionsUnder>[2] & { faces?: Parameters<typeof splitSits>[2] }
 ): Map<string, number> {
-  return new Map([...captionSeams(cut, words), ...captionsUnder(cut, words, scene)])
+  return new Map([...captionSeams(cut, words, scene.faces), ...captionsUnder(cut, words, scene)])
 }
 
 /**
@@ -244,6 +269,30 @@ export function shownWords(
   })
 }
 
+/** How far after a cut a word may start and still have its caption come up with the new shot, and how far before. */
+const AFTER_CUT_SEC = 0.09
+const BEFORE_CUT_SEC = 0.04
+
+/**
+ * The words with each caption that comes up within a blink of a cut coming up on it, as an editor sets them: the last
+ * word of a line was held a frame to four into the next shot, and read as a flicker (the owner's news Short, 9
+ * December 2026). `cuts` are the output times the picture cuts at (edit/slide pictureCuts).
+ */
+export function onPictureCuts(words: TranscriptWord[], cuts: readonly number[], fps: number): TranscriptWord[] {
+  if (cuts.length === 0) return words
+  const out = [...words]
+  for (const c of cuts) {
+    // Half a frame before the new shot's first one: the files' times are in hundredths, which may fall after it.
+    const at = Math.max(0, (Math.round(c * fps) - 0.5) / fps)
+    const i = out.findIndex((w) => w.startSec >= at - BEFORE_CUT_SEC)
+    if (i < 0 || out[i].startSec > at + AFTER_CUT_SEC || out[i].endSec <= at) continue
+    out[i] = { ...out[i], startSec: at }
+    // The word before ends by then, however long it was drawn out.
+    if (i > 0 && out[i - 1].endSec > at) out[i - 1] = { ...out[i - 1], endSec: Math.max(out[i - 1].startSec, at) }
+  }
+  return out
+}
+
 /** Who says each word, by id, for the words whose speaker is known: for shownWords. */
 export function wordSpeakers(words: { id: string; speaker?: number }[]): Map<string, number> {
   return new Map(words.filter((w) => w.speaker !== undefined).map((w) => [w.id, w.speaker as number]))
@@ -264,13 +313,13 @@ export function voiceColor(w: Pick<TranscriptWord, 'other'>, active: boolean, st
  */
 export { SEAM_FRAC }
 
-/** The words said over a split, by id, with where their captions sit (SEAM_FRAC): for shownWords. */
+/** The words said over a split or a cutaway filling the frame, by id, with where their captions sit (splitSits): for shownWords. */
 export function captionSeams(
-  cut: { beats: { id: string; treatment: { frame: string; broll: unknown } }[] },
-  words: { id: string; beat: string }[]
+  cut: Parameters<typeof splitSits>[0],
+  words: Parameters<typeof splitSits>[1],
+  faces?: Parameters<typeof splitSits>[2]
 ): Map<string, number> {
-  const split = new Set(cut.beats.filter((b) => b.treatment.frame === 'split' && b.treatment.broll).map((b) => b.id))
-  return new Map(words.filter((w) => split.has(w.beat)).map((w) => [w.id, SEAM_FRAC]))
+  return splitSits(cut, words, faces)
 }
 
 /** One subtitle event: a group of words on screen while one of them is said. */
@@ -296,12 +345,16 @@ const KEEPS_CAPITAL = /^(I|I'm|I'll|I've|I'd|God|God's|Jesus|Jesus'|Christ|Lord|
  * off a word ("And," is "and"), and a capital only where the word has one, not where a sentence began.
  */
 export function plainWords<T extends { text: string }>(words: T[]): T[] {
+  const bareOf = (text: string): string => text.trim().replace(/^["'“”‘’(«\[]+/, '').replace(/[.,!?;:"“”’)»\]…—-]+$/, '')
+  const starts = (i: number): boolean => i === 0 || /[.!?…]["'”’)]*$/.test(words[i - 1].text.trim())
+  // A word written with a capital where no sentence starts is a name ("Google said" after "a Pixel from Google"):
+  // it keeps its capital at a sentence's start too.
+  const names = new Set(words.flatMap((w, i) => (!starts(i) && /^[A-Z]/.test(bareOf(w.text)) ? [bareOf(w.text)] : [])))
   return words.map((w, i) => {
-    const bare = w.text.trim().replace(/^["'“”‘’(«\[]+/, '').replace(/[.,!?;:"“”’)»\]…—-]+$/, '')
+    const bare = bareOf(w.text)
     if (!bare) return w
-    const after = i === 0 || /[.!?…]["'”’)]*$/.test(words[i - 1].text.trim())
-    const text = after && /^[A-Z][a-z]/.test(bare) && !KEEPS_CAPITAL.test(bare) ? bare[0].toLowerCase() + bare.slice(1) : bare
-    return { ...w, text }
+    const lower = starts(i) && /^[A-Z][a-z]/.test(bare) && !KEEPS_CAPITAL.test(bare) && !names.has(bare)
+    return { ...w, text: lower ? bare[0].toLowerCase() + bare.slice(1) : bare }
   })
 }
 
@@ -336,13 +389,21 @@ export const CAPTION_JOIN_SEC = 1.2
 /** How long a caption stays after its last word when a longer pause follows, before the screen clears. */
 export const CAPTION_HOLD_SEC = 0.6
 
+/** The least time a caption is up, so a word said in a blink ("a" in "just a second", 25 ms) can be seen. */
+const LEAST_CUE_SEC = 0.08
+
 /**
  * The cues of groups of words: one per word, each up from when it is said until the next word starts, so a
  * caption never blinks off between words, or between one group and the next. Only a real pause, longer than
  * CAPTION_JOIN_SEC, clears the screen, CAPTION_HOLD_SEC after the last word.
+ *
+ * Two are never up at once: libass stacks captions that overlap, so a word after one held for LEAST_CUE_SEC was
+ * drawn a line higher ("second." and "longtime" on the owner's news Short, 9 December 2026). The next one
+ * waits instead, for a few hundredths of a second.
  */
 function cuesOf(groups: TranscriptWord[][]): SubtitleCue[] {
   const cues: SubtitleCue[] = []
+  let free = 0
   groups.forEach((group, g) => {
     const after = groups[g + 1]?.[0]
     for (let i = 0; i < group.length; i++) {
@@ -355,7 +416,9 @@ function cuesOf(groups: TranscriptWord[][]): SubtitleCue[] {
           : word.endSec + CAPTION_HOLD_SEC
       // Never on into a card or a beat without captions.
       const end = Math.min(held, Math.max(word.until ?? Infinity, word.endSec))
-      cues.push({ start: word.startSec, end: Math.max(end, word.startSec + 0.05), words: group, active: i })
+      const start = Math.max(word.startSec, free)
+      free = Math.max(end, start + LEAST_CUE_SEC)
+      cues.push({ start, end: free, words: group, active: i })
     }
   })
   return cues
@@ -443,13 +506,22 @@ export function landedGroups<T extends TranscriptWord>(words: T[], perGroup: num
 /**
  * Groups as a bare look shows them: each group grouped by its punctuation first, then its last word's comma,
  * full stop, colon or semicolon taken off, and a comma inside it too. A question or exclamation mark stays.
+ *
+ * Off too go the marks only a transcript has a use for: the dash after a word broken off, and a quote mark whose
+ * partner is on another page. A word at a time they stood alone, and the owner's news Short opened on
+ * "twitch-" and said 'gamers"' (9 December 2026). With `stops` those go and the comma and full stop stay.
  */
-export function bareGroups(groups: TranscriptWord[][]): TranscriptWord[][] {
-  const bare = (text: string, last: boolean): string => {
-    const t = text.replace(last ? /[.,;:…]+(["'”’)]*)$/ : /,+(["'”’)]*)$/, '$1')
+export function bareGroups(groups: TranscriptWord[][], stops = false): TranscriptWord[][] {
+  const bare = (text: string, last: boolean, quoted: boolean): string => {
+    const own = (quoted ? text : text.replace(/["“”]/g, '')).replace(/[-–—]+$/, '')
+    if (stops) return own || text
+    const t = own.replace(last ? /[.,;:…]+(["'”’)]*)$/ : /,+(["'”’)]*)$/, '$1')
     return t || text
   }
-  return groups.map((g) => g.map((w, i) => ({ ...w, text: bare(w.text, i === g.length - 1) })))
+  return groups.map((g) => {
+    const marks = g.reduce((n, w) => n + (w.text.match(/["“”]/g)?.length ?? 0), 0)
+    return g.map((w, i) => ({ ...w, text: bare(w.text, i === g.length - 1, marks > 0 && marks % 2 === 0) }))
+  })
 }
 
 /** Whether a cue is set as a landed line: big, in the key face, its key words on their own line. */
@@ -460,14 +532,15 @@ export function landsLine(cue: SubtitleCue, style: Pick<CaptionStyle, 'keyFont'>
 /** The cues of a caption look, as the export burns them and the preview draws them. */
 export function styleCues(
   words: TranscriptWord[],
-  style: Pick<CaptionStyle, 'wordsPerGroup' | 'plain' | 'build' | 'keyFont' | 'lowercase' | 'bare' | 'exact'>
+  style: Pick<CaptionStyle, 'wordsPerGroup' | 'plain' | 'build' | 'keyFont' | 'lowercase' | 'bare' | 'stops' | 'exact'>
 ): SubtitleCue[] {
   // Words only: never a dash or a stray mark Whisper wrote at a turn, whatever the look.
-  const spoken = words.filter((w) => SAYS.test(w.text))
+  // A bare look leaves "um" and "uh" unsaid as well, as someone typing their own captions does.
+  const spoken = words.filter((w) => SAYS.test(w.text) && !(style.bare && isFiller(w.text)))
   const said = style.lowercase ? spoken.map((w) => ({ ...w, text: w.text.toLowerCase() })) : spoken
   const cues =
     style.bare && !style.keyFont && !style.plain && !style.build
-      ? cuesOf(bareGroups(groupWords(said, style.wordsPerGroup, style.exact === true)))
+      ? cuesOf(bareGroups(groupWords(said, style.wordsPerGroup, style.exact === true), style.stops === true))
       : !style.keyFont
         ? subtitleCues(said, style.wordsPerGroup, style.plain === true, style.build === true, style.exact === true)
         : cuesOf(landedGroups(style.plain ? plainWords(said) : said, style.wordsPerGroup))
@@ -524,6 +597,8 @@ export interface SubtitleRun {
   ink: { left: number; right: number; up: number; down: number }
   /** A word of a built caption not said yet: it keeps its place on the line and draws nothing. */
   hidden?: boolean
+  /** Pixels added after each letter, as libass's Spacing adds them (CaptionStyle.tracking). */
+  spacing?: number
 }
 
 export interface SubtitleLine {
@@ -562,6 +637,8 @@ interface Look {
   bold: boolean
   italic: boolean
   box: string | null
+  /** Letters set closer (negative) or further apart, in ems of each word's own size (CaptionStyle.tracking). */
+  tracking?: number
 }
 
 interface Piece {
@@ -708,7 +785,8 @@ function lookOf(style: CaptionStyle, size = style.fontSizePx): Look {
     shadowPx: style.shadowPx,
     bold: style.bold === true,
     italic: style.italic === true,
-    box: style.boxColor ?? null
+    box: style.boxColor ?? null,
+    ...(style.tracking ? { tracking: style.tracking } : {})
   }
 }
 
@@ -731,22 +809,26 @@ function block(
     text: string,
     scale: number,
     own?: Piece['face']
-  ): { width: number; ink: SubtitleRun['ink']; font: string } => {
+  ): { width: number; ink: SubtitleRun['ink']; font: string; spacing?: number } => {
     const set = faceOf(own)
     // Slanted as libass slants it: the face's own italic where it has one, else drawn from it.
     const font = `${look.italic ? 'italic ' : ''}${fontString({ family: set.face.family, weight: 400 }, set.em * scale)}`
     measure.font = font
     if ('fontKerning' in measure) measure.fontKerning = 'none'
     const m = measure.measureText(text)
+    // Tracking, as libass sets it: a word's own spacing after each of its letters, the last one's included.
+    const spacing = look.tracking ? Math.round(look.tracking * (own ? own.size : look.size) * scale * 10) / 10 : 0
+    const letters = [...text].length
     return {
-      width: m.width,
+      width: m.width + spacing * letters,
       font,
       ink: {
         left: m.actualBoundingBoxLeft,
-        right: m.actualBoundingBoxRight,
+        right: m.actualBoundingBoxRight + spacing * Math.max(0, letters - 1),
         up: m.actualBoundingBoxAscent,
         down: m.actualBoundingBoxDescent
-      }
+      },
+      ...(spacing ? { spacing } : {})
     }
   }
   const space = measured(' ', 1)
@@ -815,7 +897,8 @@ function block(
         ascent: set.em * set.face.winAscent * w.scale,
         descent: set.em * set.face.winDescent * w.scale,
         ink: w.ink,
-        ...(w.hidden ? { hidden: true } : {})
+        ...(w.hidden ? { hidden: true } : {}),
+        ...(w.spacing ? { spacing: w.spacing } : {})
       })
       x += w.width
     })
@@ -903,12 +986,12 @@ export function drawSubtitle(ctx: Ctx, layout: SubtitleLayout, scale: number, ma
       ctx.strokeStyle = b.outlineColor
       ctx.lineWidth = 2 * b.outlinePx + b.embolden
       eachGlyphRun(b, (r, x, y) => {
-        ctx.font = r.font
+        setRun(ctx, r)
         ctx.strokeText(r.text, x, y)
       })
     }
     eachGlyphRun(b, (r, x, y) => {
-      ctx.font = r.font
+      setRun(ctx, r)
       ctx.fillStyle = r.color
       ctx.fillText(r.text, x, y)
       if (b.embolden > 0) {
@@ -919,6 +1002,12 @@ export function drawSubtitle(ctx: Ctx, layout: SubtitleLayout, scale: number, ma
     })
   }
   ctx.restore()
+}
+
+/** A run's font and its letters' spacing, where the canvas can space letters (else they sit as the face sets them). */
+function setRun(ctx: Ctx, r: SubtitleRun): void {
+  ctx.font = r.font
+  if ('letterSpacing' in ctx) ctx.letterSpacing = `${r.spacing ?? 0}px`
 }
 
 /** Text drawn as libass sets it: from the pen on the baseline, with no kerning and round joins. */
@@ -957,7 +1046,7 @@ function silhouette(ctx: Ctx, b: SubtitleBlock, color: string): void {
   }
   const width = 2 * b.outlinePx + b.embolden
   eachGlyphRun(b, (r, x, y) => {
-    ctx.font = r.font
+    setRun(ctx, r)
     ctx.fillText(r.text, x, y)
     if (width > 0) {
       ctx.lineWidth = width

@@ -20,6 +20,7 @@ import { LAYOUT_INFO } from '../edit/angles'
 import { describeFraming } from '../edit/reframe'
 import { describeFill } from '../edit/fill'
 import { describeBox } from '../edit/box'
+import { describeStack } from '../edit/stack'
 import { describeSfx } from './sfx'
 import { syncSeconds } from './angles'
 import { clock, seconds, type StyleSpec } from './preset'
@@ -145,8 +146,18 @@ export function planStyle(
     if (style.hook.strongestFirst) open.push('Pick the strongest line to open on.')
   }
 
-  // Punch-ins on alternate speaker beats, starting wide.
-  if (style.punchIn || style.pace) {
+  // The camera over the speaker's shots (edit/operator). It frames them itself, so a punch-in held over a whole beat
+  // gives way to it; a move of a beat's own is kept.
+  if (style.operator !== undefined) {
+    if (!sameValue(cut.operator ?? null, style.operator)) push({ op: 'operator', set: style.operator })
+    if (style.operator) {
+      const held = cut.beats.filter((b) => b.treatment.frame === 'speaker' && !b.treatment.camera && b.treatment.zoom > 1.001)
+      if (held.length) push({ op: 'treat', beats: held.map((b) => b.id), set: { zoom: 1 } })
+    }
+  }
+
+  // Punch-ins on alternate speaker beats, starting wide, unless the camera frames them.
+  if ((style.punchIn || style.pace) && !cut.operator) {
     const scale = style.punchIn?.scale ?? DEFAULT_PUNCH
     const wide: string[] = []
     const tight: string[] = []
@@ -482,6 +493,35 @@ function describeSound(o: Extract<Op, { op: 'voice' | 'music' }>, cut: Cut | nul
   return said
 }
 
+/**
+ * "the music stops dead under “Turn off auto brightness” at 0:10, and comes back as the next line starts",
+ * "the music changes to Lofi study loop from 0:14", "the music sits 6 dB louder from 0:20".
+ */
+function describeBedOp(o: Extract<Op, { op: 'music-stop' | 'music-section' }>, after: Resolved): string[] {
+  if (o.op === 'music-stop') {
+    if (o.off) return ['the music plays through those lines again']
+    const words = [...after.words].sort((a, b) => a.outStart - b.outStart)
+    const i = words.findIndex((w) => w.id === o.from)
+    const j = words.findIndex((w) => w.id === o.to)
+    if (i < 0 || j < 0) return ['the music stops dead under a line that does not play']
+    const [a, z] = i <= j ? [i, j] : [j, i]
+    const said = words.slice(a, z + 1).map((w) => w.text)
+    const quote = (said.length > 6 ? `${said.slice(0, 5).join(' ')}…` : said.join(' ')).replace(/[.,;:!?]+$/, '')
+    return [`the music stops dead under “${quote}” at ${clock(words[a].outStart)}, and comes back as the next line starts`]
+  }
+  const at = after.beats.find((b) => b.id === o.beat)?.outStart
+  const from = at !== undefined ? ` from ${clock(at)}` : ''
+  if (o.off) return [`the music no longer changes${from}`]
+  const db = o.db ?? 0
+  const name = o.track?.path
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/\.[^.]+$/, '')
+  const step = db === 0 ? null : `sits ${Math.abs(db)} dB ${db > 0 ? 'louder' : 'quieter'}`
+  if (name) return [`the music changes to ${name}${step ? ` and ${step}` : ''}${from}`]
+  return [step ? `the music ${step}${from}` : `the music is back at its level${from}`]
+}
+
 /** What a look op did, from the look it left: "the picture has the warm look", "the LUT is off". */
 function describeLookOp(o: Extract<Op, { op: 'look' }>, cut: Cut | null): string {
   const look = cut ? (cut.look ?? null) : mergeLook(null, o.set, o.replace)
@@ -543,6 +583,22 @@ export function describePlan(ops: Op[], before: Resolved, after: Resolved, cut: 
       } else if (o.set.on) said.push('captions are on')
     } else if (o.op === 'punch-jumps') {
       said.push(describeJumps(o.on, cut ? jumpJoins(cut, after).length : 0))
+    } else if (o.op === 'loop') {
+      said.push(
+        !o.set
+          ? 'it opens and ends as cut'
+          : o.set.end
+            ? 'it loops: a blurred whip out from close in opens it, and a whip back in ends it, so it plays round as one zoom'
+            : 'it opens on a blurred whip out from close in'
+      )
+    } else if (o.op === 'opener') {
+      said.push('it opens stacked, the picture over you and the title over the seam, then goes full frame')
+    } else if (o.op === 'operator') {
+      said.push(
+        o.set
+          ? 'the camera moves as yours does: longer shots push in slowly, and now and then a cut lands closer'
+          : 'your shots stand still again'
+      )
     } else if (o.op === 'aspect') {
       said.push(
         {
@@ -570,6 +626,8 @@ export function describePlan(ops: Op[], before: Resolved, after: Resolved, cut: 
       said.push(describeCameraOp(o, after, cut))
     } else if (o.op === 'voice' || o.op === 'music') {
       said.push(...describeSound(o, cut))
+    } else if (o.op === 'music-stop' || o.op === 'music-section') {
+      said.push(...describeBedOp(o, after))
     } else if (o.op === 'look') {
       said.push(describeLookOp(o, cut))
     } else if (o.op === 'reframe') {
@@ -578,6 +636,8 @@ export function describePlan(ops: Op[], before: Resolved, after: Resolved, cut: 
       said.push(describeFill(o.mode))
     } else if (o.op === 'box') {
       said.push(o.set ? `the picture is ${describeBox(o.set)} on black` : 'the picture fills the frame')
+    } else if (o.op === 'stack') {
+      said.push(o.set ? describeStack(o.set) : 'the picture fills the frame')
     } else if (o.op === 'framing') {
       const { who, one } = whoOf(o.beats, after)
       said.push(
@@ -618,7 +678,7 @@ export function describePlan(ops: Op[], before: Resolved, after: Resolved, cut: 
       else if (o.inSec === 0 && o.outSec === 0) said.push('it no longer fades in or out')
     }
   }
-  said.push(...describeSfx(ops, after))
+  said.push(...describeSfx(ops, after, cut?.motion ?? []))
   if (ops.some((o) => o.op === 'pad')) said.push('every cut lands tight on the words')
   if (splits > 0) said.push(`${count(splits, 'long beat')} ${splits === 1 ? 'is' : 'are'} split to the pace`)
   if (treat.some((o) => (o.set.zoom ?? 1) > 1)) said.push('alternate shots punch in')

@@ -233,7 +233,7 @@ describe.skipIf(!FFMPEG)('exporting graphics', () => {
     const cut = currentCut(doc)
     const resolved = resolveCut(cut, doc.words, doc.sources)
     const work = join(dir, `work-${name}`)
-    const { overlays, scene } = await renderCutMotion({
+    const { overlays, under, scene } = await renderCutMotion({
       cut,
       resolved,
       words: doc.words,
@@ -245,7 +245,8 @@ describe.skipIf(!FFMPEG)('exporting graphics', () => {
       workDir: join(work, 'motion'),
       fontsDir: FONTS
     })
-    expect(overlays.length).toBe(spans)
+    // What the captions stay over is drawn in a pass of its own, laid under them (MotionScene.under).
+    expect(overlays.length + under.length).toBe(spans)
     // As the app's export does.
     const pass = subtitlePass(cut, resolved, scene)
     return renderCut(pass.cut, pass.resolved, sources, {
@@ -253,7 +254,8 @@ describe.skipIf(!FFMPEG)('exporting graphics', () => {
       outputPath: join(dir, `${name}-export.mp4`),
       workDir: work,
       quality: 'preview',
-      overlays
+      overlays,
+      under
     })
   }
 
@@ -436,6 +438,47 @@ describe.skipIf(!FFMPEG)('exporting graphics', () => {
     } finally {
       server.close()
     }
+  })
+
+  it('plays footage from elsewhere on a card over the grey, rising after a beat of grey, as the preview does', async () => {
+    // The take: mid grey. The footage: a red clip of its own, wide, as a screen recording is.
+    const path = clip('take.mp4', 640, 360)
+    const red = join(dir, 'red.mp4')
+    execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0xE01010:s=640x360:r=30:d=4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', red])
+    const source = { id: 's1', path, durationSec: 4, width: 640, height: 360, fps: 30 }
+    let doc = createDoc({ id: 'f', title: 'Footage', source, words: words() })
+    doc = addAsset(doc, {
+      kind: 'video',
+      path: red,
+      title: 'red',
+      durationSec: 4,
+      width: 640,
+      height: 360,
+      origin: { type: 'file', url: null, author: null, license: null, range: null }
+    }).doc
+    doc = commit(
+      doc,
+      [
+        { op: 'aspect', aspect: 'wide' },
+        { op: 'motion-add', kind: 'footage', from: 'start', to: '1.6s', items: [{ label: '', value: 'a1', note: '0', mark: '', at: '' }] }
+      ],
+      'Footage.'
+    ).doc
+    expect(currentCut(doc).motion).toHaveLength(1)
+    const out = await exportWith(doc, [{ ...source, hasAudio: true }], 'footage')
+    const [ow, oh] = [960, 540]
+    // A beat of grey alone, then the card up in the middle, the red playing in it, the grey round it.
+    const blank = frameAt(out, 0.12, ow, oh)
+    for (const [x, y] of [[ow / 2, oh / 2], [20, 20]]) {
+      const [r, g, b] = rgb(blank, ow, x, y)
+      expect(Math.abs(r - 237) + Math.abs(g - 239) + Math.abs(b - 243)).toBeLessThan(15)
+    }
+    const up = frameAt(out, 1.2, ow, oh)
+    const [r, g, b] = rgb(up, ow, ow / 2, oh / 2)
+    expect(r).toBeGreaterThan(180)
+    expect(g + b).toBeLessThan(90)
+    const edge = rgb(up, ow, 8, oh / 2)
+    expect(Math.abs(edge[0] - 237) + Math.abs(edge[1] - 239) + Math.abs(edge[2] - 243)).toBeLessThan(15)
   })
 
   it('exports a cut with no graphics exactly as before', async () => {

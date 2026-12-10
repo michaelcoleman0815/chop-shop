@@ -105,10 +105,12 @@ export function matteWants(cut: Cut, tl: Timeline, media?: Map<string, ClipMedia
   }
   for (const item of cut.motion ?? []) {
     const tpl = template(item.kind)
-    // Hand-built layers drawn behind, or a template that draws behind for this call (a title set behind the speaker).
-    if (!hasBehind((item.layers ?? []) as { behind?: boolean }[]) && !tpl?.behind?.(item)) continue
+    // Hand-built layers drawn behind, or a template that draws behind for this call (a title set behind the speaker),
+    // or one that draws round what it names (a spec card's wash round the product).
+    const own = tpl?.cutouts?.(item) ?? null
+    if (!own && !hasBehind((item.layers ?? []) as { behind?: boolean }[]) && !tpl?.behind?.(item)) continue
     const span = tpl ? spanFor(tl, item.from, item.to, tpl.length, tpl.lead) : null
-    if (span) out.push({ kind: 'person', start: span.start, end: span.end })
+    if (span) out.push({ kind: own ?? 'person', start: span.start, end: span.end })
   }
   return out
 }

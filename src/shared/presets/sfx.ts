@@ -1,6 +1,7 @@
 import { currentCut } from '../edit/doc'
 import { resolveCut, type Resolved } from '../edit/resolve'
-import type { EditDoc, Op } from '../edit/schema'
+import type { Cut, EditDoc, Op } from '../edit/schema'
+import { appearOps, describeAppear } from './appear'
 import { SFX_INFO, SFX_KINDS, sfxName, type Sfx, type SfxKind } from '../edit/sfx'
 import { shownTransition, TRANSITION_INFO } from '../edit/transitions'
 
@@ -26,7 +27,8 @@ export function sfxHelp(): string {
   return (
     'Sounds: whoosh, pop, click, riser, hit and ding, made here, and any in your sounds folder by name. ' +
     '/sfx whoosh puts one on the cut into the beat under the playhead, /sfx pop on the word under it, ' +
-    '/sfx transitions a whoosh through every moving transition, /sfx file one of your own, ' +
+    '/sfx transitions a whoosh through every moving transition, /sfx graphics a sound as each graphic lands and ' +
+    'on each part of a list or cards, /sfx file one of your own, ' +
     '/sfx louder or quieter, and /sfx off takes this beat’s away.'
   )
 }
@@ -68,6 +70,18 @@ export function sfxCommand(doc: EditDoc, rest: string, beat: string | null, at: 
     return { ops }
   }
 
+  if (/^(graphics?|what appears)\s+(off|none)$/.test(words)) {
+    const on = cut.beats.filter((b) => b.sfx?.some((s) => s.motion)).map((b) => b.id)
+    if (on.length === 0) return { say: 'No graphic has a sound.' }
+    return { ops: [{ op: 'sfx', beats: on, add: null, graphics: true }] }
+  }
+  if (/^(graphics?|what appears)$/.test(words)) {
+    if (!cut.motion?.length) return { say: 'There are no graphics for a sound to land with.' }
+    const ops = appearOps(doc, cut, { every: true })
+    if (ops.some((o) => o.op === 'sfx' && o.add)) return { ops }
+    return { say: 'Your graphics are pages and footage, which keep quiet, so there is nothing for a sound to land with.' }
+  }
+
   if (/^(transitions?|whooshes)$/.test(words)) {
     // A whoosh belongs on a transition that moves: a whip, a push, a slide, a zoom. A dissolve or a dip is quiet.
     const MOVES = new Set(['whip', 'slide', 'cover', 'zoom'])
@@ -106,8 +120,12 @@ function listOf(items: string[]): string {
  * sounds now". A beat's sounds taken off and put back, as /sfx louder does,
  * read as the sounds put back.
  */
-export function describeSfx(ops: Op[], after: Resolved): string[] {
-  const sfx = ops.filter((o): o is Extract<Op, { op: 'sfx' }> => o.op === 'sfx')
+export function describeSfx(ops: Op[], after: Resolved, motion: Cut['motion'] = []): string[] {
+  const all = ops.filter((o): o is Extract<Op, { op: 'sfx' }> => o.op === 'sfx')
+  // Sounds on graphics are said by what they land on (presets/appear).
+  const onGraphics = all.flatMap((o) => (o.add?.motion ? [o.add] : []))
+  const offGraphics = all.some((o) => o.add === null && o.graphics)
+  const sfx = all.filter((o) => !o.add?.motion && !(o.add === null && o.graphics))
   const position = (id: string): string => String((after.beats.find((b) => b.id === id)?.index ?? -1) + 1)
   const wordOf = (id: string): string =>
     `“${after.words.find((w) => w.id === id)?.text.replace(/[^\p{L}\p{N}'’-]/gu, '') ?? id}”`
@@ -137,5 +155,7 @@ export function describeSfx(ops: Op[], after: Resolved): string[] {
   const gone = [...cleared].filter((b) => !refilled.has(b))
   if (gone.length === 1) said.push(`beat ${position(gone[0])} has no sounds now`)
   else if (gone.length > 1) said.push(`${gone.length} beats have no sounds now`)
+  said.push(...describeAppear(onGraphics, motion))
+  if (offGraphics && onGraphics.length === 0) said.push('the graphics land without sounds now')
   return said
 }

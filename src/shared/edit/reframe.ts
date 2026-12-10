@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { pictureSpan, type Piece } from './resolve'
+import type { Cut } from './schema'
 import { srcToOut } from './timing'
 
 /**
@@ -355,4 +356,92 @@ export function pieceFraming(
 export function describeFraming(x: number): string {
   const where = x < 0.34 ? 'at the left' : x > 0.66 ? 'at the right' : 'in the middle'
   return `framed by hand ${where}`
+}
+
+/** Room kept over the face, in face heights, when a picture is cropped from the top: the hair and a little air. */
+const HEAD_ROOM = 0.7
+
+/**
+ * Where the top of a picture's window sits when the picture is taller than its box and is cropped top and foot, as a
+ * share of its height: over the speaker's head with a little room, from the faces read through the piece (the
+ * biggest face of each reading, its middle top and height). Null where no face was read then, which crops the middle
+ * as always. A portrait take under a split's picture had been cut through the middle, taking the top of the head.
+ * The export and the faces on screen both crop by it, clamped to what the picture has.
+ */
+export function headTop(source: FacesRead, span: { srcStart: number; srcEnd: number }): number | null {
+  const face = middleFace(source, span)
+  return face ? Math.max(0, face.top - HEAD_ROOM * face.height) : null
+}
+
+/** A recording's faces as read (Source.faces): the boxes [x, y, w, h] as shares of the picture, now and then. */
+type FacesRead = { faces?: { everySec: number; samples: { t: number; faces: [number, number, number, number][] }[] } | null }
+
+/** The biggest face of each reading through a piece, its middle top and height; null where none was read. */
+function middleFace(source: FacesRead, span: { srcStart: number; srcEnd: number }): { top: number; height: number } | null {
+  const reading = source.faces
+  if (!reading) return null
+  const near = reading.samples.filter((s) => s.t >= span.srcStart - reading.everySec && s.t <= span.srcEnd + reading.everySec)
+  const faces = near.flatMap((s) => (s.faces.length ? [s.faces.reduce((a, f) => (f[2] * f[3] > a[2] * a[3] ? f : a))] : []))
+  if (faces.length === 0) return null
+  const middle = (xs: number[]): number => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+  return { top: middle(faces.map((f) => f[1])), height: middle(faces.map((f) => f[3])) }
+}
+
+/**
+ * Where the window starts over the face when the head breaks over a split's seam (Broll.pop), in face heights: hair
+ * or a cap runs half a face or more over the face's box, so a tenth of the head or more rises over the seam, as a
+ * tech Short's speaker's cap does (an eighth of his head; the owner's hair, a seventh).
+ */
+const POP_ROOM = 0.4
+/** How far over the window the cut-out may reach, in face heights: the hair over the seam, and room to move. */
+const POP_BAND = 0.5
+
+/**
+ * A split's speaker window with the head over the seam (Broll.pop), as shares of the picture's height: where the
+ * window starts (`top`, lower than headTop's, under the top of the head), and how far over it the person is drawn
+ * cut out (`band`), never past the picture's top. Null where no face was read through the piece, which keeps the
+ * head under the seam. The export (cut-render) and the faces on screen (fx/masks) both place the speaker by it.
+ */
+export function headPop(source: FacesRead, span: { srcStart: number; srcEnd: number }): { top: number; band: number } | null {
+  const face = middleFace(source, span)
+  if (!face) return null
+  const top = Math.max(0, face.top - POP_ROOM * face.height)
+  return { top, band: Math.min(top, POP_BAND * face.height) }
+}
+
+/**
+ * A split's speaker part with the head over the seam (headPop), worked out in the frame's rows for a picture of this
+ * size cropped to fill a part of this size: where its window starts, as a share of the picture's height, clamped to
+ * what it has, and how many rows over the part the cut-out reaches, even. Null where the part's height would
+ * crop the picture's sides too, or there is no room over the window. The export draws by it, and the cut-out it
+ * draws through is made by it (main/pop-masks).
+ */
+export function popRows(
+  pop: { top: number; band: number },
+  picture: { width: number; height: number },
+  part: { width: number; height: number }
+): { top: number; band: number } | null {
+  if (picture.width <= 0 || picture.height <= 0) return null
+  const rows = (picture.height * part.width) / picture.width
+  if (rows < part.height + 8) return null
+  const top = Math.min(pop.top, 1 - part.height / rows)
+  const band = 2 * Math.floor((Math.min(top, pop.band) * rows) / 2)
+  return band >= 8 ? { top, band } : null
+}
+
+/**
+ * A cut with no head over any split's seam (Broll.pop): what an export does where the person cannot be cut out, so
+ * the head stays under the seam and everything placed by the speaker's face agrees with it.
+ */
+export function withoutPops(cut: Cut): Cut {
+  if (!cut.beats.some((b) => b.treatment.broll?.pop)) return cut
+  return {
+    ...cut,
+    beats: cut.beats.map((b) => {
+      const broll = b.treatment.broll
+      if (!broll?.pop) return b
+      const { pop: _pop, ...rest } = broll
+      return { ...b, treatment: { ...b.treatment, broll: rest } }
+    })
+  }
 }

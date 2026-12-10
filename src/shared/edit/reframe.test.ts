@@ -1,6 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { applyOps, commit, createDoc, currentCut, resolveCut, wordsFromTranscript, type EditDoc } from '.'
-import { crowdShare, DEFAULT_REFRAME, frameAt, pieceFraming, planReframe, subjectFrom, windowShare, type Subject } from './reframe'
+import { applyOps, commit, createDoc, currentCut, resolveCut, wordsFromTranscript, type Cut, type EditDoc } from '.'
+import {
+  crowdShare,
+  DEFAULT_REFRAME,
+  frameAt,
+  headPop,
+  headTop,
+  pieceFraming,
+  planReframe,
+  popRows,
+  subjectFrom,
+  windowShare,
+  withoutPops,
+  type Subject
+} from './reframe'
+import { BEHIND_EDGE, cutoutView, firmEdge, pictureWindow, poppedWindow, type CutoutTrack } from '../fx'
 import { describePlan, reframeCommand } from '../presets'
 
 const face = (cx: number, w = 0.1): { x: number; y: number; w: number; h: number } => ({
@@ -216,5 +230,141 @@ describe('a close follow', () => {
     const calm = planReframe(walking, DEFAULT_REFRAME)
     expect(lag(close)).toBeLessThan(0.03)
     expect(lag(calm)).toBeGreaterThan(0.06)
+  })
+})
+
+describe('a portrait take cropped top and foot', () => {
+  // A take of the owner's: a big face high in an upright frame, the box [0.289, 0.288, 0.40, 0.224].
+  const reading = {
+    everySec: 1,
+    samples: [
+      { t: 0, faces: [[0.29, 0.29, 0.4, 0.22], [0.8, 0.7, 0.05, 0.03]] as [number, number, number, number][] },
+      { t: 1, faces: [[0.28, 0.28, 0.4, 0.23]] as [number, number, number, number][] },
+      { t: 2, faces: [[0.3, 0.3, 0.4, 0.22]] as [number, number, number, number][] },
+      { t: 9, faces: [[0.3, 0.6, 0.4, 0.22]] as [number, number, number, number][] }
+    ]
+  }
+
+  it('keeps the head in, from the biggest face read through the beat, a little room over it', () => {
+    // The middle top 0.29 less 0.7 of the middle height 0.22; the small face behind and the reading at 9 s left out.
+    expect(headTop({ faces: reading }, { srcStart: 0, srcEnd: 2 })).toBeCloseTo(0.29 - 0.7 * 0.22, 5)
+    // No face read then, or none read at all: the middle, as before.
+    expect(headTop({ faces: reading }, { srcStart: 4, srcEnd: 6 })).toBeNull()
+    expect(headTop({}, { srcStart: 0, srcEnd: 2 })).toBeNull()
+    // Never above the picture's top.
+    expect(headTop({ faces: { everySec: 1, samples: [{ t: 0, faces: [[0.3, 0.05, 0.4, 0.22]] }] } }, { srcStart: 0, srcEnd: 1 })).toBe(0)
+  })
+
+  it('crops a split’s speaker below its head rather than through the middle, as the export does', () => {
+    const words = wordsFromTranscript(
+      'Twitch finally has a new look'.split(' ').map((text, i) => ({ text, startSec: i * 0.4, endSec: i * 0.4 + 0.3 })),
+      's1'
+    )
+    const source = { id: 's1', path: '/v/take.mp4', durationSec: 3, width: 1080, height: 1920, fps: 30, faces: reading }
+    const doc = createDoc({ id: 'd', title: 't', source, words })
+    const cut = currentCut(doc)
+    const resolved = resolveCut(cut, doc.words, doc.sources)
+    // The part of a split under a third of picture: 1080 by 1286, so a 1080 by 1920 take loses a third of its height.
+    const win = pictureWindow(cut, resolved, doc.sources, 0.5, { width: 1080, height: 1286 })
+    expect(win).not.toBeNull()
+    const w = win!.window
+    expect(w.h).toBeCloseTo(1286 / 1920, 2)
+    expect(w.y).toBeCloseTo(0.29 - 0.7 * 0.22, 3)
+    // Without a face, the middle.
+    const plain = createDoc({ id: 'd', title: 't', source: { ...source, faces: undefined }, words })
+    const mid = pictureWindow(currentCut(plain), resolveCut(currentCut(plain), plain.words, plain.sources), plain.sources, 0.5, { width: 1080, height: 1286 })
+    expect(mid!.window.y).toBeCloseTo((1 - 1286 / 1920) / 2, 3)
+  })
+
+  it('starts the window lower when the head breaks over a split’s seam, the cut-out reaching over it for the hair', () => {
+    // 0.4 of a face over the face's box: the hair, half a face or more over it, rises a tenth of a face or more over the seam.
+    const pop = headPop({ faces: reading }, { srcStart: 0, srcEnd: 2 })
+    expect(pop!.top).toBeCloseTo(0.29 - 0.4 * 0.22, 5)
+    expect(pop!.band).toBeCloseTo(0.5 * 0.22, 5)
+    expect(headPop({ faces: reading }, { srcStart: 4, srcEnd: 6 })).toBeNull()
+    // Never past the picture's top: a face at the very top leaves nothing over the window.
+    const high = headPop({ faces: { everySec: 1, samples: [{ t: 0, faces: [[0.3, 0.05, 0.4, 0.22]] }] } }, { srcStart: 0, srcEnd: 1 })
+    expect(high).toEqual({ top: 0, band: 0 })
+    // In the export's rows, the owner's take under a third of picture: the window where it was, the band 0.11 of
+    // 1920 rows, even.
+    const take = { width: 1080, height: 1920 }
+    const part = { width: 1080, height: 1286 }
+    const rows = popRows(pop!, take, part)
+    expect(rows!.top).toBeCloseTo(pop!.top, 5)
+    expect(rows!.band).toBe(210)
+    // Kept inside the picture at its foot; none where the part would crop a wide picture's sides, or with no room.
+    expect(popRows({ top: 0.5, band: 0.1 }, take, part)!.top).toBeCloseTo(1 - 1286 / 1920, 5)
+    expect(popRows(pop!, { width: 1920, height: 1080 }, part)).toBeNull()
+    expect(popRows(high!, take, part)).toBeNull()
+  })
+
+  it('places the speaker of a split lower where their head is over its seam, as the export draws them', () => {
+    const words = wordsFromTranscript(
+      'Twitch finally has a new look'.split(' ').map((text, i) => ({ text, startSec: i * 0.4, endSec: i * 0.4 + 0.3 })),
+      's1'
+    )
+    const source = { id: 's1', path: '/v/take.mp4', durationSec: 3, width: 1080, height: 1920, fps: 30, faces: reading }
+    const doc = createDoc({ id: 'd', title: 't', source, words })
+    const split = (more: { pop?: boolean; below?: boolean }) => {
+      const cut = currentCut(doc)
+      const broll = { path: '/v/page.png', inSec: 0, muted: true, share: 0.33, ...more }
+      return { ...cut, beats: cut.beats.map((b) => ({ ...b, treatment: { ...b.treatment, frame: 'split' as const, broll } })) }
+    }
+    const at = (cut: Cut) =>
+      pictureWindow(cut, resolveCut(cut, doc.words, doc.sources), doc.sources, 0.5, { width: 1080, height: 1286 }, { split: true })!.window.y
+    expect(at(split({ pop: true }))).toBeCloseTo(0.29 - 0.4 * 0.22, 3)
+    // Under the seam as before: no head over it, or the speaker over the picture.
+    expect(at(split({}))).toBeCloseTo(0.29 - 0.7 * 0.22, 3)
+    expect(at(split({ pop: true, below: true }))).toBeCloseTo(0.29 - 0.7 * 0.22, 3)
+    // Where the person cannot be cut out the heads come off the seams, the rest of the split kept.
+    const off = withoutPops(split({ pop: true }))
+    expect(off.beats[0].treatment.broll).toEqual({ path: '/v/page.png', inSec: 0, muted: true, share: 0.33 })
+    expect(at(off)).toBeCloseTo(0.29 - 0.7 * 0.22, 3)
+    const none = split({})
+    expect(withoutPops(none)).toBe(none)
+    // Across the whole frame, for a graphic in the strip drawn behind the head: the part's window carried up over the
+    // strip, at the same scale, and nothing of the person over the band the head is drawn in.
+    const frame = { width: 1080, height: 1920 }
+    const popped = split({ pop: true })
+    // A split that comes on at a cut in the recording: it switches rather than sliding in (edit/slide).
+    const cutUp = [{ ...doc.sources[0], cuts: [0.1] }]
+    const whole = poppedWindow(popped, resolveCut(popped, doc.words, cutUp), cutUp, 0.5, frame)!
+    const seam = 634
+    const top = 0.29 - 0.4 * 0.22
+    expect(whole.window.h).toBeCloseTo(1, 3)
+    expect(whole.window.y).toBeCloseTo(top - seam / 1920, 3)
+    expect(whole.from * 1920).toBeCloseTo(seam - 210, 0)
+    // Only with the head over the seam: under it, or with the speaker over the picture, it has no part in the strip.
+    expect(poppedWindow(none, resolveCut(none, doc.words, doc.sources), doc.sources, 0.5, frame)).toBeNull()
+    const below = split({ pop: true, below: true })
+    expect(poppedWindow(below, resolveCut(below, doc.words, doc.sources), doc.sources, 0.5, frame)).toBeNull()
+    // Nor while the split slides in over the speaker: their whole picture moves down under it and no head is drawn over
+    // the seam (cut-render), so nothing in the strip passes behind one. On the news Short the opening card showed
+    // the footage under it through a hole the shape of the owner's head.
+    expect(poppedWindow(popped, resolveCut(popped, doc.words, doc.sources), doc.sources, 0.5, frame)).toBeNull()
+    // The person the strip's graphics are cut by there is firmed (BEHIND_EDGE): where Vision is only faintly sure, the
+    // graphic stays, so nothing of the strip under it shows round the hair.
+    const mask = { data: new Uint8Array(108 * 192).fill(60), width: 108, height: 192 }
+    mask.data.fill(255, 60 * 108, 192 * 108)
+    const tracks: CutoutTrack[] = [
+      { path: '/v/take.mp4', kind: 'person', width: 108, height: 192, samples: [{ t: 0, masks: [{ id: 1, file: 'p', box: [0, 0, 1, 1] }] }] }
+    ]
+    const person = (cut: Cut) =>
+      cutoutView({ cut, resolved: resolveCut(cut, doc.words, cutUp), sources: cutUp, frame, tracks, loaded: new Map([['p', mask]]) })
+        .person(0.5, 108, 192)!
+    const faint = (m: { data: Uint8Array }) => m.data.filter((v) => v > 0 && v < 128).length
+    const firm = person(popped)
+    // At most the row its edge falls across.
+    expect(faint(firm)).toBeLessThanOrEqual(108)
+    expect(firm.data[191 * 108]).toBe(255)
+    // Elsewhere the cut-out keeps its soft edge.
+    expect(faint(person(currentCut(doc)))).toBeGreaterThan(1000)
+    // And a graphic is cut away only where the head drawn over the seam (main/pop-render) is already solid.
+    const ramp = { data: Uint8Array.from({ length: 256 }, (_, v) => v), width: 256, height: 1 }
+    const head = firmEdge(ramp)
+    const cut = firmEdge(ramp, BEHIND_EDGE)
+    for (let v = 0; v < 256; v++) if (cut.data[v] > 0) expect(head.data[v]).toBe(255)
+    expect(cut.data[255]).toBe(255)
+    expect(head.data.filter((a) => a > 0 && a < 255).length).toBeGreaterThan(30)
   })
 })

@@ -17,7 +17,7 @@ import {
   type VideoLayer
 } from '../shared/motion'
 import type { BaseFrames } from './base-frames'
-import type { VideoFrames } from './video-frames'
+import { decodeSize, videoFacts, videoFrames, type VideoFrames } from './video-frames'
 import type { Scene3DFrames } from './three-render'
 import { frameRate, frameSize, type OverlaySpan } from './cut-render'
 import { mapResourcesFor, usesMap } from './map-data'
@@ -283,33 +283,64 @@ function encode(
 
 export { sceneForCut, subtitleCut, subtitlePass, type CutMotionInput } from './motion-scene'
 
-/** Renders a cut's graphics to overlay files for renderCut. Empty when the cut has none. */
+/**
+ * Renders a cut's graphics to overlay files for renderCut. Empty when the cut has none. What goes under the
+ * captions (MotionScene.under: a page, a pop on the chest) is drawn into overlays of its own, for renderCut to lay
+ * on before it burns the captions in; everything else goes on after them.
+ */
 export async function renderCutMotion(
   input: CutMotionInput & { /** The cut-outs made for graphics drawn behind the person (main/matte-cutouts). */ cutouts?: CutoutTrack[] }
-): Promise<{ overlays: OverlaySpan[]; scene: MotionScene }> {
+): Promise<{ overlays: OverlaySpan[]; under: OverlaySpan[]; scene: MotionScene }> {
   const scene = sceneForCut(input)
-  if (scene.layers.length === 0) return { overlays: [], scene }
+  if (scene.layers.length === 0) return { overlays: [], under: [], scene }
   const first = input.sources.find((s) => s.id === input.resolved.pieces[0]?.source) ?? input.sources[0]
   const { width, height } = frameSize(input.cut.aspect, first, input.quality === 'preview')
   const images = new Map(input.assets.filter((a) => a.kind === 'image').map((a) => [a.id, a.path]))
-  const overlays = await renderMotion(scene.layers, {
-    ffmpeg: input.ffmpeg,
-    workDir: input.workDir,
-    width,
-    height,
-    fps: frameRate(first.fps),
-    design: scene.size,
-    duration: scene.duration,
-    fontsDir: input.fontsDir,
-    images,
-    icons: usesIcons(scene.layers) && input.icons ? await input.icons() : undefined,
-    logos: usesLogos(scene.layers) && input.logos ? await input.logos() : undefined,
-    map: usesMap(scene.layers)
-      ? await mapResourcesFor(scene.layers, { design: scene.size, pixels: { width, height }, fps: frameRate(first.fps) })
-      : undefined,
-    mattes: drawsBehind(scene.layers) ? await exportMattes(input.cut, input.resolved, input.sources, input.cutouts) : undefined,
-    onProgress: input.onProgress,
-    signal: input.signal
-  })
-  return { overlays, scene }
+  const below = new Set(scene.under)
+  const passes = [
+    { layers: scene.layers.filter((l) => !below.has(l)), dir: input.workDir },
+    { layers: scene.under, dir: join(input.workDir, 'under') }
+  ]
+  const share = (n: number): number => (scene.layers.length ? n / scene.layers.length : 0)
+  // Footage a graphic plays on a card (motion/templates/footage): its frames read as the layer tracks' are.
+  const clips = videoLayersOf(scene.layers)
+  const sizes = new Map<string, { width: number; height: number }>()
+  for (const src of new Set(clips.map((l) => l.src))) {
+    const facts = await videoFacts(input.ffmpeg, src)
+    if (facts) sizes.set(src, decodeSize(facts, { width, height }))
+  }
+  const made: OverlaySpan[][] = []
+  let done = 0
+  for (const pass of passes) {
+    if (pass.layers.length === 0) {
+      made.push([])
+      continue
+    }
+    const part = share(pass.layers.length)
+    const before = done
+    made.push(
+      await renderMotion(pass.layers, {
+        ffmpeg: input.ffmpeg,
+        workDir: pass.dir,
+        width,
+        height,
+        fps: frameRate(first.fps),
+        design: scene.size,
+        duration: scene.duration,
+        fontsDir: input.fontsDir,
+        images,
+        icons: usesIcons(pass.layers) && input.icons ? await input.icons() : undefined,
+        logos: usesLogos(pass.layers) && input.logos ? await input.logos() : undefined,
+        map: usesMap(pass.layers)
+          ? await mapResourcesFor(pass.layers, { design: scene.size, pixels: { width, height }, fps: frameRate(first.fps) })
+          : undefined,
+        mattes: drawsBehind(pass.layers) ? await exportMattes(input.cut, input.resolved, input.sources, input.cutouts) : undefined,
+        ...(videoLayersOf(pass.layers).length ? { video: videoFrames(input.ffmpeg, frameRate(first.fps), sizes) } : {}),
+        onProgress: input.onProgress ? (f) => input.onProgress?.(before + f * part) : undefined,
+        signal: input.signal
+      })
+    )
+    done += part
+  }
+  return { overlays: made[0], under: made[1], scene }
 }

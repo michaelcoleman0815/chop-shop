@@ -7,7 +7,11 @@ export interface WhisperToken {
   id?: number
   /** How sure the decoder was of this token, from 0 to 1. */
   p?: number
-  /** Onset from the attention alignment, in hundredths of a second; -1 when it did not run. */
+  /**
+   * Where the token ENDS, from the attention alignment, in hundredths of a second; -1 when it did not run. whisper.cpp
+   * (v1.8.2, whisper_exp_compute_token_level_timestamps_dtw) calls it the token's time, but writes it as the
+   * alignment leaves the token for the next one: the first text token takes the time the second begins.
+   */
   t_dtw?: number
 }
 
@@ -57,44 +61,50 @@ const isSpecial = (t: WhisperToken): boolean => /^\[_/.test(t.text)
  * segment that does not begin with a space continues the word before ("won"
  * + "'t"). Markers such as [BLANK_AUDIO] are dropped.
  *
- * When the attention alignment ran (--dtw), each word starts at its first
- * token's aligned onset, which is far closer to the sound than the decoder's
- * own timestamps, and ends no later than the next word starts.
+ * When the attention alignment ran (--dtw), a word ends where its last spoken token does and starts where the token
+ * before it ended (WhisperToken.t_dtw), or, when that leaves longer than the word takes to say, as late as saying it
+ * allows: the quiet before a word is not the word. Read as onsets, as they were until December 2026, those times put
+ * every word about its own length late: on the owner's news Short, "side" at 5.02 s when its s starts at 4.67.
  */
 export function tokensToWords(segments: WhisperSegment[]): HeardWord[] {
   const words: (HeardWord & { dtw: boolean })[] = []
+  /** Where the last token of any kind ended: a full stop's time runs over the pause after it. */
+  let ended: number | null = null
 
   for (const seg of segments) {
     const raw = seg.text
     const trimmed = raw.trim()
+    const tokens = (seg.tokens ?? []).filter((t) => !isSpecial(t))
+    const timed = tokens.filter((t) => typeof t.t_dtw === 'number' && t.t_dtw >= 0)
+    const before = ended
+    if (timed.length > 0) ended = timed[timed.length - 1].t_dtw! / 100
     if (!trimmed || /^\[.*\]$/.test(trimmed)) continue
 
-    const tokens = (seg.tokens ?? []).filter((t) => !isSpecial(t))
     const ps = tokens.map((t) => t.p).filter((p): p is number => typeof p === 'number' && Number.isFinite(p))
     const p = ps.length ? Math.min(...ps) : null
-    const onset = tokens.find((t) => typeof t.t_dtw === 'number' && t.t_dtw >= 0)?.t_dtw
+    // The word's own end: its last token with a letter or a figure in it, not the mark after it.
+    const spoken = timed.filter((t) => /[\p{L}\p{N}]/u.test(t.text))
+    const said = (spoken[spoken.length - 1] ?? timed[timed.length - 1])?.t_dtw
+    const own = said === undefined ? undefined : said / 100
 
     const continues = !/^\s/.test(raw) && words.length > 0
     if (continues) {
       const prev = words[words.length - 1]
       prev.text += trimmed
-      prev.endSec = Math.max(prev.endSec, seg.offsets.to / 1000)
+      prev.endSec = Math.max(prev.endSec, prev.dtw && own !== undefined ? own : seg.offsets.to / 1000)
       if (p !== null) prev.p = prev.p === null ? p : Math.min(prev.p, p)
     } else {
-      const legacyStart = seg.offsets.from / 1000
-      const start = onset !== undefined ? onset / 100 : legacyStart
       words.push({
         text: trimmed,
-        startSec: start,
-        endSec: seg.offsets.to / 1000,
+        startSec: own !== undefined ? startOf(trimmed, before, own) : seg.offsets.from / 1000,
+        endSec: own !== undefined ? own : seg.offsets.to / 1000,
         p,
-        dtw: onset !== undefined
+        dtw: own !== undefined
       })
     }
   }
 
-  // Aligned onsets move starts, so ends are made to fit: after the start,
-  // and not past the next word's start.
+  // In order, every word a moment long, and none past the next word's start.
   for (let i = 0; i < words.length; i++) {
     const w = words[i]
     if (!w.dtw) continue
@@ -106,6 +116,24 @@ export function tokensToWords(segments: WhisperSegment[]): HeardWord[] {
   }
 
   return withoutSoundNotes(words.map(({ text, startSec, endSec, p }) => ({ text, startSec, endSec, p })))
+}
+
+/** About how long a word takes to say; capitals said as letters ("CEO") take a syllable each. */
+function sayingSec(text: string): number {
+  const bare = text.replace(/\p{N}/gu, 'xxx').replace(/[^\p{L}]/gu, '')
+  const letters = bare.length > 1 && bare === bare.toUpperCase() ? bare.length * 2.5 : bare.length
+  return 0.16 + 0.06 * Math.min(letters, 14)
+}
+
+/**
+ * Where a word that ended at `end` began: where the token before it ended, unless that leaves far longer than it takes
+ * to say. Then there was a pause between, and the word is put just before its end, for the sound to settle
+ * (shared/audio/snap). Drawn out, a word runs to about half as long again ("has", 0.59 s of the owner's).
+ */
+function startOf(text: string, before: number | null, end: number): number {
+  const saying = sayingSec(text)
+  if (before !== null && before < end && end - before <= saying * 1.6 + 0.1) return before
+  return Math.max(0, before !== null && before < end ? before : 0, end - saying)
 }
 
 /**

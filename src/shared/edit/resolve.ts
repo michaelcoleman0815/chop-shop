@@ -129,6 +129,10 @@ export function pictureSpan(piece: Piece): { srcStart: number; srcEnd: number; o
   return piece.picture ?? piece
 }
 
+/** How far before its first word a Short may open, and how far after its last word it may end. */
+const SHORT_LEAD_SEC = 0.1
+const SHORT_TAIL_SEC = 0.25
+
 /** Pieces shorter than this are dropped: a frame or two of nothing reads as a glitch. */
 const MIN_PIECE_SEC = 0.04
 
@@ -232,6 +236,15 @@ function ownPicture(beat: Beat): boolean {
   const t = beat.treatment
   return t.frame === 'speaker' && !t.grid && !t.angle && !t.broll
 }
+
+/** Whether a beat shows its own recording at all: filling the frame, or beside a cutaway in a split. */
+function showsRecording(beat: Beat): boolean {
+  const t = beat.treatment
+  return ownPicture(beat) || (t.frame === 'split' && !t.grid && !t.angle)
+}
+
+/** How far off a sentence's edge a recording's own cut (Source.cuts) is taken as the cut a cutaway comes or goes on. */
+const OWN_CUT_SEC = 0.15
 
 /** Tightening never leaves a run of words shorter than this on its own: it would flash past. */
 export const MIN_RUN_SEC = 0.5
@@ -413,6 +426,18 @@ export function resolveCut(cut: Cut, words: Word[], sources: Source[]): Resolved
     q.srcStart = meet
   }
 
+  // A Short opens on the talk and ends on the payoff, as the big tech channels cut theirs (docs/research/tech-content.md):
+  // the first word by the third frame, at most a tenth of a second in, and the end at most 0.25 s after the last word,
+  // however much room the padding or a still mouth would have given either.
+  if (cut.aspect === 'vertical' && drafts.length > 0) {
+    const first = drafts[0]
+    const opening = first.words.length ? index.words[first.words[0]] : undefined
+    if (opening && first.hold === undefined) first.srcStart = Math.max(first.srcStart, opening.startSec - SHORT_LEAD_SEC)
+    const last = drafts[drafts.length - 1]
+    const closing = last.words.length ? index.words[last.words[last.words.length - 1]] : undefined
+    if (closing && last.hold === undefined) last.srcEnd = Math.min(last.srcEnd, closing.endSec + SHORT_TAIL_SEC)
+  }
+
   drafts = freezeFrames(drafts, index)
   drafts = playBackwards(drafts)
   applySpeed(drafts)
@@ -518,7 +543,55 @@ export function resolveCut(cut: Cut, words: Word[], sources: Source[]): Resolved
     const qb = playing[i].beat
     // p's picture may have moved at its own start, which this does not touch; q's has not been moved yet.
     if (q.picture || q.transition || (p.picture && Math.abs(p.picture.outEnd - p.outEnd) > 1e-9)) continue
+    // A cutaway or a split coming or going where the recording under it was cut before it came here (Source.cuts),
+    // a frame or two off the sentence's edge: the frames of the other take between would flash past, so the picture's
+    // edit point moves onto that cut (the news Short, 9 December 2026: the owner's next take showed for two
+    // frames before three cutaways). The sound is untouched.
+    if (!(ownPicture(pb) && ownPicture(qb))) {
+      const own = bySource.get(p.source)?.cuts
+      const pEnd = pictureSpan(p).srcEnd
+      if (!own?.length || p.source !== q.source || Math.abs(pEnd - q.srcStart) > 0.02) continue
+      if (!showsRecording(pb) && !showsRecording(qb)) continue
+      const near = own
+        .filter((c) => c > pEnd - OWN_CUT_SEC && c < q.srcStart + OWN_CUT_SEC)
+        .sort((x, y) => Math.abs(x - pEnd) - Math.abs(y - pEnd))[0]
+      if (near === undefined) continue
+      // Only a side showing the recording would show the other take's frames. A piece's first frame is the
+      // recording's at or after its start, so the side after the cut starts on it; but through a piece the export
+      // can run up to a frame of the recording ahead (cut-render reads each piece from its first frame), so a
+      // picture ending on the cut itself still showed the next take's first frame (12.02 s, short15). Into a
+      // cutaway the picture ends two frames of the recording before the cut, which the cutaway covers.
+      const pShows = showsRecording(pb)
+      const qShows = showsRecording(qb)
+      const early = near - 2 / (bySource.get(p.source)?.fps || 30)
+      const edge =
+        pShows && !qShows
+          ? early < pEnd - 1e-4
+            ? early
+            : null
+          : qShows && (near > pEnd + 1e-4 || (pShows && near < pEnd - 1e-4))
+            ? near - EDGE_SEC
+            : null
+      if (edge === null) continue
+      if (edge < pEnd) moveEditPoint(p, q, 'l', (pEnd - edge) / (stepsOf(p)[stepsOf(p).length - 1]?.speed ?? 1), bySource, 1e-3)
+      else moveEditPoint(p, q, 'j', (edge - q.srcStart) / (stepsOf(q)[0]?.speed ?? 1), bySource, 1e-3)
+      continue
+    }
     if (!ownPicture(pb) || !ownPicture(qb)) continue
+    // The speaker's own cut between two sentences, with the edit's camera on: each shot is framed afresh from its cut
+    // (edit/operator), so the picture's edit point sits on the cut itself, or the next take's first frames would show
+    // at the zoom the last one ended on.
+    const taken = cut.operator && p.source === q.source ? bySource.get(p.source)?.cuts : undefined
+    if (taken?.length && Math.abs(pictureSpan(p).srcEnd - q.srcStart) <= 0.02) {
+      const pEnd = pictureSpan(p).srcEnd
+      const near = taken.filter((c) => Math.abs(c - pEnd) < OWN_CUT_SEC).sort((x, y) => Math.abs(x - pEnd) - Math.abs(y - pEnd))[0]
+      if (near !== undefined) {
+        const edge = near - EDGE_SEC
+        if (edge < pEnd) moveEditPoint(p, q, 'l', (pEnd - edge) / (stepsOf(p)[stepsOf(p).length - 1]?.speed ?? 1), bySource, 1e-3)
+        else moveEditPoint(p, q, 'j', (edge - q.srcStart) / (stepsOf(q)[0]?.speed ?? 1), bySource, 1e-3)
+        continue
+      }
+    }
     const pc = pictureCuts(bySource.get(p.source))
     const qc = pictureCuts(bySource.get(q.source))
     if (!pc || !qc) continue

@@ -71,16 +71,31 @@ export function measureSamples(x: Float32Array): { sec: number; leadSec: number;
   }
 }
 
+/** The file's samples, left and right in turn, as the export brings a sound in: a one-channel file 3 dB down in each. */
 function decode(ffmpeg: string, path: string): Promise<Float32Array> {
   return new Promise((resolve, reject) =>
     execFile(
       ffmpeg,
-      ['-hide_banner', '-loglevel', 'error', '-i', path, '-t', String(MAX_SEC + 4), '-ac', '1', '-ar', String(RATE), '-f', 'f32le', '-'],
+      ['-hide_banner', '-loglevel', 'error', '-i', path, '-t', String(MAX_SEC + 4), '-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-'],
       { encoding: 'buffer', maxBuffer: 64 << 20 },
       (err, out) => (err ? reject(err) : resolve(new Float32Array(out.buffer, out.byteOffset, Math.floor(out.length / 4)).slice()))
     )
   )
 }
+
+/** Both channels as one, for a sound's shape, and the loudest sample in either, for its level. */
+function mixed(x: Float32Array): { mono: Float32Array; peak: number } {
+  const mono = new Float32Array(x.length >> 1)
+  let peak = 0
+  for (let i = 0; i < mono.length; i++) {
+    mono[i] = (x[2 * i] + x[2 * i + 1]) / 2
+    peak = Math.max(peak, Math.abs(x[2 * i]), Math.abs(x[2 * i + 1]))
+  }
+  return { mono, peak }
+}
+
+/** How files are measured, numbered up when that changes, so ones measured the old way are read again. */
+const MEASURE = 2
 
 interface Found {
   path: string
@@ -107,13 +122,16 @@ async function filesIn(root: string, depth = 0): Promise<Found[]> {
 interface Kept extends Found {
   /** What was measured; null for a file that could not be read, or is no effect. */
   sound: (OwnSound & { fit: number }) | null
+  /** MEASURE when it was read. */
+  by?: number
 }
 
 /** One file, read: null when it is too long to be an effect, silent, or no sound at all. */
 export async function readOwnSound(ffmpeg: string, path: string, kind: SoundKind): Promise<(OwnSound & { fit: number }) | null> {
-  const x = await decode(ffmpeg, path).catch(() => null)
-  const m = x && measureSamples(x)
-  if (!m || m.sec > MAX_SEC || m.leadSec > 30) return null
+  const x = await decode(ffmpeg, path).then(mixed, () => null)
+  const m = x && measureSamples(x.mono)
+  if (!x || !m || m.sec > MAX_SEC || m.leadSec > 30) return null
+  const peakDb = Math.max(-120, Math.min(0, 20 * Math.log10(x.peak)))
   return {
     path,
     name: soundName(path),
@@ -121,8 +139,8 @@ export async function readOwnSound(ffmpeg: string, path: string, kind: SoundKind
     sec: m.sec,
     leadSec: m.leadSec,
     landSec: landOf(kind, m.sec, m.peakAt),
-    peakDb: m.peakDb,
-    fit: fitOf(kind, { sec: m.sec, peakAt: m.peakAt, hits: Math.max(1, m.hits), peakDb: m.peakDb }) ?? 0
+    peakDb,
+    fit: fitOf(kind, { sec: m.sec, peakAt: m.peakAt, hits: Math.max(1, m.hits), peakDb }) ?? 0
   }
 }
 
@@ -157,7 +175,7 @@ export async function ownSounds(ffmpeg: string, folders: string[], index: string
   const kept = new Map<string, Kept>()
   const saved = await fs.readFile(index, 'utf8').then((t) => JSON.parse(t) as unknown, () => null)
   for (const k of Array.isArray(saved) ? (saved as Kept[]) : [])
-    if (k && typeof k.path === 'string' && (k.sound === null || OwnSoundSchema.safeParse(k.sound).success)) kept.set(k.path, k)
+    if (k && typeof k.path === 'string' && k.by === MEASURE && (k.sound === null || OwnSoundSchema.safeParse(k.sound).success)) kept.set(k.path, k)
   let changed = likely.length !== kept.size
   const out: (Kept & { theirs: boolean })[] = []
   const queue = [...likely]
@@ -167,7 +185,7 @@ export async function ownSounds(ffmpeg: string, folders: string[], index: string
       const same = had && had.size === f.size && had.mtime === f.mtime && (had.sound === null || had.sound.kind === f.kind)
       if (!same) changed = true
       const sound = same ? had.sound : await readOwnSound(ffmpeg, f.path, f.kind)
-      out.push({ path: f.path, size: f.size, mtime: f.mtime, sound, theirs: f.theirs })
+      out.push({ path: f.path, size: f.size, mtime: f.mtime, sound, by: MEASURE, theirs: f.theirs })
     }
   }
   await Promise.all(Array.from({ length: 6 }, work))

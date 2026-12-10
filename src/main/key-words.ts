@@ -24,6 +24,8 @@ Also choose where each clip opens ("open", a word number): the first word of the
 
 Also write each clip's hook: the line on screen that makes a stranger stop scrolling, from what the clip itself says: the promise, the turn, the claim, the moment of the story ("The Doctors Said She'd Never Recover", "Religion Never Points You To God"). Title case, at most eight words, no emoji, no quotation marks, no full stop. Never a question to the viewer, never clickbait the clip does not pay off.
 
+Some clips are marked kind="stream": a streamer playing a game, talking over the play. For those, mark no words and keep open at 0. Their hook is the one line a streamer's own Short holds at the join under their camera: what happens in the play, said plainly and in sentence case, as a streamer captions it ("Jynxzi hits no look 1 tap", "Classic copper mistake", "He heard the carpet crinkle"), at most eight words, no emoji, no quotation marks, no full stop. Name the streamer only where the clip does.
+
 Also choose each clip's mood, for the music under it: "tense" for a warning, a confrontation or a hard truth said hard ("Religion kills people"); "hopeful" for a promise or a victory that lands, or comfort; "curious" for everything else: a story building, a question opened, teaching. Most clips are curious. Never hopeful under a clip that is fierce.`
 
 export const KeyWordsSchema = z.object({
@@ -39,10 +41,16 @@ export const KeyWordsSchema = z.object({
 })
 export type KeyWords = z.infer<typeof KeyWordsSchema>
 
-/** What Claude is sent: each clip's words, numbered from 0. */
-export function keyWordsRequest(clips: string[][]): string {
+/** What kind of recording a clip is from: a stream's clips get a streamer's line rather than a sermon's hook. */
+export type ClipKind = 'talk' | 'stream'
+
+/** What Claude is sent: each clip's words, numbered from 0, a stream's marked so. */
+export function keyWordsRequest(clips: string[][], kinds: ClipKind[] = []): string {
   return clips
-    .map((words, n) => `<clip n="${n}">\n${words.map((w, i) => `${i}:${w.replace(/[<>]/g, '')}`).join(' ')}\n</clip>`)
+    .map(
+      (words, n) =>
+        `<clip n="${n}"${kinds[n] === 'stream' ? ' kind="stream"' : ''}>\n${words.map((w, i) => `${i}:${w.replace(/[<>]/g, '')}`).join(' ')}\n</clip>`
+    )
     .join('\n\n')
 }
 
@@ -103,7 +111,7 @@ export function readKeyWords(answer: KeyWords, clips: string[][]): ClipMarks {
 }
 
 /** The key words and hook of each clip; none when there is no Claude to ask. */
-export async function keyWordsFor(clips: string[][]): Promise<ClipMarks> {
+export async function keyWordsFor(clips: string[][], kinds: ClipKind[] = []): Promise<ClipMarks> {
   const none: ClipMarks = {
     keys: clips.map(() => []),
     hooks: clips.map(() => ''),
@@ -121,7 +129,7 @@ export async function keyWordsFor(clips: string[][]): Promise<ClipMarks> {
       fallbacks: 'default',
       thinking: { type: 'adaptive' },
       system: [{ type: 'text', text: KEY_WORDS_SYSTEM }],
-      messages: [{ role: 'user', content: keyWordsRequest(clips) }],
+      messages: [{ role: 'user', content: keyWordsRequest(clips, kinds) }],
       output_config: { effort: 'low', format: betaZodOutputFormat(KeyWordsSchema) }
     })
     bill(response.model, response.usage)

@@ -203,6 +203,19 @@ describe('resolving a cut', () => {
 })
 
 describe('ops', () => {
+  it('gives captions a look’s own words a page, unless the op names how many', () => {
+    const doc = makeDoc()
+    const cut = currentCut(doc)
+    expect(cut.captions.wordsPerScreen).toBe(3)
+    // A split-screen tech Short's captions: one word at a time as said.
+    const one = applyOps(cut, [{ op: 'captions', set: { on: true, preset: 'tech-split' } }], ctx(doc)).cut
+    expect(one.captions).toMatchObject({ preset: 'tech-split', wordsPerScreen: 1 })
+    // Asked for two, two; and the same look again leaves the number alone.
+    expect(applyOps(cut, [{ op: 'captions', set: { preset: 'tech-split', wordsPerScreen: 2 } }], ctx(doc)).cut.captions.wordsPerScreen).toBe(2)
+    const set = applyOps(one, [{ op: 'captions', set: { wordsPerScreen: 2 } }], ctx(doc)).cut
+    expect(applyOps(set, [{ op: 'captions', set: { preset: 'tech-split' } }], ctx(doc)).cut.captions.wordsPerScreen).toBe(2)
+  })
+
   it('moves a beat to the front', () => {
     const doc = makeDoc()
     const { cut } = applyOps(currentCut(doc), [{ op: 'move', beat: 'b3', to: 0 }], ctx(doc))

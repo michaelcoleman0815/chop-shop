@@ -2,6 +2,7 @@ import { usageTicket } from './usage'
 import { priceOf } from '../shared/costs'
 import Anthropic from '@anthropic-ai/sdk'
 import { followPlannedClips } from './clip-follow'
+import { followPlannedSpots } from './spot-follow'
 import { followObjects, type Track } from './plan-follow'
 import { platform } from './platform'
 import { withScopes } from './scopes'
@@ -50,6 +51,8 @@ import {
   commit,
   currentCut,
   EditDocSchema,
+  MAX_SPLIT_SHARE,
+  MIN_SPLIT_SHARE,
   NAMED_LOOKS,
   plainIds,
   resolveCut,
@@ -377,7 +380,7 @@ export async function planEdit(
       if (change) return []
       const cut = currentCut(commit(doc, ops as never, 'Planned').doc)
       const resolved = resolveCut(cut, doc.words, doc.sources)
-      const scene = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand: null })
+      const scene = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand: null, assets: doc.assets })
       return bareLines(bareStretches(talkStretches(resolved, doc.sources), scene.items, resolved.words), doc.words)
     }
     /** Every piece's latest score, so a round that judges a few keeps what the rest got. */
@@ -532,8 +535,8 @@ export async function offerTrackedPlan(
 ): Promise<PlanEditResult> {
   const { result, pinned } = offered(doc, plan, notes, commands)
   const followed = pinned.length ? await followObjects(doc, result, pinned, track) : result
-  // Clips and masks the plan asks to follow an object, followed too (main/clip-follow).
-  return followPlannedClips(doc, followed, track)
+  // Clips and masks the plan asks to follow an object, followed too (main/clip-follow), and what its spot blurs hide.
+  return followPlannedSpots(doc, await followPlannedClips(doc, followed, track), track)
 }
 
 /** A plan's op that was left out: where it is in the plan, its name, and why, in the edit's own words. */
@@ -551,7 +554,7 @@ export interface LeftOutOp {
 export async function dryRun(doc: EditDoc, plan: Plan, track?: Track): Promise<{ result: PlanEditResult; left: LeftOutOp[] }> {
   const { result, pinned, left } = offered(doc, plan, [])
   const followed = pinned.length ? await followObjects(doc, result, pinned, track) : result
-  return { result: await followPlannedClips(doc, followed, track), left }
+  return { result: await followPlannedSpots(doc, await followPlannedClips(doc, followed, track), track), left }
 }
 
 /** offerPlan, with the plan's ops (by index) that are graphics pinned to an object, which of its ops each applied one came from, and why each one left out was. */
@@ -630,7 +633,7 @@ function offered(
   // A move that ends close, in a take that runs on, is let back out rather than snapping (edit/settle).
   if (!commanded && plan.ops.some((o) => o.op === 'camera')) {
     const resolved = resolveCut(cut, doc.words, doc.sources)
-    const size = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand: null }).size
+    const size = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand: null, assets: doc.assets }).size
     for (const back of settleOps(cut, resolved, doc.sources, size.width / Math.max(1, size.height))) {
       const r = applyOps(cut, [back], context)
       if (r.applied.length === 0) continue
@@ -684,7 +687,7 @@ function roomFor(doc: EditDoc, cut: Cut): Op[] {
   const side = item && template(item.kind)?.room?.(item)
   if (!item || !side) return []
   const resolved = resolveCut(cut, doc.words, doc.sources)
-  const scene = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand: null })
+  const scene = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand: null, assets: doc.assets })
   const up = scene.items.find((i) => i.id === item.id)
   return up ? roomOps(cut, resolved, doc.sources, up, side, scene.size.width / Math.max(1, scene.size.height)) : []
 }
@@ -704,7 +707,12 @@ function editOpOf(doc: EditDoc, op: Plan['ops'][number], unknown: string[]): unk
     return null
   }
   const inSec = Math.max(0, Math.min(op.set.broll.inSec, Math.max(0, (asset.durationSec ?? 0) - 0.5)))
-  return { ...op, set: { ...op.set, broll: { path: asset.path, inSec, muted: true } } }
+  // A split's share of the frame for the picture, kept where the cut takes it (0.2 to 0.8).
+  const share = op.set.broll.share
+  const kept = share !== undefined && share >= MIN_SPLIT_SHARE && share <= MAX_SPLIT_SHARE ? { share } : {}
+  // And the speaker's head over its seam.
+  const pop = op.set.broll.pop ? { pop: true } : {}
+  return { ...op, set: { ...op.set, broll: { path: asset.path, inSec, muted: true, ...kept, ...pop } } }
 }
 
 /** Why a command step cannot run as written, or null when it can. */

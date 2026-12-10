@@ -10,17 +10,17 @@ const PARTS = [
   'Right, the price went up again.',
   'Overall I would buy this phone.'
 ]
-function talk(): EditDoc {
+function talk(parts: string[] = PARTS): EditDoc {
   const said: { text: string; startSec: number; endSec: number }[] = []
   let t = 0.5
-  PARTS.forEach((opening, p) => {
+  parts.forEach((opening, p) => {
     const sentences = [opening, 'It is worth saying twice.', 'Here is how it holds up.', 'That is the short version.']
     sentences.forEach((sentence, s) => {
       for (const w of sentence.split(' ')) {
         said.push({ text: w, startSec: t, endSec: t + 0.35 })
         t += 0.45
       }
-      t += s === sentences.length - 1 && p < PARTS.length - 1 ? 1.4 : 0.35
+      t += s === sentences.length - 1 && p < parts.length - 1 ? 1.4 : 0.35
     })
   })
   return createDoc({
@@ -46,6 +46,9 @@ describe('/all', () => {
     expect(cut.voice?.polish).toBe(0.6)
     expect(cut.look?.name).toBe('clean')
     expect(cut.music?.path).toBe('/music/bed.mp3')
+    // Its bed runs under the whole video, steady, up for the hook and the ending, as tech channels run theirs.
+    expect(cut.music).toMatchObject({ levelDb: -17, duckDb: 3, openDb: 8, endDb: 6, coldOpenOnly: false, fadeInSec: 0.3 })
+    expect(cut.music?.beats).toEqual([0, 0.6, 1.2])
     // A whip at the changes of section, each with a whoosh through it, and every one plays.
     const whipped = cut.beats.filter((b) => b.transition?.kind === 'whip-left')
     expect(whipped.length).toBeGreaterThan(0)
@@ -53,6 +56,23 @@ describe('/all', () => {
     const played = new Set((resolveCut(cut, done.words, done.sources).transitions ?? []).map((t) => t.beat))
     for (const b of whipped) expect(played.has(b.id)).toBe(true)
     expect(cut.chapters?.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('cuts the music dead under the verdict, and lets the silence land: no riser brings it back', () => {
+    // Seven parts: over a minute, so it has a verdict to land.
+    const doc = talk([...PARTS.slice(0, 4), 'Then the speakers are louder.', 'And the case is thinner now.', PARTS[4]])
+    const plan = finishOps(doc, 'tech', MUSIC)
+    expect(kinds(plan.ops)).toEqual(['voice', 'look', 'music', 'music-stop', 'transition', 'sfx', 'chapters'])
+    const done = apply(doc, plan.ops)
+    const cut = currentCut(done)
+    const text = new Map(done.words.map((w) => [w.id, w.text]))
+    const [stop] = cut.music?.stops ?? []
+    expect(text.get(stop.from)).toBe('Overall')
+    expect(text.get(stop.to)).toBe('phone.')
+    expect(cut.beats.flatMap((b) => b.sfx ?? []).some((x) => x.kind === 'riser')).toBe(false)
+    expect(finishOps(done, 'tech').ops).toEqual([])
+    // A video under a minute has no verdict to stop under.
+    expect(kinds(finishOps(talk(), 'tech', MUSIC).ops)).not.toContain('music-stop')
   })
 
   it('says there is no music bed when no track was chosen, and does the rest', () => {

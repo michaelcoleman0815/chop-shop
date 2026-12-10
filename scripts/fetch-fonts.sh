@@ -74,6 +74,71 @@ fi
 # A condensed grotesque in heavy capitals, the title Lecrae's Shorts hold over the chest. SIL Open Font License 1.1.
 fetch "BarlowCondensed-ExtraBold.ttf" "$BASE/ofl/barlowcondensed/BarlowCondensed-ExtraBold.ttf"
 fetch "BarlowCondensed-OFL.txt"       "$BASE/ofl/barlowcondensed/OFL.txt"
+# A marker hand: names and notes written beside the speaker, as Ali Abdaal's Shorts write them. SIL Open Font License
+# 1.1, with the Reserved Font Names "Gochi" and "Gochi Hand", kept unmodified.
+fetch "GochiHand-Regular.ttf" "$BASE/ofl/gochihand/GochiHand-Regular.ttf"
+fetch "GochiHand-OFL.txt"     "$BASE/ofl/gochihand/OFL.txt"
+# Heavy rounded capitals, Jelly's gaming captions (docs/research/gaming-streaming.md): the nearest open face to his,
+# set beside his at 1080p. SIL Open Font License 1.1, with the Reserved Font Name "Lilita One", kept unmodified.
+fetch "LilitaOne-Regular.ttf" "$BASE/ofl/lilitaone/LilitaOne-Regular.ttf"
+fetch "LilitaOne-OFL.txt"     "$BASE/ofl/lilitaone/OFL.txt"
+# A bold geometric sans, the owner's tech captions (docs/research/tech-content.md). The repository keeps the static
+# Bold, renamed to the family "Montserrat Bold" as Inter's are (resources/fonts/Montserrat-OFL.txt); upstream ships only
+# the variable family, so this cuts the Bold from it, and renames it, only when the file is missing and fontTools is
+# there. SIL Open Font License 1.1, no Reserved Font Name.
+fetch "Montserrat-OFL.txt" "$BASE/ofl/montserrat/OFL.txt"
+if [ ! -s "$DEST/Montserrat-Bold.ttf" ] && python3 -c "import fontTools" 2>/dev/null; then
+  TMPM="$(mktemp -d)"
+  curl -fsSL --retry 3 -o "$TMPM/montserrat.ttf" "$BASE/ofl/montserrat/Montserrat%5Bwght%5D.ttf"
+  python3 - "$TMPM/montserrat.ttf" "$DEST/Montserrat-Bold.ttf" <<'PY'
+import sys
+from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
+font = instantiateVariableFont(TTFont(sys.argv[1]), {'wght': 700}, updateFontNames=False)
+name = font['name']
+for rec in name.names:
+    if rec.nameID in (1, 4): rec.string = 'Montserrat Bold'
+    elif rec.nameID == 2: rec.string = 'Regular'
+    elif rec.nameID == 6: rec.string = 'Montserrat-Bold'
+name.setName('Montserrat', 16, 3, 1, 0x409)
+name.setName('Bold', 17, 3, 1, 0x409)
+font['OS/2'].usWeightClass = 700
+font.save(sys.argv[2])
+PY
+  rm -rf "$TMPM"
+  echo "cut Montserrat-Bold.ttf"
+fi
+# An open Helvetica in bold, the owner's white one-word captions, set over a still of theirs. GUST Font License (the LaTeX
+# Project Public License, with a request to rename changed copies), kept unmodified.
+CTAN="https://mirrors.ctan.org/fonts/tex-gyre"
+fetch "TeXGyreHeros-Bold.otf"             "$CTAN/opentype/texgyreheros-bold.otf"
+fetch "TeXGyreHeros-GUST-FONT-LICENSE.txt" "$CTAN/doc/GUST-FONT-LICENSE.txt"
+# A condensed grotesque in bold, Dave2D's tables, spec cards and benchmark boards (docs/research/tech-content.md). The
+# repository keeps the static Bold, renamed to the family "Roboto Condensed Bold" as Montserrat's is
+# (resources/fonts/RobotoCondensed-OFL.txt); upstream ships only the variable family, so this cuts the Bold from it only
+# when the file is missing and fontTools is there. SIL Open Font License 1.1, no Reserved Font Name.
+fetch "RobotoCondensed-OFL.txt" "$BASE/ofl/robotocondensed/OFL.txt"
+if [ ! -s "$DEST/RobotoCondensed-Bold.ttf" ] && python3 -c "import fontTools" 2>/dev/null; then
+  TMPR="$(mktemp -d)"
+  curl -fsSL --retry 3 -o "$TMPR/robotocondensed.ttf" "$BASE/ofl/robotocondensed/RobotoCondensed%5Bwght%5D.ttf"
+  python3 - "$TMPR/robotocondensed.ttf" "$DEST/RobotoCondensed-Bold.ttf" <<'PY'
+import sys
+from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
+font = instantiateVariableFont(TTFont(sys.argv[1]), {'wght': 700}, updateFontNames=False)
+name = font['name']
+for rec in name.names:
+    if rec.nameID in (1, 4): rec.string = 'Roboto Condensed Bold'
+    elif rec.nameID == 2: rec.string = 'Regular'
+    elif rec.nameID == 6: rec.string = 'RobotoCondensed-Bold'
+name.setName('Roboto Condensed', 16, 3, 1, 0x409)
+name.setName('Bold', 17, 3, 1, 0x409)
+font['OS/2'].usWeightClass = 700
+font.save(sys.argv[2])
+PY
+  rm -rf "$TMPR"
+  echo "cut RobotoCondensed-Bold.ttf"
+fi
 # The sermon captions and hook titles: Inter's static SemiBold and ExtraBold, whose family names are their own,
 # from the type's own release. SIL Open Font License 1.1, kept beside them.
 if [ ! -s "$DEST/Inter-SemiBold.ttf" ] || [ ! -s "$DEST/Inter-ExtraBold.ttf" ]; then

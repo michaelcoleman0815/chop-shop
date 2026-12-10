@@ -127,13 +127,13 @@ export function designBrief(doc: EditDoc, cut: Cut, op: DesignOp, others: string
   let r = applyOps(cut, [marker], context)
   if (r.applied.length === 0) return null
   let resolved = resolveCut(r.cut, doc.words, doc.sources)
-  let scene = sceneForCut({ cut: r.cut, resolved, words: doc.words, sources: doc.sources, brand: null })
+  let scene = sceneForCut({ cut: r.cut, resolved, words: doc.words, sources: doc.sources, brand: null, assets: doc.assets })
   const item = scene.items.find((i) => i.id === r.cut.motion?.[r.cut.motion.length - 1]?.id)
   if (!item) return null
   if (op.room === 'left' || op.room === 'right')
     for (const room of roomOps(r.cut, resolved, doc.sources, item, op.room, scene.size.width / Math.max(1, scene.size.height))) r = applyOps(r.cut, [room], context)
   resolved = resolveCut(r.cut, doc.words, doc.sources)
-  scene = sceneForCut({ cut: r.cut, resolved, words: doc.words, sources: doc.sources, brand: null })
+  scene = sceneForCut({ cut: r.cut, resolved, words: doc.words, sources: doc.sources, brand: null, assets: doc.assets })
   const { width: W, height: H } = scene.size
   const d: Direction = cut.direction ?? {}
   const theme = directed(themeFrom(null), d)

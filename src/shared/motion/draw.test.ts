@@ -661,6 +661,32 @@ describe('text', () => {
     expect(px(ctx, 100, 100)[3]).toBe(0)
   })
 
+  it('opens a letter from narrow, round its own middle, as typed names come in', () => {
+    const word = (scaleX: number): TextLayer =>
+      sora({
+        text: 'H',
+        fill: '#ffffff',
+        font: { family: 'Anton', size: 300 },
+        maxWidth: undefined,
+        animators: [{ by: 'char', duration: 1, ease: 'linear', from: { scaleX } }]
+      })
+    const span = (at: number, scaleX: number): [number, number, number] => {
+      const { ctx } = frame(1080, 1920)
+      drawFrame(ctx, at, [word(scaleX)], { width: 1080, height: 1920 })
+      const lit: number[] = []
+      for (let x = 300; x < 780; x++) if (px(ctx, x, 960)[3] > 128) lit.push(x)
+      const tall = Array.from({ length: 400 }, (_, i) => px(ctx, lit[0] + 2, 760 + i)[3] > 128).filter(Boolean).length
+      return [lit[0], lit[lit.length - 1], tall]
+    }
+    const [a0, a1, tallAtRest] = span(1.5, 0.2)
+    const [b0, b1, tallNarrow] = span(0, 0.2)
+    // A fifth of its width at the start, about the same middle, and just as tall.
+    expect((b1 - b0) / (a1 - a0)).toBeGreaterThan(0.15)
+    expect((b1 - b0) / (a1 - a0)).toBeLessThan(0.3)
+    expect(Math.abs((b0 + b1) / 2 - (a0 + a1) / 2)).toBeLessThan(3)
+    expect(Math.abs(tallNarrow - tallAtRest)).toBeLessThan(4)
+  })
+
   it('pops each word when it is said', () => {
     const layer = sora({
       text: '',
@@ -818,6 +844,39 @@ describe('dashes and mosaics', () => {
     for (let x = 60; x < 340; x++) (px(f.ctx, x, 50)[3] > 128 ? on++ : off++)
     expect(on).toBeGreaterThan(100)
     expect(off).toBeGreaterThan(100)
+  })
+
+  it('draws a dashed line on with its dashes still: only those inside the trim show, where they will stay', () => {
+    const line = (to: number): Layer => ({
+      kind: 'shape',
+      start: 0,
+      end: 2,
+      shape: {
+        type: 'line',
+        points: [
+          [100, 100],
+          [500, 100]
+        ]
+      },
+      stroke: { color: '#ffffff', width: 6, cap: 'butt', dash: [20, 20] },
+      trim: { end: to }
+    })
+    const lit = (to: number): boolean[] => {
+      const f = frame(600, 200)
+      drawFrame(f.ctx, 0.5, [line(to)], { width: 600, height: 200 })
+      return Array.from({ length: 400 }, (_, i) => px(f.ctx, 100 + i, 100)[3] > 128)
+    }
+    const whole = lit(1)
+    const half = lit(0.5)
+    // Half drawn: the first half's dashes exactly as the whole line has them, and nothing past the middle.
+    for (let i = 2; i < 198; i++) if (i % 20 > 1 && i % 20 < 19) expect(half[i]).toBe(whole[i])
+    expect(half.slice(202).some(Boolean)).toBe(false)
+    expect(half.filter(Boolean).length).toBeGreaterThan(80)
+    // A trim ending inside a dash (the fifth, 80 to 100 along) cuts that dash short.
+    const part = lit(0.225)
+    expect(part[85]).toBe(true)
+    expect(part[95]).toBe(false)
+    expect(part.slice(92).some(Boolean)).toBe(false)
   })
 
   it('draws a picture as a mosaic of square blocks', () => {

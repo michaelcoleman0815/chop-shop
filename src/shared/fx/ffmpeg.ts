@@ -1,5 +1,5 @@
 import { dimMatrix, FILL_TRUST } from './pixels'
-import { scaled, type FxStep } from './effects'
+import { blockAt, scaled, type FxStep } from './effects'
 
 /**
  * A plan's picture program as ffmpeg filters, for the export's final pass.
@@ -15,7 +15,7 @@ import { scaled, type FxStep } from './effects'
  *
  * Only filters the phone's LGPL ffmpeg 6.0 has: split, trim, setpts,
  * format, concat, gblur, colorchannelmixer, lut, lut2, maskedmerge,
- * shuffleplanes and displace. Every one has its JavaScript twin in
+ * shuffleplanes, displace and pixelize. Every one has its JavaScript twin in
  * fx/pixels, checked against ffmpeg 6.0, 6.1 and 7.0.
  */
 
@@ -193,6 +193,11 @@ export function programChains(
         chains.push(`[${q}sa]shuffleplanes=map0=2:map1=2:map2=2[${q}x]`)
         chains.push(`[${q}sb]shuffleplanes=map0=0:map1=0:map2=0[${q}y]`)
         chains.push(`[${take(`pic:${s.from}`)}][${q}x][${q}y]displace=edge=${s.edge}[${to}]`)
+        break
+      }
+      case 'mosaic': {
+        const b = blockAt(s.block, k)
+        chains.push(`[${take(`pic:${s.from}`)}]pixelize=w=${b}:h=${b}:mode=avg[${to}]`)
         break
       }
       case 'fill': {

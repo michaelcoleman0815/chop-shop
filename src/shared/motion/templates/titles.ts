@@ -317,7 +317,7 @@ register({
 
 // ---------- Hook banner ----------
 
-const BANNER_STYLES = ['box', 'accent', 'outline', 'title', 'card', 'ink', 'marker', 'header', 'condensed'] as const
+const BANNER_STYLES = ['box', 'accent', 'outline', 'title', 'card', 'ink', 'marker', 'header', 'condensed', 'stream'] as const
 
 /** The face the sermon hooks are set in (shared/motion/fonts): title case, never shouted. */
 const HOOK_FACE = 'Inter ExtraBold'
@@ -351,6 +351,7 @@ function banner(ctx0: BuildContext): Layer[] {
   if (style === 'header') return headerHook(ctx)
   if (style === 'marker') return markerHook(ctx, place)
   if (style === 'condensed') return condensedHook(ctx, place)
+  if (style === 'stream') return streamHook(ctx)
   const outline = style === 'outline'
   const plateColor = style === 'accent' ? accent : '#FFFFFF'
   const ink = outline ? theme.text : inkOn(plateColor, theme)
@@ -395,6 +396,40 @@ function banner(ctx0: BuildContext): Layer[] {
         opacity: { keys: [{ t: 0, v: 1 }, ...tail([0.18, 1, 'ease-in'], [0, 0])] },
         scale: { keys: [{ t: 0, v: 1 }, ...tail([0.18, 1, 'ease-in'], [0, 0.96])] }
       }
+    }
+  ]
+}
+
+/** The face a streamer's own line is in: a plain semibold sans, as the apps' own text is. */
+const STREAM_FACE = 'Inter SemiBold'
+
+/**
+ * A streamer's own Short (Jynxzi's "no look", measured): one line said plainly, in sentence case, white with a
+ * soft shadow, just under the game's top strip below the camera (its top at 49% of the height under a 42%
+ * camera), there from the first frame to the last and never moving. Its place is where the line's top sits as a
+ * share of the frame's height ("0.47").
+ */
+function streamHook(ctx: BuildContext): Layer[] {
+  const { frame, item, span } = ctx
+  const u = frame.u
+  const at = Number(item.place)
+  const top = item.place && Number.isFinite(at) && at >= 0 && at <= 0.9 ? at : 0.47
+  const spans: Span[] = starSpans((item.text[0] ?? '').trim(), '#FFFFFF')
+  return [
+    {
+      kind: 'text',
+      start: span.start,
+      end: span.end,
+      text: '',
+      spans,
+      font: { family: STREAM_FACE, size: 58 * u, uppercase: false, lineHeight: 1.12 },
+      fill: '#FFFFFF',
+      effects: { shadow: { color: 'rgba(0, 0, 0, 0.55)', blur: 14 * u, y: 3 * u } },
+      align: 'center',
+      valign: 'top',
+      maxWidth: Math.min(frame.width * 0.78, frame.width - frame.safe.left - frame.safe.right),
+      balance: true,
+      transform: { x: frame.width / 2, y: frame.height * top, anchorY: 0 }
     }
   ]
 }
