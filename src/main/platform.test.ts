@@ -193,7 +193,8 @@ describe('the computer platform', () => {
           return
         }
         res.write(body.subarray(from, from + stop))
-        if (how.cut !== undefined) setTimeout(() => res.destroy(), 20)
+        // Closed, not torn down: a reset has Windows throw away what came but was not read yet, so the count is off.
+        if (how.cut !== undefined) setTimeout(() => res.socket?.end(), 20)
       })
       await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
       const a = server.address()
