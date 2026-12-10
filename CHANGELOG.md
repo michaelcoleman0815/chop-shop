@@ -4,7 +4,7 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
-## Unreleased
+## 0.7.0 — 2026-12-10
 
 - Sound effects that sound like a person chose them. The ones Cutalong picks come from your own sound folders, real recordings before anything named synthetic or digital, and peak at -20 dB so they sit under your voice; only a boom or a hit stays up. A list or a set of cards plays a different take for each part where you have several. Where /all finds none of your own for a moment, it leaves it quiet rather than use a made one. /sfx whoosh still gives you a made one when you ask.
 - Graphics make a soft sound as they land, but only where three or more things come in one after another, like a list's rows or a set of cards. A title card gets one of its own. /sfx graphics places them, and /sfx graphics off takes them off.
