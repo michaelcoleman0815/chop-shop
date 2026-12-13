@@ -4,6 +4,20 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
+## 0.7.1 — 2026-12-13
+
+- Cuts start on your word, not the breath before it. Where a line follows a pause, the click of your lips and the breath in are left out, and a word whose last sound runs on past where it was written down ends where that sound does.
+- Numbers you say keep their whole sound. "2025" takes longer to say than to write, and its end is no longer cut off or taken for an "uh".
+- Tightening takes the room out where two parts of your edit meet as well as inside them, so a tight cut has no small pauses of nothing between lines. Room you gave a part yourself stays.
+- Asking for a running time can drop one line in place of another, where no single line fits what is left to take off.
+- A character can act out what you said: a picture of a body with no head, with your channel's picture as its round head, rises in from under the frame on a whoosh, and the next one comes in from the side.
+- A caption held over a pause clears when the picture cuts to another shot, instead of hanging over the next one.
+- Lower-case captions keep the capital on God, Jesus, Christ, Lord, Father, Holy Spirit and the Bible.
+- Plain one-word captions leave out "mm-hmm", as they do "um" and "uh".
+- The caption file made for your upload matches the captions in the video where the picture cuts.
+- Fixed: an export with music could hang at the very end when the track ran out just after the video did.
+- Fixed: a long cut exported in parts could fade its sound out and in again in the middle of a word where two parts met.
+
 ## 0.7.0 — 2026-12-10
 
 - Sound effects that sound like a person chose them. The ones Cutalong picks come from your own sound folders, real recordings before anything named synthetic or digital, and peak at -20 dB so they sit under your voice; only a boom or a hit stays up. A list or a set of cards plays a different take for each part where you have several. Where /all finds none of your own for a moment, it leaves it quiet rather than use a made one. /sfx whoosh still gives you a made one when you ask.
