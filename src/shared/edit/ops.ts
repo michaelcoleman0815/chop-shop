@@ -24,7 +24,8 @@ import {
   type Op,
   type Source,
   type Treatment,
-  type Word
+  type Word,
+  type TightenSpec
 } from './schema'
 
 /**
@@ -110,6 +111,20 @@ export function applyOps(cut: Cut, ops: unknown[], context: OpContext): OpsResul
 /** Applies one op, throwing OpError when it cannot be done. */
 export function applyOp(cut: Cut, op: Op, context: OpContext): Cut {
   return step(cut, OpSchema.parse(op), makeCtx(context))
+}
+
+/**
+ * Tightened, two beats meet as closely as two runs of words inside one do. Left at their usual room, every join kept
+ * 0.2 s of nothing however tight the rest was: the owner's "still slight pauses of nothing", whose own cut of the same
+ * take keeps 0.04 s (10 December 2026). Room someone gave a beat themselves stays, and so does a beat played as said.
+ */
+function tightJoins(beat: Beat, was: TightenSpec | null, now: TightenSpec | null): Beat {
+  if (beat.from === null || beat.treatment.asSaid) return beat
+  const room = (usual: number, spec: TightenSpec | null): number => (spec ? Math.min(usual, spec.padSec) : usual)
+  const fit = (pad: number, usual: number): number => (pad === usual || pad === room(usual, was) ? room(usual, now) : pad)
+  const padIn = fit(beat.padIn, DEFAULT_PAD_IN)
+  const padOut = fit(beat.padOut, DEFAULT_PAD_OUT)
+  return padIn === beat.padIn && padOut === beat.padOut ? beat : { ...beat, padIn, padOut }
 }
 
 /**
@@ -361,7 +376,7 @@ function step(cut: Cut, op: Op, ctx: Ctx): Cut {
     }
 
     case 'tighten':
-      return { ...cut, tighten: op.set }
+      return { ...cut, tighten: op.set, beats: cut.beats.map((beat) => tightJoins(beat, cut.tighten, op.set)) }
 
     case 'aspect':
       return { ...cut, aspect: op.aspect }

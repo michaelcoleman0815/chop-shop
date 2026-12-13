@@ -429,6 +429,133 @@ export function partAtDips(words: Word[], env: Envelope, opts: SnapOptions = DEF
   return out
 }
 
+/** A breath, or the quiet and the click of lips before a line, shorter than this is left: it is not heard in a cut. */
+const RUN_UP_SEC = 0.12
+/** How far under the voice a word's own voiced sound may sit; a breath, unvoiced, is not it however loud. */
+const VOICED_DB = 12
+/** What is passed over sits this far under the voice, a click aside: anything louder may be a word. */
+const BREATH_DB = 9
+/** A click of lips or a tap, at any loudness, is no longer than this, all of them together. */
+const LIP_SEC = 0.05
+/** The longest a consonant runs before its vowel ("s" in "So", "Simply"). */
+const CONSONANT_SEC = 0.25
+/** How far past its end a word still sounding is followed, to the end of its last consonant. */
+const TAIL_SEC = 0.35
+
+/**
+ * Words put past the breath before them, by the pitch of the sound.
+ *
+ * By loudness alone a breath is sound, so a line after a pause starts on the click of lips and the breath in: on a
+ * take of the owner's (10 December 2026) nine lines of thirteen did, "If" from 160.08 when it is said at 161.37, and
+ * each cut opened on it. A breath has no pitch and sits well under the voice. The word starts where the first
+ * pitched, voice-loud sound does, back through the consonant in front of it to the quiet before that. When that
+ * sound is past the word's own end, the word and the next were both said in it, and share it by their letters.
+ * Nothing moves where what would be passed over has a pitch (music, a murmur) or is as loud as the voice.
+ *
+ * And a word whose last sound was still going where the recogniser's reach ended ("videos?", its "s" cut at 146.39
+ * of 146.55) ends where that sound does.
+ */
+export function pastBreaths(
+  words: Word[],
+  env: Envelope,
+  f0: ArrayLike<number>,
+  opts: SnapOptions = DEFAULT_SNAP
+): Word[] {
+  if (env.db.length === 0 || env.hopSec <= 0 || f0.length === 0) return words
+  const { threshold, speech } = levels(env)
+  const hop = env.hopSec
+  const frames = Math.min(env.db.length, f0.length)
+  const db = (f: number): number => env.db[Math.max(0, Math.min(frames - 1, f))]
+  const frameAt = (t: number): number => Math.max(0, Math.min(frames - 1, Math.floor(t / hop + 1e-6)))
+  const lip = Math.round(LIP_SEC / hop)
+  /** Three frames running as loud as a voice, two of them pitched. */
+  const voice = (f: number): boolean => {
+    let pitched = 0
+    for (let k = 0; k < 3; k++) {
+      if (f + k >= frames || db(f + k) < speech - VOICED_DB) return false
+      if (f0[f + k] > 0) pitched++
+    }
+    return pitched >= 2
+  }
+  /**
+   * Nothing in it that could be a word: unpitched where it sounds, and no louder than a breath but for a click's
+   * length in all. More is the consonants of a word said without its vowel: the "to" of "about to quit", 0.08 s.
+   */
+  const breathOnly = (a: number, b: number): boolean => {
+    let sounding = 0
+    let pitched = 0
+    let loudest = 0
+    for (let f = a; f < b; f++) {
+      if (db(f) >= speech - BREATH_DB && ++loudest > lip) return false
+      if (db(f) < threshold) continue
+      sounding++
+      if (f0[f] > 0) pitched++
+    }
+    return pitched <= sounding * 0.2
+  }
+
+  const out = words.map((w) => ({ ...w }))
+  const order = out.map((_, i) => i).sort((a, b) => out[a].startSec - out[b].startSec)
+  order.forEach((at, k) => {
+    const w = out[at]
+    const after = k + 1 < order.length ? out[order[k + 1]] : null
+    const next = after && after.source === w.source ? after : null
+    const from = frameAt(w.startSec)
+    // The voice, in the word or, when the word was set wholly on the breath, in the one after it.
+    const own = frameAt(w.endSec)
+    const last = next && next.startSec - w.endSec < opts.breathSec ? Math.max(own, frameAt(next.endSec)) : own
+    let v = from
+    while (v <= last && !voice(v)) v++
+    if (v <= last) {
+      // Back through the consonant in front of it to the quiet, or to the deepest dip where a breath runs into it.
+      const furthest = Math.max(from, v - Math.round(CONSONANT_SEC / hop))
+      let s = v
+      while (s > furthest && db(s - 1) >= threshold) s--
+      if (s === furthest && s > from) {
+        let dip = s
+        for (let f = s; f < v; f++) if (db(f) < db(dip)) dip = f
+        s = dip + 1
+      }
+      const start = s * hop - opts.preRollSec
+      // Only after a pause longer than a consonant: in "or form" the f, as faint as a breath, is all there is between.
+      const before = k > 0 ? out[order[k - 1]] : null
+      const pause = before && before.source === w.source ? start - before.endSec : Infinity
+      if (start - w.startSec >= RUN_UP_SEC && pause >= CONSONANT_SEC && breathOnly(from, s)) {
+        if (next && v > own) {
+          const letters = (x: Word): number => x.text.replace(/[^\p{L}\p{N}]/gu, '').length
+          const share = letters(w) / Math.max(1, letters(w) + letters(next))
+          const part = Math.max(opts.minWordSec, (next.endSec - start) * share)
+          if (letters(w) === 0) {
+            // A dash the recogniser wrote for the breath is not said: it stays there, and all the sound is the word's.
+            if (start <= next.endSec - opts.minWordSec) next.startSec = Math.max(next.startSec, start)
+          } else if (start + part <= next.endSec - opts.minWordSec) {
+            w.startSec = start
+            w.endSec = start + part
+            next.startSec = w.endSec
+          }
+        } else if (start <= w.endSec - opts.minWordSec) w.startSec = start
+      }
+    }
+
+    // Still sounding where the word was ended, with quiet or a pause before the next: on to where the sound stops.
+    const room = next ? next.startSec - w.endSec : Infinity
+    if (room >= opts.breathSec / 2) {
+      const sounding = frameAt(w.endSec - opts.postRollSec - hop / 2)
+      if (db(sounding) >= threshold) {
+        const limit = frameAt(Math.min(next ? next.startSec - opts.preRollSec : Infinity, w.endSec + TAIL_SEC))
+        let f = sounding
+        while (f < limit && db(f) >= threshold) f++
+        // Only to a stop: sound that goes on past that is not this word's last consonant.
+        if (db(f) < threshold || f < limit) {
+          const end = Math.min(f * hop + opts.postRollSec, next ? next.startSec : Infinity)
+          if (end > w.endSec) w.endSec = end
+        }
+      }
+    }
+  })
+  return out
+}
+
 /**
  * A word the recogniser stretched over the quiet after it, where the recording never goes quiet to show it (a
  * game's sound under a streamer, music under a singer): "window." heard as 173.26 to 178.23 s at the end of a line

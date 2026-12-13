@@ -600,7 +600,7 @@ export function planLength(doc: EditDoc, ask: LengthAsk, opts: LengthOptions = {
         const trial = applyOps(cut, [{ op: 'remove', beats: dropped.map((u) => u.id) }], context).cut
         const off = lengthOf(trial) - goal.target
         if (Math.abs(off) <= goal.tol) break
-        const better = off > 0 ? addDrop(units, dropped, off, goal.tol) : removeDrop(dropped, -off)
+        const better = (off > 0 ? addDrop(units, dropped, off, goal.tol) : removeDrop(dropped, -off)) ?? swapDrop(units, dropped, off, goal.tol)
         if (!better) break
         dropped = better
       }
@@ -712,6 +712,16 @@ function addDrop(units: Unit[], dropped: Unit[], over: number, tol: number): Uni
     .filter((u) => u.sec <= over + tol)
     .sort((a, b) => a.protect - b.protect || a.value - b.value || Math.abs(over - a.sec) - Math.abs(over - b.sec))[0]
   return pick ? [...dropped, pick] : null
+}
+
+/** One line dropped in place of another, where no line alone fits what is left to take off (or put back). */
+function swapDrop(units: Unit[], dropped: Unit[], off: number, tol: number): Unit[] | null {
+  const rest = units.filter((u) => u.protect < 2 && !dropped.includes(u))
+  const pick = dropped
+    .flatMap((out) => rest.map((into) => ({ out, into, left: Math.abs(off - (into.sec - out.sec)) })))
+    .filter((x) => x.left <= tol)
+    .sort((a, b) => a.into.protect - b.into.protect || a.into.value - b.into.value || a.left - b.left)[0]
+  return pick ? [...dropped.filter((u) => u !== pick.out), pick.into] : null
 }
 
 /** One line put back to give `under` seconds back, or null when none lands closer. */

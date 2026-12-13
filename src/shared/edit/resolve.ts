@@ -420,7 +420,11 @@ export function resolveCut(cut: Cut, words: Word[], sources: Source[]): Resolved
     const first = q.words[0]
     if (last === undefined || first === undefined || first !== last + 1 || p.beat.source !== q.beat.source || q.beat.transition) continue
     const gap = q.srcStart - p.srcEnd
-    if (gap <= 0 || gap >= (cut.tighten ? 0.1 : JUMP_SEC)) continue
+    // With the joins tightened too (edit/ops: tightJoins), a pause the tightening would keep inside a beat plays here.
+    const t = cut.tighten
+    const tightened = t !== null && p.beat.padOut <= t.padSec && q.beat.padIn <= t.padSec
+    const kept = tightened && index.words[first].startSec - index.words[last].endSec <= t.maxGapSec
+    if (gap <= 0 || (!kept && gap >= (cut.tighten ? 0.1 : JUMP_SEC))) continue
     const meet = (p.srcEnd + q.srcStart) / 2
     p.srcEnd = meet
     q.srcStart = meet

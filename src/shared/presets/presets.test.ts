@@ -218,9 +218,9 @@ describe('saying what changed', () => {
       doc.words,
       doc.sources
     )
-    // Under half a second shorter, so the running time goes unmentioned.
+    // Over half a second shorter, with the joins as tight as the pauses, so the running time is said.
     expect(describePlan(plan.ops, before, after)).toBe(
-      'Pauses longer than 0.4 s are cut, ums included, captions show two words at a time, and alternate shots punch in.'
+      'Pauses longer than 0.4 s are cut, ums included, captions show two words at a time, and alternate shots punch in. It runs 0:04, down from 0:05.'
     )
   })
 

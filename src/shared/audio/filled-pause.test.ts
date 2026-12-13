@@ -95,4 +95,11 @@ describe('a filled pause, by its sound', () => {
       [1.46, 2.14]
     ])
   })
+
+  it('does not take the end of a number for a filled pause', () => {
+    // "2025," set at 17.94 to 18.52 s and said until 18.86: its "five" is not an "uh". A word's own end stands.
+    const voiced = [{ startSec: 17.2, endSec: 18.95 }]
+    expect(unwordedStretches([{ text: '2025,', startSec: 17.94, endSec: 18.52 }], [{ startSec: 17.9, endSec: 18.95 }])).toEqual([])
+    expect(unwordedStretches([{ text: 'early', startSec: 17.2, endSec: 18.52 }], voiced)).toHaveLength(1)
+  })
 })

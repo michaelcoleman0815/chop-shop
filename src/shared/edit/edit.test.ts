@@ -146,6 +146,23 @@ describe('resolving a cut', () => {
     expect(r.words.map((w) => w.text)).not.toContain('never')
   })
 
+  it('tightens where two beats meet as much as inside them, and gives the room back when it is taken off', () => {
+    const doc = makeDoc()
+    const beats = currentCut(doc).beats
+    expect(beats.length).toBeGreaterThan(1)
+    const own = applyOps(currentCut(doc), [{ op: 'pad', beat: beats[1].id, padIn: 0.3 }], ctx(doc)).cut
+    const set = { maxGapSec: 0.2, padSec: 0.02, fillers: false }
+    const tight = applyOps(own, [{ op: 'tighten', set }], ctx(doc)).cut
+    // "thing." ends at 1.5: 0.02 s of room after it, where an untightened beat keeps 0.12.
+    expect(tight.beats[0].padOut).toBe(0.02)
+    expect(resolve(doc, tight).pieces[0].srcEnd).toBeCloseTo(1.52, 5)
+    // Room the person asked for stays.
+    expect(tight.beats[1].padIn).toBe(0.3)
+    const tighter = applyOps(tight, [{ op: 'tighten', set: { ...set, padSec: 0 } }], ctx(doc)).cut
+    expect([tighter.beats[0].padOut, tighter.beats[1].padIn]).toEqual([0, 0.3])
+    expect(applyOps(tighter, [{ op: 'tighten', set: null }], ctx(doc)).cut.beats).toEqual(own.beats)
+  })
+
   it('tightens long pauses and drops fillers', () => {
     const doc = makeDoc()
     const loose = resolve(doc).durationSec

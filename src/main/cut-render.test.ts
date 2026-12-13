@@ -26,6 +26,7 @@ import {
   pictureStopFor,
   renderCut,
   segmentsFor,
+  type Beside,
   type RenderSource,
   type Segment,
   TO_RGB,
@@ -214,6 +215,18 @@ describe('render arguments', () => {
     expect(graph).toContain('asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.005000[a0]')
     expect(graph).toContain('asetpts=PTS-STARTPTS,afade=t=out:st=0.995000:d=0.005000[a1]')
     expect(graph).toContain('asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.005000,afade=t=out:st=0.995000:d=0.005000[a2]')
+  })
+
+  it('leaves the sound alone at a chunk’s edge where the stretch carries on into the next chunk', () => {
+    const graphOf = (beside: Beside): string => {
+      const args = buildRenderArgs([seg()], { ...opts, beside })
+      return args[args.indexOf('-filter_complex') + 1]
+    }
+    // 1 to 3 s, with the stretch before it ending at 1 s and the one after it starting at 3 s.
+    expect(graphOf({ before: seg({ startSec: 0, durationSec: 1 }), after: seg({ startSec: 3 }) })).not.toContain('afade')
+    const after = graphOf({ before: seg({ startSec: 0, durationSec: 1 }), after: seg({ startSec: 8 }) })
+    expect(after).toContain('asetpts=PTS-STARTPTS,afade=t=out:st=1.995000:d=0.005000[a0]')
+    expect(graphOf({})).toContain('afade=t=in:st=0:d=0.005000,afade=t=out:st=1.995000:d=0.005000[a0]')
   })
 
   it('joins across a transition with xfade and a matching crossfade', () => {

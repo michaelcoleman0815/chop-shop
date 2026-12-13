@@ -247,18 +247,30 @@ export function readFilledPause(
 }
 
 /**
+ * Where a word written in figures ends, at the soonest: figures say more than they spell, and the recogniser times
+ * them short. "2025," set to end at 18.52 s is said until 18.86, and its "five", one held vowel, was written down
+ * as an "uh" that tightening would have cut out of it. About a fifth of a second a syllable.
+ */
+export function figuresEnd(w: { text?: string; startSec: number; endSec: number }): number {
+  const digits = (w.text ?? '').replace(/[^0-9]/g, '').length
+  if (digits === 0) return w.endSec
+  const syllables = digits * 1.25 + (digits === 3 ? 2 : 0) + (/[$€£%]/.test(w.text ?? '') ? 2 : 0)
+  return Math.max(w.endSec, w.startSec + syllables * 0.22)
+}
+
+/**
  * Where a filled pause could be: voiced sound left over once every word has
  * taken its own time, with a little room either side of each word, since a
  * recogniser's word edges are not exact. Stretches too short or too long to
  * be a filler are left out.
  */
 export function unwordedStretches(
-  words: { startSec: number; endSec: number }[],
+  words: { text?: string; startSec: number; endSec: number }[],
   voiced: Span[],
   opts: { marginSec: number; minSec: number; maxSec: number } = { marginSec: 0.06, minSec: 0.18, maxSec: 2.4 }
 ): Span[] {
   const taken = words
-    .map((w) => ({ startSec: w.startSec - opts.marginSec, endSec: w.endSec + opts.marginSec }))
+    .map((w) => ({ startSec: w.startSec - opts.marginSec, endSec: figuresEnd(w) + opts.marginSec }))
     .sort((a, b) => a.startSec - b.startSec)
   const out: Span[] = []
   for (const v of voiced) {

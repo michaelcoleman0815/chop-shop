@@ -12,7 +12,7 @@ import {
   type EditDoc,
   type Music
 } from '../shared/edit'
-import { bedFor, renderCut } from './cut-render'
+import { bedFor, loopsFor, renderCut } from './cut-render'
 import { ffmpegRun, findFfmpeg, makeColourClip, toneLevel } from './test-media'
 
 /**
@@ -101,4 +101,40 @@ describe.skipIf(!FFMPEG)('the bed’s sections and stops in an export', () => {
     expect(level(change + 0.5, resolved.durationSec - 0.2, 2500)).toBeGreaterThan(-40)
     expect(level(change + 0.5, resolved.durationSec - 0.2, 1000)).toBeLessThan(-70)
   }, 120_000)
+
+  it('finishes when the track runs out just after the video does', async () => {
+    // Read round without end, this one froze ffmpeg once the file was written.
+    const resolved0 = resolveCut(currentCut(doc), doc.words, doc.sources)
+    const sec = resolved0.durationSec + 0.05
+    const fitted = join(dir, 'fitted.wav')
+    ffmpegRun(ffmpeg, ['-f', 'lavfi', '-i', `sine=frequency=1000:sample_rate=48000:duration=${sec}`, fitted])
+    const music: Music = {
+      ...{ path: fitted, inSec: 0, durationSec: sec, coldOpenOnly: false },
+      ...{ levelDb: -6, duckDb: 0, fadeInSec: 0, fadeOutSec: 0 }
+    }
+    const { cut, rejected } = applyOps(
+      currentCut(doc),
+      [{ op: 'aspect', aspect: 'original' }, { op: 'captions', set: { on: false } }, { op: 'music', set: music }],
+      doc
+    )
+    expect(rejected).toEqual([])
+    const resolved = resolveCut(cut, doc.words, doc.sources)
+    const out = await renderCut(cut, resolved, doc.sources.map((s) => ({ ...s, hasAudio: true })), {
+      ffmpeg,
+      outputPath: join(dir, 'fitted.mp4'),
+      workDir: join(dir, 'work-fitted'),
+      quality: 'preview'
+    })
+    expect(toneLevel(ffmpeg, out, resolved.durationSec - 1, 0.8, 1000)).toBeGreaterThan(-40)
+  }, 60_000)
+})
+
+describe('how often a track is read round', () => {
+  it('only as often as the video needs, and without end when its length is not known', () => {
+    expect(loopsFor(0, 56, 56.05)).toBe('0')
+    expect(loopsFor(0, 56, 56)).toBe('0')
+    expect(loopsFor(10, 56, 60)).toBe('1')
+    expect(loopsFor(0, 56, 20)).toBe('2')
+    expect(loopsFor(0, 56, undefined)).toBe('-1')
+  })
 })

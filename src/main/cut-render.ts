@@ -144,18 +144,25 @@ export const DECLICK_SEC = 0.005
 /**
  * Whether the sound jumps where segment `k` begins: the first segment, after the last, or between two that do not
  * carry on from each other in the recording, joined by a hard cut. A transition's crossfade, and two pieces of one
- * stretch (a beat split for a graphic, a seam), are left as they are.
+ * stretch (a beat split for a graphic, a seam), are left as they are. A chunk of a longer cut names the segments
+ * either side of it in `beside`, so a stretch that carries on into the next chunk is not faded in the middle of a word.
  */
-export function jumpsAt(segments: Segment[], k: number): boolean {
-  if (k <= 0 || k >= segments.length) return true
-  const a = segments[k - 1]
-  const b = segments[k]
+export function jumpsAt(segments: Segment[], k: number, beside?: Beside): boolean {
+  const a = k > 0 ? segments[k - 1] : beside?.before
+  const b = k < segments.length ? segments[k] : beside?.after
+  if (!a || !b) return true
   if (b.transition) return false
   if (a.hold || b.hold || a.reverse || b.reverse || !a.hasAudio || !b.hasAudio) return true
   const pathOf = (s: Segment): string => s.audio?.path ?? s.path
   const offsetOf = (s: Segment): number => s.audio?.offsetSec ?? 0
   if (pathOf(a) !== pathOf(b) || offsetOf(a) !== offsetOf(b)) return true
   return Math.abs(a.startSec + (a.srcSec ?? a.durationSec) - b.startSec) > 0.002
+}
+
+/** The segments a chunk follows and leads into in the whole cut. */
+export interface Beside {
+  before?: Segment
+  after?: Segment
 }
 
 export interface Segment {
@@ -478,6 +485,8 @@ export interface GraphOptions {
    * moves are drawn without the perspective filter (render/camera cropMove).
    */
   perspective?: boolean
+  /** What plays either side of a chunk of a longer cut, for where its sound eases in and out. */
+  beside?: Beside
 }
 
 /**
@@ -501,6 +510,8 @@ export interface SfxOptions {
 export interface BedOptions {
   path: string
   inSec: number
+  /** How long the track runs, when it is known, so it is only played round when it runs out (loopsFor). */
+  durationSec?: number
   gainDb: number
   keys: LevelKey[]
   fadeInSec: number
@@ -511,7 +522,17 @@ export interface BedOptions {
    * When it changes track at a section (edit/bed): each track in turn, from `startSec` to `endSec` on the video's
    * clock, coming in at its own `inSec`, at its own gain. Absent, the one track above plays throughout.
    */
-  parts?: { path: string; inSec: number; gainDb: number; startSec: number; endSec: number }[]
+  parts?: { path: string; inSec: number; durationSec?: number; gainDb: number; startSec: number; endSec: number }[]
+}
+
+/**
+ * How many times over a track is read to last `sec` from `inSec`, as -stream_loop counts them: none when it is long
+ * enough, and without end only when its length is not known. ffmpeg 6 freezes for good, the file already written,
+ * when a track set to loop without end runs out just after the video does (by 0.02 to 0.1 s in a short clip).
+ */
+export function loopsFor(inSec: number, sec: number, durationSec: number | undefined): string {
+  if (!durationSec || durationSec <= 0) return '-1'
+  return String(Math.max(0, Math.ceil((inSec + sec) / durationSec - 1e-6) - 1))
 }
 
 const even = (n: number): number => Math.max(2, Math.round(n / 2) * 2)
@@ -1691,8 +1712,8 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     // Where the sound jumps, its edges ease in and out over a few milliseconds, so a cut that lands on a breath or
     // the dip between two words said together starts and stops without a click.
     const ease = [
-      jumpsAt(segments, k) ? `afade=t=in:st=0:d=${exact(DECLICK_SEC)}` : null,
-      jumpsAt(segments, k + 1) ? `afade=t=out:st=${exact(Math.max(0, s.durationSec - DECLICK_SEC))}:d=${exact(DECLICK_SEC)}` : null
+      jumpsAt(segments, k, opts.beside) ? `afade=t=in:st=0:d=${exact(DECLICK_SEC)}` : null,
+      jumpsAt(segments, k + 1, opts.beside) ? `afade=t=out:st=${exact(Math.max(0, s.durationSec - DECLICK_SEC))}:d=${exact(DECLICK_SEC)}` : null
     ].filter((x) => x !== null)
     const shape =
       `${both}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${exact(s.durationSec)},asetpts=PTS-STARTPTS` +
@@ -2181,7 +2202,8 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
       parts.forEach((p, i) => {
         const last = i === parts.length - 1
         const len = Math.max(0.05, (last ? totalSec : p.endSec + CHANGE_OUT_SEC) - p.startSec)
-        inputs.push('-stream_loop', '-1', '-ss', fixed(p.inSec), '-t', fixed(len + 1), '-i', p.path)
+        const loops = loopsFor(p.inSec, len, p.durationSec)
+        inputs.push('-stream_loop', loops, '-ss', fixed(p.inSec), '-t', fixed(len + 1), '-i', p.path)
         const m = next++
         const shape = [
           i > 0 ? `afade=t=in:st=0:d=${exact(CHANGE_IN_SEC)}` : null,
@@ -2199,7 +2221,8 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
           `asetpts=PTS-STARTPTS,asetnsamples=n=480,${bedVolume(0, bed.keys)}${fades.length ? `,${fades.join(',')}` : ''}[abed]`
       )
     } else {
-      inputs.push('-stream_loop', '-1', '-ss', fixed(bed.inSec), '-t', fixed(totalSec + 1), '-i', bed.path)
+      const loops = loopsFor(bed.inSec, totalSec, bed.durationSec)
+      inputs.push('-stream_loop', loops, '-ss', fixed(bed.inSec), '-t', fixed(totalSec + 1), '-i', bed.path)
       const m = next++
       chains.push(
         `[${m}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration=${exact(totalSec)},asetpts=PTS-STARTPTS,` +
@@ -2509,6 +2532,7 @@ export function bedFor(music: Music, resolved: Resolved, loudness: number | null
   const parts = bedParts(music, resolved).map((p) => ({
     path: p.track.path,
     inSec: p.track.inSec,
+    ...(p.track.durationSec !== undefined ? { durationSec: p.track.durationSec } : {}),
     gainDb: gainOf(p.track.lufs),
     startSec: p.startSec,
     endSec: p.endSec
@@ -2516,6 +2540,7 @@ export function bedFor(music: Music, resolved: Resolved, loudness: number | null
   return {
     path: parts[0].path,
     inSec: parts[0].inSec,
+    ...(parts[0].durationSec !== undefined ? { durationSec: parts[0].durationSec } : {}),
     gainDb: parts[0].gainDb,
     keys: bedKeys(music, resolved, cut),
     fadeInSec: music.fadeInSec,
@@ -2885,11 +2910,13 @@ export async function renderCut(
     const chunk = chunks[i]
     const from = spans[at]
     const to = spans[at + chunk.length - 1]
+    const beside = { before: segments[at - 1], after: segments[at + chunk.length] }
     at += chunk.length
     const length = to.outEnd - from.outStart
     const name = `chunk-${String(i).padStart(3, '0')}.mkv`
     const args = buildRenderArgs(chunk, {
       ...base,
+      beside,
       assPath: null,
       loudness: null,
       quality: 'intermediate',

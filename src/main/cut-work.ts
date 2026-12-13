@@ -17,7 +17,7 @@ import { cutawayClock } from '../shared/edit/playback'
 import type { CutLayersInput } from './layers-render'
 import type { Encoder } from './render/encoder'
 import { loudnessEnvelope } from './audio-envelope'
-import { snapWords, type Envelope } from '../shared/audio/snap'
+import { pastBreaths, snapWords, type Envelope } from '../shared/audio/snap'
 import { estimateOffset, shiftEnvelope, shiftFrames, trustworthy, type Offset } from '../shared/audio/offset'
 import { assignRoles, factsFor, separateSameTakes, type FileFacts, type Roles } from './session'
 import type { LinedRecording } from '../shared/pov/lineup'
@@ -824,7 +824,9 @@ export async function readFootage(
           // The pitch and kind of each sound come from the recording that is heard.
           try {
             if (!soundFrames.has(sp)) soundFrames.set(sp, await listenFrames(host.ffmpeg(), sp))
-            maps[source.id] = buildAudioMap(shiftFrames(soundFrames.get(sp) as Frames, at, source.durationSec), clip)
+            const frames = shiftFrames(soundFrames.get(sp) as Frames, at, source.durationSec)
+            clip = pastBreaths(clip, frames, frames.f0)
+            maps[source.id] = buildAudioMap(frames, clip)
           } catch (err) {
             console.warn('[cut] could not map the sound:', message(err))
           }
@@ -850,7 +852,7 @@ export async function readFootage(
           try {
             const frames = await listenFrames(host.ffmpeg(), path)
             heard = { hopSec: frames.hopSec, db: frames.db }
-            clip = snapWords(clip, heard)
+            clip = pastBreaths(snapWords(clip, heard), heard, frames.f0)
             maps[source.id] = buildAudioMap(frames, clip)
           } catch (err) {
             try {

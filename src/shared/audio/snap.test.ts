@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { levels, partAtDips, snapWords, unstretch, type Envelope } from './snap'
+import { levels, partAtDips, pastBreaths, snapWords, unstretch, type Envelope } from './snap'
 import type { Word } from '../edit/schema'
 
 const HOP = 0.01
@@ -404,5 +404,101 @@ describe('two words said together, with no quiet between', () => {
     const [first, second] = partAtDips([word('w3', 'Tw-', 7.23, 7.3), word('w4', 'Twi-', 7.3, 7.45)], env)
     expect(first.endSec).toBe(7.3)
     expect(second.startSec).toBe(7.3)
+  })
+})
+
+describe('putting words past the breath before them', () => {
+  /** Room at -48 dB with sounds set in it, each with its loudness and whether it has a pitch. */
+  function sound(totalSec: number, parts: [number, number, number, boolean][]): { env: Envelope; f0: Float32Array } {
+    const n = Math.round(totalSec / HOP)
+    const db = new Float32Array(n).fill(-48)
+    const f0 = new Float32Array(n)
+    for (const [a, b, level, pitched] of parts)
+      for (let f = Math.round(a / HOP); f < Math.round(b / HOP); f++) {
+        db[f] = level
+        f0[f] = pitched ? 120 : 0
+      }
+    return { env: { hopSec: HOP, db }, f0 }
+  }
+  // "guy." then, after a pause, a click of lips at 1.98, a breath, and "If it's" said from 2.37: the owner's take at 160 s.
+  const line: [number, number, number, boolean][] = [
+    [0.2, 0.9, -9, true],
+    [1.97, 1.99, -9, false],
+    [1.99, 2.31, -28, false],
+    [2.37, 2.5, -7, true],
+    [2.5, 2.6, -20, false],
+    [2.6, 3.4, -8, true]
+  ]
+
+  it('starts a line on its first word, not on the click and breath before it', () => {
+    const { env, f0 } = sound(4, line)
+    const [, b] = pastBreaths([word('w1', 'guy.', 0.2, 0.93), word('w2', 'If', 1.08, 2.45)], env, f0)
+    expect(b.startSec).toBeCloseTo(2.36, 2)
+    expect(b.endSec).toBeCloseTo(2.45, 2)
+  })
+
+  it('shares the sound between two words when the first was set wholly on the breath', () => {
+    const { env, f0 } = sound(4, line)
+    const [b, c] = pastBreaths([word('w2', 'If', 1.9, 2.3), word('w3', 'it’s', 2.36, 2.7)], env, f0)
+    expect(b.startSec).toBeCloseTo(2.36, 2)
+    expect(b.endSec).toBeGreaterThan(b.startSec)
+    expect(c.startSec).toBeCloseTo(b.endSec, 5)
+    expect(c.endSec).toBe(2.7)
+  })
+
+  it('gives none of the sound to a dash written for the breath', () => {
+    const { env, f0 } = sound(4, line)
+    const [dash, b] = pastBreaths([word('w2', '-', 1.5, 1.96), word('w3', 'If', 1.97, 2.7)], env, f0)
+    expect([dash.startSec, dash.endSec]).toEqual([1.5, 1.96])
+    expect(b.startSec).toBeCloseTo(2.36, 2)
+  })
+
+  it('keeps the consonant a word starts with', () => {
+    // "So": the s hisses from 2.37 for 0.12 s before the vowel.
+    const { env, f0 } = sound(4, [line[0], line[1], line[2], [2.37, 2.49, -7, false], [2.49, 3, -8, true]])
+    const [, b] = pastBreaths([word('w1', 'guy.', 0.2, 0.93), word('w2', 'So', 1.96, 2.9)], env, f0)
+    expect(b.startSec).toBeCloseTo(2.36, 2)
+  })
+
+  it('keeps a faint consonant said straight after the word before', () => {
+    // "or form" in the owner's Twitch Short: the f is 0.16 s of hiss, as faint as a breath, with no pause before it.
+    const { env, f0 } = sound(2, [
+      [0.2, 0.8, -9, true],
+      [0.8, 0.96, -24, false],
+      [1, 1.4, -10, true]
+    ])
+    const [, form] = pastBreaths([word('w1', 'or', 0.2, 0.8), word('w2', 'form', 0.8, 1.42)], env, f0)
+    expect(form.startSec).toBe(0.8)
+  })
+
+  it('leaves a word said on its consonants alone, before its neighbour’s vowel', () => {
+    // "about to quit": the "to" is two bursts at 1.03 and 1.09, with no pitch, and "quit" from 1.2.
+    const { env, f0 } = sound(2, [
+      [0.2, 0.9, -9, true],
+      [1.03, 1.08, -16, false],
+      [1.09, 1.12, -15, false],
+      [1.2, 1.28, -20, false],
+      [1.28, 1.6, -12, true]
+    ])
+    const said = [word('w1', 'about', 0.2, 0.93), word('w2', 'to', 1.0, 1.18), word('w3', 'quit', 1.18, 1.63)]
+    expect(pastBreaths(said, env, f0).map((w) => w.startSec)).toEqual([0.2, 1.0, 1.18])
+  })
+
+  it('leaves words alone over music, and with no pitch to go by', () => {
+    const { env, f0 } = sound(4, [[0, 2.37, -26, true], ...line])
+    const said = [word('w2', 'If', 1.08, 2.45)]
+    expect(pastBreaths(said, env, new Float32Array(env.db.length).fill(100))).toEqual(said)
+    expect(pastBreaths(said, env, f0.slice(0, 0))).toEqual(said)
+  })
+
+  it('carries a word on to the end of its last consonant when it was still sounding', () => {
+    // "videos?" ended at 0.95 with its s running to 1.1.
+    const { env, f0 } = sound(3, [
+      [0.2, 0.85, -9, true],
+      [0.85, 1.1, -22, false],
+      [2, 2.6, -9, true]
+    ])
+    const [a] = pastBreaths([word('w1', 'videos?', 0.2, 0.95), word('w2', 'I', 1.99, 2.6)], env, f0)
+    expect(a.endSec).toBeCloseTo(1.13, 2)
   })
 })
