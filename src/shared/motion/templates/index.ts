@@ -26,6 +26,7 @@ import './band'
 import './fullframe'
 import './layers'
 import './named'
+import './character'
 
 export * from './registry'
 export * from './kit'

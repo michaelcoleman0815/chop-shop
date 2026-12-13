@@ -54,6 +54,8 @@ const QUIET: ReadonlySet<MotionKind> = new Set(['article', 'footage', 'device', 
 /** The sound a graphic's parts land with in a run; null for one that stays quiet. */
 export function partSound(kind: MotionKind): SfxKind | null {
   if (QUIET.has(kind) || TITLES.has(kind)) return null
+  // A character comes up from under the frame and the next in from the side: each on a whoosh, as Finzar's do.
+  if (kind === 'character') return 'whoosh'
   return CLICKS.has(kind) ? 'click' : 'pop'
 }
 

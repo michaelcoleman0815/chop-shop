@@ -65,7 +65,8 @@ export const MOTION_KINDS = [
   'clock',
   'dial',
   'layers',
-  'named'
+  'named',
+  'character'
 ] as const
 export const MotionKindSchema = z.enum(MOTION_KINDS)
 export type MotionKind = z.infer<typeof MotionKindSchema>
