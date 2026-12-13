@@ -14,7 +14,7 @@ import {
   subtitleWords,
   type SubtitleCue,
   type TextMeasurer, fitFontPx, plainWords, buildGroups, BUILD_HOLD_SEC, shownWords, onPictureCuts, landedGroups, styleCues, landsLine, CAPTION_HOLD_SEC,
-  captionSeams, SEAM_FRAC, subtitleBand, WIDE_POSITION_FRAC, captionSits, sentenceStarts } from './subtitles'
+  captionSeams, SEAM_FRAC, subtitleBand, WIDE_POSITION_FRAC, captionSits, sentenceStarts, voiceColor } from './subtitles'
 import type { CaptionStyle, TranscriptWord } from './types'
 import { groupWords } from './words'
 
@@ -129,6 +129,8 @@ describe('subtitle cues', () => {
     expect(shown(['Twitch-', 'wants,', 'uh,', 'gamers."'], { ...white, stops: true })).toEqual(['twitch', 'wants,', 'gamers.'])
     // A look that writes what was said keeps it all.
     expect(shown(['wants,', 'uh,'], { ...white, bare: false })).toEqual(['wants,', 'uh,'])
+    // "Mm-hmm" as Whisper hyphenates it is as unsaid as "mhm".
+    expect(shown(['Mm-hmm.', 'You', 'hear?', 'Mhmm.'], white)).toEqual(['you', 'hear?'])
   })
 
   it('sets the owner’s white split look a word a page in lower case, as punctuated', () => {
@@ -136,6 +138,11 @@ describe('subtitle cues', () => {
     const cues = styleCues(said(['Twitch', 'has', 'a', 'new', 'CEO.', 'Who', 'cares,', 'genuinely?']), white)
     expect([...new Set(cues.map((c) => c.words.map((w) => w.text).join(' ')))]).toEqual([
       'twitch', 'has', 'a', 'new', 'ceo.', 'who', 'cares,', 'genuinely?'
+    ])
+    // But for the names of God, which keep their capital on a church reel; "I" does not.
+    const praise = styleCues(said(['Oh', 'my', 'God,', 'I', 'can', 'hear.', 'Thank', 'you', 'Jesus.']), white)
+    expect([...new Set(praise.map((c) => c.words.map((w) => w.text).join(' ')))]).toEqual([
+      'oh', 'my', 'God,', 'i', 'can', 'hear.', 'thank', 'you', 'Jesus.'
     ])
     // All of it white, none picked out, with a soft shadow and no edge, in a tight Helvetica the app ships.
     expect(white).toMatchObject({ textColor: '#FFFFFF', activeColor: '#FFFFFF', outlinePx: 0 })
@@ -222,6 +229,21 @@ describe('subtitle cues', () => {
     // A word said well after a cut waits for its sound.
     expect(cues[3].start).toBe(3.3)
     expect(onPictureCuts(line, [], 60)).toBe(line)
+  })
+
+  it('clears a word held over a pause on the cut, rather than keep it up over the next shot', () => {
+    // "healed." over the pastor's face on the owner's church reel: said on one camera, held into the other.
+    const line = [
+      { text: 'just', startSec: 1, endSec: 1.3 },
+      { text: 'healed.', startSec: 1.4, endSec: 1.9 },
+      { text: 'she', startSec: 3, endSec: 3.2 }
+    ]
+    const cues = subtitleCues(onPictureCuts(line, [2.4], 60), 1)
+    expect(subtitleAt(cues, 2.3)?.words[0].text).toBe('healed.')
+    expect(subtitleAt(cues, 144 / 60)).toBeNull()
+    expect(subtitleAt(cues, 3.05)?.words[0].text).toBe('she')
+    // Without the cut it is held until the next word, as before.
+    expect(subtitleAt(subtitleCues(line, 1), 2.6)?.words[0].text).toBe('healed.')
   })
 
   it('picks the cue on screen as libass does, to the hundredth: from its start, up to its end', () => {
@@ -330,6 +352,28 @@ describe('Lecrae’s title and captions', () => {
       expect(foot).toBeLessThan(0.75)
     }
     for (const w of after) expect(sits.has(w.id)).toBe(false)
+  })
+})
+
+describe('a second voice in a colour of its own', () => {
+  it('sets the words of anyone but the voice heard most in the edit’s colour, and keeps a brand’s off them', () => {
+    const spec = { ...DEFAULT_CAPTIONS, preset: 'split-white', otherColor: '#B57CFF' }
+    const style = captionStyleFor(spec, 1080, { text: '#FFD400', accent: '#FF0000' }, 1920)
+    expect(style.otherColor).toBe('#B57CFF')
+    expect(style.textColor).toBe('#FFFFFF')
+    const words = shownWords(
+      [
+        { id: 'a', text: 'she', outStart: 0, outEnd: 0.2 },
+        { id: 'b', text: 'said,', outStart: 0.2, outEnd: 0.5 },
+        { id: 'c', text: 'oh', outStart: 1, outEnd: 1.2 }
+      ],
+      {},
+      undefined,
+      new Map(),
+      new Map([['a', 0], ['b', 0], ['c', 1]])
+    )
+    expect(words.map((w) => voiceColor(w, false, style))).toEqual(['#FFFFFF', '#FFFFFF', '#B57CFF'])
+    expect(captionStyleFor({ ...DEFAULT_CAPTIONS, preset: 'split-white' }, 1080, null, 1920).otherColor).toBeUndefined()
   })
 })
 

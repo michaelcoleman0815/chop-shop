@@ -80,7 +80,7 @@ export function captionStyleFor(
     // The brand's colours; a plain look keeps every word in the text colour, rather than painting each
     // one in the accent as it is said.
     // A look that colours by voice keeps its colours: they say who is talking.
-    ...(colors && !base.otherColor
+    ...(colors && !base.otherColor && !spec.otherColor
       ? {
           textColor: colors.text,
           activeColor: base.plain || base.steady ? colors.text : colors.accent,
@@ -88,6 +88,8 @@ export function captionStyleFor(
           ...(base.keyColor && !base.ownKey ? { keyColor: colors.accent } : {})
         }
       : {}),
+    // The other voices in a colour of the edit's own choosing.
+    ...(spec.otherColor ? { otherColor: spec.otherColor } : {}),
     wordsPerGroup: spec.wordsPerScreen,
     uppercase: spec.uppercase || base.uppercase,
     positionFrac: wide ? WIDE_POSITION_FRAC[spec.position] : (base.positions?.[spec.position] ?? POSITION_FRAC[spec.position]),
@@ -285,7 +287,14 @@ export function onPictureCuts(words: TranscriptWord[], cuts: readonly number[], 
     // Half a frame before the new shot's first one: the files' times are in hundredths, which may fall after it.
     const at = Math.max(0, (Math.round(c * fps) - 0.5) / fps)
     const i = out.findIndex((w) => w.startSec >= at - BEFORE_CUT_SEC)
-    if (i < 0 || out[i].startSec > at + AFTER_CUT_SEC || out[i].endSec <= at) continue
+    if (i < 0 || out[i].startSec > at + AFTER_CUT_SEC || out[i].endSec <= at) {
+      // No word comes up with the new shot: one said before the cut and held over the pause clears on it, rather
+      // than hanging into the next shot ("healed." over the pastor's face on the owner's church reel, 13 December 2026).
+      let k = out.length - 1
+      while (k >= 0 && out[k].startSec >= at) k--
+      if (k >= 0 && out[k].endSec <= at) out[k] = { ...out[k], until: Math.min(out[k].until ?? Infinity, at) }
+      continue
+    }
     out[i] = { ...out[i], startSec: at }
     // The word before ends by then, however long it was drawn out.
     if (i > 0 && out[i - 1].endSec > at) out[i - 1] = { ...out[i - 1], endSec: Math.max(out[i - 1].startSec, at) }
@@ -339,6 +348,18 @@ export interface SubtitleCue {
  */
 /** Names that keep their capital wherever they fall: a plain caption still writes God, not god. */
 const KEEPS_CAPITAL = /^(I|I'm|I'll|I've|I'd|God|God's|Jesus|Jesus'|Christ|Lord|Lord's|Holy|Spirit|Father|Bible|Amen)$/
+
+/**
+ * The names of God a lower-case look still writes with their capital, as Whisper wrote them: "oh my God" on a church
+ * reel in the owner's split look (13 December 2026). "I" stays lower case there, as the owner's own Shorts have it.
+ */
+const SACRED_NAME = /^(God|God's|Jesus|Jesus'|Christ|Lord|Lord's|Holy|Spirit|Father|Bible)$/
+
+/** A word in lower case, but for a name of God. */
+function lowered(text: string): string {
+  const bare = text.trim().replace(/^["'“”‘’(«\[]+/, '').replace(/[.,!?;:"“”’)»\]…—-]+$/, '')
+  return SACRED_NAME.test(bare) ? text : text.toLowerCase()
+}
 
 /**
  * The words as a plain caption shows them, one at a time (the church's own clips): no punctuation hanging
@@ -537,7 +558,7 @@ export function styleCues(
   // Words only: never a dash or a stray mark Whisper wrote at a turn, whatever the look.
   // A bare look leaves "um" and "uh" unsaid as well, as someone typing their own captions does.
   const spoken = words.filter((w) => SAYS.test(w.text) && !(style.bare && isFiller(w.text)))
-  const said = style.lowercase ? spoken.map((w) => ({ ...w, text: w.text.toLowerCase() })) : spoken
+  const said = style.lowercase ? spoken.map((w) => ({ ...w, text: lowered(w.text) })) : spoken
   const cues =
     style.bare && !style.keyFont && !style.plain && !style.build
       ? cuesOf(bareGroups(groupWords(said, style.wordsPerGroup, style.exact === true), style.stops === true))

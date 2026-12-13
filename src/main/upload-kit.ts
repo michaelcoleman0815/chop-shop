@@ -22,9 +22,10 @@ import {
   type UploadKit,
   type UploadWriting
 } from '../shared/upload'
-import { shownWords, styleCues } from '../shared/subtitles'
+import { onPictureCuts, shownWords, styleCues } from '../shared/subtitles'
+import { pictureCuts } from '../shared/edit/slide'
 import { assTime } from './captions'
-import { captionStyleFor } from './cut-render'
+import { captionStyleFor, frameRate } from './cut-render'
 import { besidePath, writeBeside } from './export-paths'
 import { claude, MODEL } from './planner'
 
@@ -129,7 +130,9 @@ export interface KitInput {
  * is up. With nothing burned in, they are for viewers to turn on, and every
  * word said is in them, cards or not.
  */
-export function exportCues(input: Pick<KitInput, 'cut' | 'resolved' | 'pass' | 'scene' | 'width'> & Partial<Pick<KitInput, 'height'>>): {
+export function exportCues(
+  input: Pick<KitInput, 'cut' | 'resolved' | 'pass' | 'scene' | 'width'> & Partial<Pick<KitInput, 'height' | 'doc'>>
+): {
   cues: Cue[]
   burned: boolean
 } {
@@ -137,7 +140,13 @@ export function exportCues(input: Pick<KitInput, 'cut' | 'resolved' | 'pass' | '
   const burned = input.pass.cut.captions.on
   const from = burned ? input.pass : { cut: input.cut, resolved: input.resolved }
   // The words as burned in, the ones the speaker leans on marked, so the groups are the burned ones.
-  const words = shownWords(from.resolved.words, from.cut.captions, input.resolved.words)
+  const said = shownWords(from.resolved.words, from.cut.captions, input.resolved.words)
+  // Burned in, they meet the picture's cuts as the render has them (cut-render): up with the new shot, and a word
+  // held over a pause cleared on it, at the render's own frame rate.
+  const sources = input.doc?.sources ?? []
+  const first = sources.find((s) => s.id === input.resolved.pieces[0]?.source) ?? sources[0]
+  const words =
+    burned && first ? onPictureCuts(said, pictureCuts(input.cut, input.resolved, sources), frameRate(first.fps)) : said
   const style = captionStyleFor(from.cut.captions, input.width, null, input.height)
   return { cues: subtitleCues(words, style), burned }
 }

@@ -311,7 +311,15 @@ export const CaptionSpecSchema = z.object({
    * How big the captions are against their look's own size: 1 as the look is, 1.2 a fifth bigger. Lecrae's
    * Shorts set the quiet sermon captions about a fifth bigger than The Life Church does.
    */
-  size: z.number().min(0.5).max(2).optional()
+  size: z.number().min(0.5).max(2).optional(),
+  /**
+   * The colour of the words said by anyone but the voice heard most, where speakers are told apart, over the look's
+   * own: a church reel sets the pastor in the look's white and the woman who answers him in purple.
+   */
+  otherColor: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .optional()
 })
 export type CaptionSpec = z.infer<typeof CaptionSpecSchema>
 

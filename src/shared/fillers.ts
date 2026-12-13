@@ -20,7 +20,11 @@ export const FILLERS: ReadonlySet<string> = new Set([
   'ahh',
   'hmm',
   'mhm',
-  'mm'
+  'mm',
+  // As Whisper writes them, "Mm-hmm." and "Mhmm": the same sound, not left in a bare caption seven times over a
+  // prayer (the owner's church reel, 13 December 2026).
+  'mmhmm',
+  'mhmm'
 ])
 
 export function isFiller(word: string): boolean {
