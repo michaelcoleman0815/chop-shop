@@ -142,17 +142,18 @@ export async function tellDialog(app, results, title) {
 // ---------- One review ----------
 
 // Where an item stands across everyone asked: someone didn't approve it, someone wants changes, everyone
-// approved it, or someone hasn't answered yet.
+// approved it, some approved it and the rest haven't answered, or nobody has answered yet.
 export function standing(item, reviewers) {
   const said = item.current.decisions
   if (said.some((d) => d.verdict === 'out')) return 'out'
   if (said.some((d) => d.verdict === 'changes')) return 'changes'
   if (reviewers.length && reviewers.every((p) => said.some((d) => d.by === p.id && d.verdict === 'approved'))) return 'fine'
+  if (said.some((d) => d.verdict === 'approved')) return 'some'
   return 'waiting'
 }
 
-const SHOWS = [['all', 'All'], ['fine', 'Approved'], ['out', 'Not approved'], ['changes', 'Needs changes'], ['waiting', 'Not answered yet']]
-const SAVE_WORDS = { fine: 'approved', out: 'not approved', changes: 'needs changes', waiting: 'not answered yet' }
+const SHOWS = [['all', 'All'], ['fine', 'Approved'], ['some', 'Partly approved'], ['out', 'Not approved'], ['changes', 'Needs changes'], ['waiting', 'Not answered yet']]
+const SAVE_WORDS = { fine: 'approved', some: 'partly approved', out: 'not approved', changes: 'needs changes', waiting: 'not answered yet' }
 
 // Saves the originals: into a folder the person picks where the browser can (Chrome and Edge on a computer),
 // otherwise one download after another.
@@ -782,7 +783,7 @@ export async function teamRequest(app, id) {
   const body = h('div', { class: 'stack-lg review-body' })
 
   const groupsOf = () => {
-    const groups = { all: data.items, fine: [], out: [], changes: [], waiting: [] }
+    const groups = { all: data.items, fine: [], some: [], out: [], changes: [], waiting: [] }
     for (const item of data.items) groups[standing(item, data.reviewers)].push(item)
     return groups
   }
@@ -798,14 +799,19 @@ export async function teamRequest(app, id) {
     // Still to answer: the people asked now. Someone removed from the list keeps their answers but isn't waited on.
     const waiting = data.reviewers.filter((p) => !said.some((d) => d.by === p.id)).length
     const sent = Boolean(data.request.sentAt)
+    // Small tiles show each answer as a count, and say who gave it when the pointer rests on it.
+    const everyone = standing(item, data.reviewers) === 'fine'
+    const whoSaid = (verdict) => said.filter((d) => d.verdict === verdict)
+      .map((d) => firstName(data.reviewers.find((p) => p.id === d.by)?.name || '') || 'someone no longer asked').join(', ')
     const marks = !sent
       ? h('span', { class: 'muted small' }, `${kindWord(item.kind)} · ${size(v.size || 0)}`)
       : compact
         ? h('div', { class: 'marks' },
-          out ? h('span', { class: 'mark-pill pill-out' }, icon('x'), String(out), h('span', { class: 'visually-hidden' }, ' not approved')) : null,
-          changes ? h('span', { class: 'mark-pill pill-changes' }, icon('pencil'), String(changes), h('span', { class: 'visually-hidden' }, ' need changes')) : null,
-          open ? h('span', { class: 'mark-pill pill-waiting' }, icon('message'), String(open), h('span', { class: 'visually-hidden' }, ` ${open === 1 ? 'note' : 'notes'}`)) : null,
-          standing(item, data.reviewers) === 'fine' ? h('span', { class: 'mark-pill pill-approved' }, icon('check'), h('span', { class: 'visually-hidden' }, 'Approved by everyone asked')) : null)
+          good ? h('span', { class: 'mark-pill pill-approved', title: everyone ? 'Approved by everyone asked' : `Approved by ${whoSaid('approved')}` },
+            icon('check'), everyone ? 'All' : String(good), h('span', { class: 'visually-hidden' }, everyone ? ' approved' : ` approved, by ${whoSaid('approved')}`)) : null,
+          out ? h('span', { class: 'mark-pill pill-out', title: `Not approved by ${whoSaid('out')}` }, icon('x'), String(out), h('span', { class: 'visually-hidden' }, ` not approved, by ${whoSaid('out')}`)) : null,
+          changes ? h('span', { class: 'mark-pill pill-changes', title: `Changes asked for by ${whoSaid('changes')}` }, icon('pencil'), String(changes), h('span', { class: 'visually-hidden' }, ` need changes, asked by ${whoSaid('changes')}`)) : null,
+          open ? h('span', { class: 'mark-pill pill-waiting' }, icon('message'), String(open), h('span', { class: 'visually-hidden' }, ` ${open === 1 ? 'note' : 'notes'}`)) : null)
         : h('div', { class: 'marks' },
           answeredMarks({ approved: good, changes, out }),
           waiting > 0 ? h('span', { class: 'mark-pill pill-draft' }, icon('clock'), `${waiting} to go`) : null,
@@ -1118,7 +1124,7 @@ export async function teamItem(app, id, itemId) {
   const at = set.indexOf(item)
   const before = set[at - 1]
   const after = set[at + 1]
-  const which = { all: '', fine: ' approved', out: ' not approved', changes: ' needing changes', waiting: ' not answered yet' }[show]
+  const which = { all: '', fine: ' approved', some: ' partly approved', out: ' not approved', changes: ' needing changes', waiting: ' not answered yet' }[show]
   // Both buttons always in the same place, so clicking Next again and again lands on Next.
   const step = (to, label, iconName, trailing) => to
     ? link(`/r/${id}/i/${to.id}${showQuery}`, { class: 'btn btn-quiet btn-small' }, trailing ? null : icon(iconName, 18), label, trailing ? icon(iconName, 18) : null)
