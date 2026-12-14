@@ -930,23 +930,41 @@ export function pictureStopFor(
 
 /**
  * A crop's left edge that keeps its window's centre on a path across the
- * picture: eased between keys as the preview eases, never past an edge. The
- * keys' clock is the segment's picture from its start: the crop filter's own
- * `t` plus `clock`, how far the filter's clock runs behind it.
+ * picture: eased between keys as the preview eases (edit/reframe frameAt),
+ * never past an edge. The keys' clock is the segment's picture from its start:
+ * the crop filter's own `t` plus `clock`, how far the filter's clock runs
+ * behind it. The keys are looked up halving each time, as ffmpeg reads no
+ * expression nested more than about 95 deep: a followed path has hundreds.
  */
 export function framingX(keys: FrameKey[], w: number, clock = 0): string {
   const n = (v: number): string => v.toFixed(4)
+  const fine = (v: number): string => v.toFixed(6)
   // To the microsecond: a cut's first frame and the one before it are a few milliseconds either side of a key.
   const t = Math.abs(clock) < 5e-7 ? 't' : `(t${clock < 0 ? '-' : '+'}${Math.abs(clock).toFixed(6)})`
-  let centre = n(keys[keys.length - 1].x)
-  for (let i = keys.length - 1; i >= 1; i--) {
+  // Where the window is between each pair of keys, until the later one; then where the last one leaves it.
+  const parts: { until: number; x: string }[] = []
+  for (let i = 1; i < keys.length; i++) {
     const a = keys[i - 1]
     const b = keys[i]
-    if (b.t - a.t <= 1e-6) continue
-    const k = `((${t}-${n(a.t)})/${n(b.t - a.t)})`
-    centre = `if(lt(${t},${n(b.t)}),${n(a.x)}+${n(b.x - a.x)}*${k}*${k}*(3-2*${k}),${centre})`
+    const span = b.t - a.t
+    if (span <= 1e-6) continue
+    const k = `((${t}-${n(a.t)})/${n(span)})`
+    const p = a.v ? span * a.v : 0
+    const q = b.v ? span * b.v : 0
+    // Eased between two still keys; through keys at speed, the same cubic, its powers of k gathered.
+    const x =
+      p === 0 && q === 0
+        ? `${n(a.x)}+${n(b.x - a.x)}*${k}*${k}*(3-2*${k})`
+        : `${fine(a.x)}+${k}*(${fine(p)}+${k}*(${fine(3 * (b.x - a.x) - 2 * p - q)}+${k}*${fine(2 * (a.x - b.x) + p + q)}))`
+    parts.push({ until: b.t, x })
   }
-  return `clip((if(lt(${t},${n(keys[0].t)}),${n(keys[0].x)},${centre}))*iw-${w}/2,0,iw-${w})`
+  parts.push({ until: Infinity, x: n(keys[keys.length - 1].x) })
+  const lookup = (lo: number, hi: number): string => {
+    if (lo === hi) return parts[lo].x
+    const mid = (lo + hi) >> 1
+    return `if(lt(${t},${n(parts[mid].until)}),${lookup(lo, mid)},${lookup(mid + 1, hi)})`
+  }
+  return `clip((if(lt(${t},${n(keys[0].t)}),${n(keys[0].x)},${lookup(0, parts.length - 1)}))*iw-${w}/2,0,iw-${w})`
 }
 
 /**

@@ -43,16 +43,21 @@ describe('finding the speaker', () => {
 describe('the window following the speaker', () => {
   const at = (xs: (number | null)[]): Subject => ({ hz: 2, x: xs })
 
-  it('holds still through small movements, glides to a speaker who has moved, and cuts across to someone new', () => {
-    const keys = planReframe(at([0.5, 0.52, 0.48, 0.53, 0.65, 0.65, 0.65, 0.65, 0.2, 0.2, 0.2, 0.2]))
+  it('holds still through small movements, moves on one smooth curve to a speaker who has moved, and cuts across to someone new', () => {
     // Nods inside the dead zone: nothing moves.
-    expect(frameAt(keys, 1.4)).toBeCloseTo(0.5, 6)
-    // A move of 0.15: a glide over 0.6 s, eased, starting where the speaker went.
-    expect(frameAt(keys, 2)).toBeCloseTo(0.5, 6)
-    expect(frameAt(keys, 2.3)).toBeCloseTo(0.575, 6)
-    expect(frameAt(keys, 2.6)).toBeCloseTo(0.65, 6)
+    const nods = planReframe(at([0.5, 0.52, 0.48, 0.53, 0.47, 0.51, 0.5, 0.52]))
+    for (let t = 0; t <= 3.5; t += 0.05) expect(frameAt(nods, t)).toBe(0.5)
+    // A move of 0.15: the window goes over without stopping on the way, and its speed never jumps from one frame
+    // to the next, as an ease over 0.6 s to the reading, which stopped dead at it, did (0.0028 a frame).
+    const keys = planReframe(at([0.5, 0.52, 0.48, 0.53, 0.65, 0.65, 0.65, 0.65, 0.2, 0.2, 0.2, 0.2]))
+    const frames = Array.from({ length: 119 }, (_, f) => frameAt(keys, f / 30))
+    const steps = frames.slice(1).map((x, f) => x - frames[f])
+    expect(Math.min(...steps.slice(15, 90))).toBeGreaterThan(0)
+    expect(Math.max(...steps.slice(1).map((s, f) => Math.abs(s - steps[f])))).toBeLessThan(3e-4)
+    expect(frameAt(keys, 0)).toBeCloseTo(0.5, 2)
+    expect(frameAt(keys, 3.5)).toBeCloseTo(0.65, 2)
     // A jump of 0.45: a cut, not a pan across the room.
-    expect(frameAt(keys, 3.99)).toBeCloseTo(0.65, 6)
+    expect(frameAt(keys, 3.99)).toBeCloseTo(0.65, 1)
     expect(frameAt(keys, 4.01)).toBeCloseTo(0.2, 6)
   })
 
@@ -221,15 +226,42 @@ describe('a speaker turned away', () => {
 })
 
 describe('a close follow', () => {
-  it('keeps up with a speaker walking across the picture, where the calm one holds and glides behind', () => {
+  it('keeps up with a speaker walking across the picture, where the wide window lets them get further first', () => {
     // Walking left a tenth of the picture a second, sampled four times a second.
     const walking: Subject = { hz: 4, x: Array.from({ length: 16 }, (_, i) => 0.7 - i * 0.025) }
     const lag = (keys: ReturnType<typeof planReframe>): number =>
       Math.max(...walking.x.map((x, i) => Math.abs(frameAt(keys, i / 4) - (x as number))))
-    const close = planReframe(walking, { ...DEFAULT_REFRAME, deadzone: 0.02, smoothing: 1, close: true })
+    const close = planReframe(walking, { ...DEFAULT_REFRAME, deadzone: 0.02, smoothing: 1, reach: 0.045 })
     const calm = planReframe(walking, DEFAULT_REFRAME)
     expect(lag(close)).toBeLessThan(0.03)
-    expect(lag(calm)).toBeGreaterThan(0.06)
+    expect(lag(calm)).toBeGreaterThan(lag(close))
+    expect(lag(calm)).toBeLessThan((DEFAULT_REFRAME.reach ?? 0) + 0.01)
+  })
+
+  it('follows a preacher who paces on one smooth curve, never jolting, and keeps them in the window', () => {
+    // As a sermon clip's preacher: across 0.40 to 0.78 of the picture and back every four seconds, read four times
+    // a second with a little noise, the beat punched in to 1.45, so the window is 0.218 of the picture wide.
+    const hz = 4
+    const pacing: Subject = {
+      hz,
+      x: Array.from({ length: 160 }, (_, i) => 0.59 - 0.19 * Math.cos((2 * Math.PI * i) / (4 * hz)) + 0.01 * Math.sin(i * 12.9898))
+    }
+    const zoom = 1.45
+    const keys = planReframe(pacing, {
+      ...DEFAULT_REFRAME,
+      deadzone: DEFAULT_REFRAME.deadzone / zoom / 2,
+      smoothing: 1,
+      reach: (DEFAULT_REFRAME.reach ?? 0) / zoom / 2
+    })
+    const frames = Array.from({ length: 39 * 30 }, (_, f) => frameAt(keys, f / 30))
+    const steps = frames.slice(1).map((x, f) => x - frames[f])
+    // Its speed changes by under 0.001 of the picture from one frame to the next (about five pixels of a vertical
+    // Short), where a window that moved reading by reading, stopping at each, changed it by six times that.
+    expect(Math.max(...steps.slice(1).map((s, f) => Math.abs(s - steps[f])))).toBeLessThan(1e-3)
+    // And the preacher stays near its middle, never three tenths of the way to an edge, where a path pulled back
+    // towards them but smoothed again each pass, settling short, left them nearly half way there.
+    const half = 0.3164 / zoom / 2
+    pacing.x.forEach((x, i) => expect(Math.abs((x as number) - frameAt(keys, i / hz)) / half).toBeLessThan(0.3))
   })
 })
 

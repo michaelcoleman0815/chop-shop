@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'child_process'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -22,6 +22,7 @@ import {
   chunkSegments,
   frameRate,
   frameSize,
+  framingX,
   inputsFor,
   pictureStopFor,
   renderCut,
@@ -33,6 +34,7 @@ import {
   TO_YUV,
   TO_YUVA
 } from './cut-render'
+import { DEFAULT_REFRAME, frameAt, planReframe } from '../shared/edit/reframe'
 import { greyShare, probeMedia, sampleColour } from './inspiration/measure'
 import { makeColourClip } from './test-media'
 
@@ -410,6 +412,48 @@ describe('a picture ending on a cut', () => {
     expect(pictureStopFor(piece, { fps: 59.94, subject: { cuts: [33.5] } })).toBeCloseTo(33.4994, 6)
     expect(pictureStopFor(piece, { fps: 59.94, cuts: [10.277, 34] })).toBeUndefined()
     expect(pictureStopFor(piece, { fps: 59.94 })).toBeUndefined()
+  })
+})
+
+describe('a crop following the speaker', () => {
+  // A preacher pacing for a minute, followed punched in: a path of a couple of hundred keys, nearly all at speed.
+  const hz = 4
+  const x = Array.from({ length: 240 }, (_, i) => 0.59 - 0.19 * Math.cos((2 * Math.PI * i) / (4 * hz)) + 0.01 * Math.sin(i * 12.9898))
+  const keys = planReframe({ hz, x }, { ...DEFAULT_REFRAME, deadzone: 0.0207, smoothing: 1, reach: 0.045 })
+  const w = 608
+
+  it('moves on the curve the preview shows, through keys at speed', () => {
+    expect(keys.filter((k) => k.v).length).toBeGreaterThan(100)
+    const IF = (c: number, a: number, b: number): number => (c ? a : b)
+    const LT = (a: number, b: number): number => (a < b ? 1 : 0)
+    const CLIP = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
+    const js = framingX(keys, w).replace(/\bif\(/g, 'IF(').replace(/\blt\(/g, 'LT(').replace(/\bclip\(/g, 'CLIP(')
+    const crop = new Function('t', 'iw', 'IF', 'LT', 'CLIP', `return ${js}`) as (
+      t: number,
+      iw: number,
+      ...fns: [typeof IF, typeof LT, typeof CLIP]
+    ) => number
+    for (let t = 0; t < 60; t += 1 / 30) {
+      const want = CLIP(frameAt(keys, t) * 1920 - w / 2, 0, 1920 - w)
+      expect(Math.abs(crop(t, 1920, IF, LT, CLIP) - want)).toBeLessThan(0.5)
+    }
+  })
+
+  it.skipIf(!FFMPEG)('is read by ffmpeg however many keys it has, where it reads no more than about 95 deep', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'framing-'))
+    try {
+      const graph = join(dir, 'graph.txt')
+      writeFileSync(graph, `crop=${w}:1080:x='${framingX(keys, w)}':y=0`)
+      const run = spawnSync(
+        FFMPEG as string,
+        ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=1920x1080:d=0.2', '-filter_complex_script', graph, '-f', 'null', '-'],
+        { encoding: 'utf8' }
+      )
+      expect(run.stderr).toBe('')
+      expect(run.status).toBe(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

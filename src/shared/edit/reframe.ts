@@ -111,23 +111,28 @@ export function crowdShare(samples: { people?: { h: number }[] }[]): number {
 export interface FrameKey {
   t: number
   x: number
+  /**
+   * How fast the window is moving there, in shares of the picture's width a second: a followed path passes
+   * through its keys at speed, on one smooth curve. Absent, still, so a move between two keys eases in and out.
+   */
+  v?: number
 }
 
 export interface ReframeOptions {
-  /** The window stays put until the speaker is this far from where it looks, as a share of the picture's width. */
+  /** The window keeps its aim until the speaker is this far from it, as a share of the picture's width. */
   deadzone: number
-  /** How long a glide over to a speaker who has moved takes. */
+  /** How long the window takes over a move: its path is smoothed over about this long, so it never starts or stops dead. */
   glideSec: number
   /** A jump this far, as a share of the picture's width, is a new subject: the window cuts over instead of gliding. */
   cutOver: number
   /** Samples averaged either side, so one stray detection does not move the window. */
   smoothing: number
   /**
-   * Keeps up sample by sample instead of holding and gliding, as a camera operator does on a close shot:
-   * the window moves whenever the speaker is further than the slack from where it looks, reaching each
-   * sample as it comes. For a punched-in window, which a walking preacher leaves before a glide lands.
+   * How far from the window's middle the speaker may get while it moves, as a share of the picture's width: a path
+   * smooth enough not to jolt lags a preacher who paces, so it is kept within this of them. No less than the
+   * deadzone, or it pulls the window through the stillness the deadzone keeps. Unset, it is not held.
    */
-  close?: boolean
+  reach?: number
   /**
    * One framing a shot, as podcast editors frame a seated conversation: the window holds on the middle of
    * where the speaker was across each stretch between cuts (the camera's, or a turn to the other person),
@@ -136,14 +141,14 @@ export interface ReframeOptions {
   locked?: boolean
 }
 
-export const DEFAULT_REFRAME: ReframeOptions = { deadzone: 0.06, glideSec: 0.6, cutOver: 0.3, smoothing: 2 }
+export const DEFAULT_REFRAME: ReframeOptions = { deadzone: 0.06, glideSec: 0.9, cutOver: 0.3, smoothing: 2, reach: 0.06 }
 
 /**
- * The window's path across a recording: keys it moves through in straight
- * lines, holding between them. Missing samples hold where it was; a recording
- * with no face at all stays in the middle. Where a switched feed cuts to
- * another camera (`cuts`), the window cuts with it: it holds until the cut
- * and then jumps to where the speaker is in the new shot, and no glide or
+ * The window's path across a recording: keys it moves through, eased between
+ * them, on one smooth curve where it follows someone (`followed`). Missing
+ * samples hold where it was; a recording with no face at all stays in the
+ * middle. Where a switched feed cuts to another camera (`cuts`), the window
+ * cuts with it, jumping to where the speaker is in the new shot, and no
  * smoothing ever reaches across a cut.
  */
 export function planReframe(subject: Subject, opts: ReframeOptions = DEFAULT_REFRAME): FrameKey[] {
@@ -169,51 +174,197 @@ export function planReframe(subject: Subject, opts: ReframeOptions = DEFAULT_REF
     const sorted = [...near].sort((a, b) => a - b)
     return sorted[Math.floor(sorted.length / 2)]
   })
-  const firstAt = steady.findIndex((x) => x !== null)
-  if (firstAt < 0) return [{ t: from, x: 0.5 }]
-  const first = steady[firstAt] as number
-  const keys: FrameKey[] = [{ t: from, x: first }]
-  let at = first
-  let shot = shots[firstAt]
-  let busyUntil = 0
-  for (let i = 0; i < steady.length; i++) {
-    const x = steady[i]
-    const t = from + i * step
-    if (x === null) continue
-    // The first look at a new shot: the window cuts where the camera did.
-    if (shots[i] !== shot) {
-      const hold = Math.max(cuts[shots[i] - 1] - SWITCH_SEC - 1e-3, keys[keys.length - 1].t + 1e-6)
-      if (Math.abs(x - at) > 1e-6) keys.push({ t: hold, x: at }, { t: hold + 1e-3, x })
-      at = x
-      shot = shots[i]
-      busyUntil = t
-      continue
-    }
-    if (t < busyUntil || Math.abs(x - at) <= opts.deadzone) continue
-    if (opts.close && Math.abs(x - at) < opts.cutOver) {
-      // Close: from where it was a sample ago to where the speaker is now.
-      keys.push({ t: Math.max(t - step, keys[keys.length - 1].t + 1e-6), x: at }, { t, x })
-      at = x
-      continue
-    }
-    // A glide never runs on past the next camera cut.
-    const nextCut = cuts[shots[i]] ?? Infinity
-    if (Math.abs(x - at) >= opts.cutOver || t + 2e-3 >= nextCut) {
-      // Someone else, or a new shot: cut across rather than pan the room.
-      keys.push({ t, x: at }, { t: t + 1e-3, x })
-      busyUntil = t
-    } else {
-      const end = Math.min(t + opts.glideSec, nextCut - 2e-3)
-      keys.push({ t, x: at }, { t: end, x })
-      busyUntil = end
-    }
-    at = x
-  }
-  return keys
+  if (steady.every((x) => x === null)) return [{ t: from, x: 0.5 }]
+  return followed(steady, shots, step, from, cuts, opts)
 }
 
 /** How long before a cut's first frame the window takes the new shot's framing. */
 const SWITCH_SEC = 2e-3
+
+/** How many times a followed path is pulled back within reach of the speaker and smoothed again. */
+const REACH_PASSES = 80
+
+/** How far out of reach a followed path may still be once it is done, as a share of the picture's width: a pixel or so. */
+const REACH_SLACK = 2e-4
+
+/** How far a followed path's keys may stray from the curve they were taken from, as a share of the picture's width. */
+const KEY_SLACK = 1e-4
+
+/** The most readings one pair of a followed path's keys spans, so a long still stretch still has keys now and then. */
+const KEY_SPAN = 40
+
+/**
+ * The window's path through a single camera's picture, as one smooth curve rather than a move at each reading: it
+ * aims where the speaker is and holds that aim until they are further than the deadzone from it, and the aim is
+ * smoothed over about glideSec, so the window speeds up and slows down gently and never starts or stops dead. Where
+ * the smoothing would leave the speaker further than `reach` from where it looks, the path is pulled back towards them
+ * and smoothed again. It cuts, never pans, with the camera and to someone new (cutOver). A follow that reached each
+ * reading as it came, stopping at every one, jolted all the way through a sermon (the owner, 13 December 2026).
+ */
+function followed(
+  steady: (number | null)[],
+  shots: number[],
+  step: number,
+  from: number,
+  cuts: number[],
+  opts: ReframeOptions
+): FrameKey[] {
+  // The stretches followed as one: a shot's readings from where the speaker is first seen in it, split where they
+  // jump by cutOver or more (someone else). Out of sight, they are held where they were last seen.
+  const runs: { shot: number; start: number; face: number[]; aim: number[] }[] = []
+  let at = 0
+  steady.forEach((seen, i) => {
+    const run = runs[runs.length - 1]
+    if (seen === null) {
+      if (run && run.shot === shots[i]) {
+        run.face.push(run.face[run.face.length - 1])
+        run.aim.push(at)
+      }
+      return
+    }
+    if (!run || run.shot !== shots[i] || Math.abs(seen - at) >= opts.cutOver) {
+      runs.push({ shot: shots[i], start: i, face: [seen], aim: [seen] })
+      at = seen
+      return
+    }
+    if (Math.abs(seen - at) > opts.deadzone) at = seen
+    run.face.push(seen)
+    run.aim.push(at)
+  })
+  const sigma = opts.glideSec / step
+  const keys: FrameKey[] = []
+  runs.forEach((run, r) => {
+    const aimed = smoothed(run.aim, sigma)
+    let path = aimed
+    const reach = opts.reach
+    if (reach !== undefined) {
+      // Each pass smooths how far the path is still out of reach and adds it to the pulls before, so the pull spreads
+      // round where the speaker got away and the window otherwise moves when they do, not seconds before. Kept
+      // instead of added, a pull smoothed again each pass settled short: on a preacher crossing a fifth of the
+      // picture in a second the window kept them at three quarters of the way to its edge (13 December 2026).
+      for (let pass = 0; pass < REACH_PASSES; pass++) {
+        const out = path.map((x, i) => Math.min(run.face[i] + reach, Math.max(run.face[i] - reach, x)) - x)
+        if (out.every((o) => Math.abs(o) < REACH_SLACK)) break
+        const pull = smoothed(out, sigma / 2, true)
+        path = path.map((x, i) => x + pull[i])
+      }
+    }
+    const start = from + run.start * step
+    const pace = (i: number): number => {
+      const a = Math.max(0, i - 1)
+      const b = Math.min(path.length - 1, i + 1)
+      return b > a ? (path[b] - path[a]) / ((b - a) * step) : 0
+    }
+    const curve = path.map((x, i) => moving(start + i * step, x, pace(i)))
+    if (r === 0) {
+      // Not seen at first: still where they are first seen, until then.
+      if (start > from + 1e-9) {
+        keys.push({ t: from, x: path[0] })
+        curve[0] = moving(start, path[0], 0)
+      }
+    } else {
+      // The camera's cut into this shot, or, for someone new in the same shot, just after the moment they are seen.
+      const jump = run.shot !== runs[r - 1].shot ? cuts[run.shot - 1] - SWITCH_SEC : start + 1e-3
+      const last = keys[keys.length - 1]
+      const hold = Math.max(jump - 1e-3, last.t + 1e-6)
+      const land = hold + 1e-3
+      // Seen up to the jump, the window runs into it at its speed, and out of it at the speed the new path starts
+      // with, as a camera's picture does through a cut. Out of sight for a while either side, it is still there.
+      const into = hold - last.t <= 2 * step ? (last.v ?? 0) : 0
+      const out = start - land <= 2 * step ? (curve[0].v ?? 0) : 0
+      keys[keys.length - 1] = moving(last.t, last.x, into)
+      curve[0] = moving(start, path[0], out)
+      const before = last.x + into * (hold - last.t)
+      const after = path[0] - out * (start - land)
+      if (Math.abs(after - before) > 1e-6) keys.push(moving(hold, before, into), moving(land, after, out))
+    }
+    const done = keys.length ? keys[keys.length - 1].t + 1e-6 : -Infinity
+    keys.push(...sparse(curve.filter((k) => k.t > done)))
+  })
+  return keys
+}
+
+/** A key, with its speed where it has one. */
+function moving(t: number, x: number, v: number): FrameKey {
+  return Math.abs(v) > 1e-9 ? { t, x, v } : { t, x }
+}
+
+/**
+ * A list smoothed with a Gaussian `sigma` entries wide. Past either end it runs on as it was going (turned about
+ * the end), so a steady walk stays steady to the end of its shot rather than slowing as if the speaker had stopped,
+ * and a still stretch stays exactly where it is; or, `held`, it stays as it ends.
+ */
+function smoothed(xs: number[], sigma: number, held = false): number[] {
+  if (sigma < 1e-3 || xs.length < 2) return xs.slice()
+  const r = Math.ceil(sigma * 3)
+  const w = Array.from({ length: 2 * r + 1 }, (_, k) => Math.exp(-((k - r) ** 2) / (2 * sigma * sigma)))
+  const total = w.reduce((a, b) => a + b, 0)
+  const last = xs.length - 1
+  const at = (j: number): number =>
+    held
+      ? xs[Math.min(last, Math.max(0, j))]
+      : j < 0
+        ? 2 * xs[0] - xs[Math.min(last, -j)]
+        : j > last
+          ? 2 * xs[last] - xs[Math.max(0, 2 * last - j)]
+          : xs[j]
+  return xs.map((x, i) => {
+    let sum = 0
+    for (let k = -r; k <= r; k++) sum += (at(i + k) - x) * w[k + r]
+    return x + sum / total
+  })
+}
+
+/**
+ * A curve's keys with those it can do without left out: one is kept only where the keys either side of it, with their
+ * speeds, would draw the curve further than KEY_SLACK from where it runs, at a key or halfway between two.
+ */
+function sparse(curve: FrameKey[]): FrameKey[] {
+  if (curve.length < 3) return curve
+  const kept = [curve[0]]
+  let a = 0
+  while (a < curve.length - 1) {
+    let b = a + 1
+    while (b + 1 < curve.length && b + 1 - a <= KEY_SPAN && drawsCurve(curve, a, b + 1)) b++
+    kept.push(curve[b])
+    a = b
+  }
+  return kept
+}
+
+/** Whether keys `a` and `b` of a curve alone draw it, within KEY_SLACK, through every key between them and halfway on. */
+function drawsCurve(curve: FrameKey[], a: number, b: number): boolean {
+  for (let i = a; i < b; i++) {
+    const mid = (curve[i].t + curve[i + 1].t) / 2
+    if (Math.abs(eased(curve[a], curve[b], curve[i].t) - curve[i].x) > KEY_SLACK) return false
+    if (Math.abs(eased(curve[a], curve[b], mid) - eased(curve[i], curve[i + 1], mid)) > KEY_SLACK) return false
+  }
+  return true
+}
+
+/**
+ * Where the window is between two keys: through each at its speed (still, where it has none), on a cubic, so a move
+ * between two still keys eases in and out and a followed path runs on without stopping at its keys.
+ */
+function eased(a: FrameKey, b: FrameKey, t: number): number {
+  const span = b.t - a.t
+  if (span <= 1e-9) return b.x
+  const k = (t - a.t) / span
+  return a.x + (b.x - a.x) * (k * k * (3 - 2 * k)) + span * ((a.v ?? 0) * k * (1 - k) * (1 - k) - (b.v ?? 0) * k * k * (1 - k))
+}
+
+/** How fast the window moves at a moment, in shares of the picture's width a second (eased, differentiated). */
+function speedAt(keys: FrameKey[], t: number): number {
+  const i = keys.findIndex((k) => t <= k.t)
+  if (i <= 0) return 0
+  const a = keys[i - 1]
+  const b = keys[i]
+  const span = b.t - a.t
+  // A cut has no speed.
+  if (span < 0.01) return 0
+  const k = (t - a.t) / span
+  return (b.x - a.x) * 6 * k * (1 - k) / span + (a.v ?? 0) * (1 - k) * (1 - 3 * k) - (b.v ?? 0) * k * (2 - 3 * k)
+}
 
 /** Locked, a stretch whose speaker sits within this of the last framing keeps it. */
 const LOCKED_STAY = 0.02
@@ -260,17 +411,7 @@ export function framedByShot(subject: Subject | undefined): boolean {
 export function frameAt(keys: FrameKey[], t: number): number {
   if (keys.length === 0) return 0.5
   if (t <= keys[0].t) return keys[0].x
-  for (let i = 1; i < keys.length; i++) {
-    if (t <= keys[i].t) {
-      const a = keys[i - 1]
-      const b = keys[i]
-      const span = b.t - a.t
-      if (span <= 1e-9) return b.x
-      // Eased, so a glide starts and lands gently.
-      const k = (t - a.t) / span
-      return a.x + (b.x - a.x) * (k * k * (3 - 2 * k))
-    }
-  }
+  for (let i = 1; i < keys.length; i++) if (t <= keys[i].t) return eased(keys[i - 1], keys[i], t)
   return keys[keys.length - 1].x
 }
 
@@ -313,15 +454,16 @@ export function pieceFraming(
   if (hand !== null && handCut === undefined) return [{ t: 0, x: hand }]
   if (hand === null && (!cut.reframe || !subject)) return null
   if (!subject) return [{ t: 0, x: hand ?? 0.5 }]
-  // A beat punched in shows a narrower window: the speaker may stray only as far within it before it moves,
-  // and it keeps up sooner, or a preacher who walks is out of it before it follows.
+  // A beat punched in shows a narrower window: the speaker may stray only as far within it before it moves, and
+  // it is held nearer them, or a preacher who walks is out of it before it follows. It moves as smoothly, and keeps
+  // them as near its middle: held at the reach a wide window allows, a pacing preacher sat two fifths of the way to
+  // the edge for long stretches (the owner's sermon clips, 13 December 2026).
   const zoom = treatment.zoom ?? 1
   const close: ReframeOptions = {
     ...opts,
     deadzone: opts.deadzone / zoom / 2,
-    glideSec: opts.glideSec / zoom,
     smoothing: Math.max(1, Math.round(opts.smoothing / zoom)),
-    close: true
+    reach: opts.reach === undefined ? undefined : opts.reach / zoom / 2
   }
   // A seated conversation or a switched feed holds one framing a shot, punched in or not.
   const path = planReframe(subject, framedByShot(subject) ? { ...opts, locked: true } : zoom > 1.001 ? close : opts)
@@ -330,6 +472,13 @@ export function pieceFraming(
   const steps = piece.steps ?? [{ srcSec: piece.srcEnd - piece.srcStart, speed: 1 }]
   // Seconds of output from the picture's start for a moment of the recording.
   const out = (src: number): number => srcToOut(steps, src - piece.srcStart) - (pic.outStart - piece.outStart)
+  // A key on the piece's clock: where the window is then, and how fast it moves through the piece's own seconds,
+  // so a followed path runs on through the piece's ends and its speed changes instead of starting from still.
+  const onClock = (src: number, t = out(src), x = frameAt(path, src), v = speedAt(path, src)): FrameKey => {
+    const rate = (out(src + 1e-3) - out(src - 1e-3)) / 2e-3
+    return v && rate > 1e-6 ? { t, x, v: v / rate } : { t, x }
+  }
+  const moved = (k: FrameKey): FrameKey => onClock(k.t, out(k.t), k.x, k.v ?? 0)
   if (hand !== null && handCut !== undefined) {
     // By hand until the cut, then the shot's own framing.
     const at = handCut - SWITCH_SEC
@@ -337,18 +486,14 @@ export function pieceFraming(
     const keys = [
       { t: 0, x: hand },
       { t: out(at - 1e-3), x: hand },
-      { t: out(at), x: frameAt(path, handCut) },
-      ...after.map((k) => ({ t: out(k.t), x: k.x })),
-      { t: out(pic.srcEnd), x: frameAt(path, pic.srcEnd) }
+      onClock(handCut, out(at)),
+      ...after.map(moved),
+      onClock(pic.srcEnd)
     ]
     return keys.filter((k, i) => i === 0 || k.t > keys[i - 1].t + 1e-6)
   }
   const inside = path.filter((k) => k.t > pic.srcStart && k.t < pic.srcEnd)
-  const keys = [
-    { t: 0, x: frameAt(path, pic.srcStart + SWITCH_SEC) },
-    ...inside.map((k) => ({ t: out(k.t), x: k.x })),
-    { t: out(pic.srcEnd), x: frameAt(path, pic.srcEnd) }
-  ]
+  const keys = [onClock(pic.srcStart + SWITCH_SEC, 0), ...inside.map(moved), onClock(pic.srcEnd)]
   return keys.filter((k, i) => i === 0 || k.t > keys[i - 1].t + 1e-6)
 }
 
