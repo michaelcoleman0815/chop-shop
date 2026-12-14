@@ -4,6 +4,11 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
+## 0.7.2 — 2026-12-13
+
+- A vertical video that follows you no longer jolts. The frame used to stop dead at every step as it kept up with you; now it moves on one smooth path, holds still through a nod or a small sway, and speeds up and slows down gently when you really move.
+- When you pace, as a preacher does, the frame keeps you near its middle while it moves, even punched in close, instead of letting you drift towards the edge.
+
 ## 0.7.1 — 2026-12-13
 
 - Cuts start on your word, not the breath before it. Where a line follows a pause, the click of your lips and the breath in are left out, and a word whose last sound runs on past where it was written down ends where that sound does.
