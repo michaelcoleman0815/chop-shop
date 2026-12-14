@@ -4,6 +4,12 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
+## 0.7.3 — 2026-12-13
+
+- An export with video inside a graphic, such as two phone clips side by side, no longer freezes. Each clip was read far ahead of the drawing, which filled the computer's memory and, on a nearly full disk, could stall the export for good; now only a few frames are read ahead.
+- Graphics take a third of the disk space while an export runs, so a video with clips in its graphics needs much less room free.
+- A phone's HDR video inside a graphic, a Pixel's for one, shows its true colours instead of looking grey and washed out, as it already did as a cutaway.
+
 ## 0.7.2 — 2026-12-13
 
 - A vertical video that follows you no longer jolts. The frame used to stop dead at every step as it kept up with you; now it moves on one smooth path, holds still through a nod or a small sway, and speeds up and slows down gently when you really move.
