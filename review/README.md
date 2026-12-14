@@ -26,7 +26,9 @@ to drop in.
 ## What it's made of
 
 Plain HTML, CSS and JavaScript in `public/`, and Cloudflare Pages Functions for everything the page asks the server
-(`functions/` hands every request to `server/app.js`). No build step and no dependencies.
+(`functions/` hands every request to `server/app.js`). No build step, and one library, kept in the page itself:
+[Mediabunny](https://mediabunny.dev) 1.66.7 (`public/js/vendor/`, MPL-2.0, its licence beside it), which makes the
+videos' copies for phones.
 
 | Where | What |
 | --- | --- |
@@ -37,6 +39,15 @@ Plain HTML, CSS and JavaScript in `public/`, and Cloudflare Pages Functions for 
 Uploads go up in 8 MB parts, so videos of several gigabytes work on Cloudflare's free plan. Each photo also gets a
 screen-sized copy (about 300 KB) and a thumbnail (about 25 KB) made in the uploader's browser, so a pastor's phone
 never downloads a 40 MB original: scrolling 300 thumbnails is about 7 MB.
+
+Each video gets a copy for phones the same way: 720p H.264 at about 2.5 megabits a second, with AAC sound, at most
+30 frames a second and its index at the front, made in the media team's browser with its own video encoder
+(WebCodecs) and sent up in parts as it's made. A camera's original can be 4K at 100 megabits a second or more, which a
+phone stalls and stutters on; pastors play the copy, and downloading still gives the original. The copy is made right
+after a video uploads, from the file on that computer, and for a video brought in from Google Drive (or uploaded
+before copies were made) the next time the review is opened on a computer, from storage. Chrome and Edge make them;
+a browser that can't says so on the review's page, and a phone on the media team leaves them for a computer. Until a
+video has its copy, pastors play the original.
 
 Cloudflare's free plan allows each request 50 database queries and 10 ms of the server's own time. Every request here
 stays inside that however big the review is: counting answers is done by the database, Check all, Uncheck all and

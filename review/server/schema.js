@@ -93,6 +93,17 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS finished_uploads (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, version_id TEXT NOT NULL, at TEXT NOT NULL)`,
   // RAW files the server couldn't make a picture for, and why, so the background work doesn't keep trying them.
   `CREATE TABLE IF NOT EXISTS raw_tries (version_id TEXT PRIMARY KEY, at TEXT NOT NULL, why TEXT)`,
+  // A video's copy for phones, made in the media team's browser: going up (upload_id), made (made_at), or tries that
+  // didn't work and why, so the page gives up after a few (MAX_PHONE_TRIES) rather than trying it on every visit.
+  `CREATE TABLE IF NOT EXISTS phone_copies (
+    version_id TEXT PRIMARY KEY,
+    upload_id TEXT,
+    size INTEGER,
+    made_at TEXT,
+    why TEXT,
+    tries INTEGER NOT NULL DEFAULT 0,
+    at TEXT NOT NULL
+  )`,
   // Approved, needs changes, or not approved (a photo left unchecked when the pastor sent their answers).
   `CREATE TABLE IF NOT EXISTS decisions (
     version_id TEXT NOT NULL,

@@ -4,7 +4,8 @@
 import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill, menu } from './ui.js'
 import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
-import { upload, dropped, usable, keepAwake, patiently, RAW } from './upload.js'
+import { upload, dropped, usable, keepAwake, patiently, kindOf, RAW } from './upload.js'
+import { mightMakeCopies, makeCopy, tellNotMade, CantCopy } from './phone.js'
 import { answeredMarks } from './pastor.js'
 
 const STATUS = { draft: 'Not sent yet', waiting: 'With pastors', changes: 'Needs changes', approved: 'Ready to post' }
@@ -194,9 +195,15 @@ async function saveAll(items, onProgress) {
 // Each review's uploads: what's waiting, what's going, and how the last batch went. Kept here rather than on
 // the review's page, so the uploads carry on (and their failures stay listed) while the team looks elsewhere.
 const uploadsByReview = new Map()
+// One review's copies for phones at a time, and none in a browser that can't make them.
+const copies = { going: false, cant: null }
 function uploadsFor(id) {
   if (!uploadsByReview.has(id)) {
-    uploadsByReview.set(id, { queue: [], running: new Map(), batch: { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }, nextPosition: 1, page: null, tried: new Set() })
+    uploadsByReview.set(id, {
+      queue: [], running: new Map(), batch: { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }, nextPosition: 1, page: null, tried: new Set(),
+      // Videos just uploaded from this computer, by version, so their copies for phones are made from the file here.
+      files: new Map(), copyTried: new Set(), copying: null, lastCopy: null
+    })
   }
   return uploadsByReview.get(id)
 }
@@ -313,7 +320,8 @@ export async function teamRequest(app, id) {
       : patiently(() => api.post(`/api/requests/${id}/drive`, { fileId: job.drive.id, position: job.position }), entry.controller.signal)
     // What happens next is drawn on whichever page shows this review by then, if any.
     going
-      .then(() => {
+      .then((made) => {
+        if (job.file && made?.versionId && kindOf(job.file) === 'video') up.files.set(made.versionId, job.file)
         up.batch.done += 1
         up.batch.doneBytes += jobSize(job)
         up.page?.soon()
@@ -326,7 +334,7 @@ export async function teamRequest(app, id) {
         if (queue.length) startNext()
         up.page?.drawUploading()
         if (!busy()) {
-          keepAwake(false)
+          if (!up.copying) keepAwake(false)
           up.page?.finished()
           if (!up.batch.failed.length && up.batch.done) toast(`${plural(up.batch.done, 'file')} ${up.batch.from === 'drive' ? 'brought in from Google Drive' : 'uploaded'}.`)
         }
@@ -347,6 +355,7 @@ export async function teamRequest(app, id) {
 
   const drawRaw = () => drawLine()
   const drawUploading = () => drawLine()
+  const drawCopies = () => drawLine()
 
   async function clearStalled() {
     const left = data.stalled || []
@@ -401,6 +410,37 @@ export async function teamRequest(app, id) {
           ' Pastors will see “can’t be shown” for ', failedRaw.length === 1 ? 'it' : 'them', ': delete ', failedRaw.length === 1 ? 'it' : 'them', ' from the review, or send anyway.'),
         h('details', { class: 'line-why' }, h('summary', null, 'Why'), h('p', { class: 'small' }, `${failedRaw[0].name}: ${failedRaw[0].why}`)))
     }
+    if (up.copying) {
+      const run = up.copying
+      const fraction = Math.min(1, (run.done + run.fraction) / run.total)
+      return fill(line,
+        h('span', { class: 'line-text' }, h('b', null, `Making the videos smaller for phones: ${Math.min(run.done + 1, run.total)} of ${run.total}`),
+          h('span', { class: 'muted' }, ` · ${Math.round(run.fraction * 100)}%`)),
+        h('span', { class: 'line-bar' }, h('i', { style: { width: `${Math.round(fraction * 100)}%` } })),
+        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => run.controller.abort() }, 'Stop'))
+    }
+    if (copies.cant && uncopied(true).length && !up.copyHush) {
+      return fill(line,
+        h('span', { class: 'line-text line-bad' }, h('b', null, 'This browser can’t make the videos smaller for phones.'),
+          ' Pastors will play the full-size videos, which can stutter on a phone. Open this review in Chrome or Edge to make them.'),
+        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => {
+          up.copyHush = true
+          drawLine()
+        } }, 'Never mind'))
+    }
+    // What the last round couldn't copy, while those videos are still here without a copy.
+    const notCopied = (up.lastCopy?.failed || []).filter((f) => data.items.some((i) => i.current?.id === f.id && !i.current.phone))
+    if (notCopied.length) {
+      return fill(line,
+        h('span', { class: 'line-text line-bad' }, h('b', null, `${plural(notCopied.length, 'video')} didn’t get ${notCopied.length === 1 ? 'its' : 'their'} copy for phones.`),
+          ' Pastors will play the full-size ', notCopied.length === 1 ? 'video' : 'videos', ', which can stutter on a phone.',
+          notCopied.some((f) => !f.final) ? ' It’s tried again the next time this review is open.' : ''),
+        h('details', { class: 'line-why' }, h('summary', null, 'Why'), h('p', { class: 'small' }, `${notCopied[0].name}: ${notCopied[0].why}`)),
+        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => {
+          up.lastCopy = null
+          drawLine()
+        } }, 'Never mind'))
+    }
     if (!sent) {
       return fill(line, h('span', { class: 'line-text muted' },
         !data.items.length ? 'Add the photos and videos, choose who should look, then send.'
@@ -422,7 +462,7 @@ export async function teamRequest(app, id) {
   }
 
   const warn = (event) => {
-    if (!busy()) return
+    if (!busy() && !up.copying) return
     event.preventDefault()
     event.returnValue = ''
   }
@@ -633,9 +673,11 @@ export async function teamRequest(app, id) {
       ? 'They’ll get a notification on their phone, and a text or an email'
       : 'They’ll get a notification on their phone, and you’ll get a message to send each of them'
     const verb = data.items.length === 1 ? 'goes' : 'go'
+    const copying = up.copying ? up.copying.total - up.copying.done : 0
     const ok = await confirmBox(`Send “${data.request.title || 'this review'}”?`,
       `${data.request.things} ${verb} to ${listWords(data.reviewers.map((p) => p.name))}. ${told}.` +
-        (missing ? ` ${plural(missing, 'RAW photo')} didn’t get a picture, so pastors will see “can’t be shown” for ${missing === 1 ? 'it' : 'them'}.` : ''),
+        (missing ? ` ${plural(missing, 'RAW photo')} didn’t get a picture, so pastors will see “can’t be shown” for ${missing === 1 ? 'it' : 'them'}.` : '') +
+        (copying ? ` ${copying === 1 ? 'One video is' : `${copying} videos are`} still being made smaller for phones: until then, pastors play the full-size ${copying === 1 ? 'one' : 'ones'}. Keep this page open till it’s done.` : ''),
       'Send')
     if (ok) sendTo(null, 'Sent for review', { anyway: missing > 0 })
   }
@@ -854,6 +896,9 @@ export async function teamRequest(app, id) {
   // RAW photos still without their pictures, and those this page hasn't tried to make them for yet.
   const unpictured = () => data.items.map((i) => i.current).filter((v) => v && RAW.test(v.name) && (!v.view || !v.thumb))
   const untried = () => unpictured().filter((v) => !up.tried.has(v.id))
+  // Videos still without their copy for phones (and not given up on), and of those, the ones this page hasn't tried.
+  const uncopied = (all = false) => data.items.filter((i) => i.kind === 'video').map((i) => i.current)
+    .filter((v) => v && !v.phone && !v.phoneWhy && (all || !up.copyTried.has(v.id)))
   const renderFooter = () => renderAction()
 
   // A draft: who and the note first, then the photos. Sent: the photos, with the note above them as sent.
@@ -899,19 +944,78 @@ export async function teamRequest(app, id) {
     // Catch up with what's new, without starting anything else.
     refresh: () => reload().catch(() => {}),
     drawUploading,
+    drawCopies,
     soon,
     renderFooter,
-    // After uploads, or pictures made: catch up, and make pictures for any RAW photo that came without one.
+    // After uploads, or pictures made: catch up, make pictures for any RAW photo that came without one, and the
+    // copies for phones of any video without one.
     finished: () => {
       clearTimeout(reloading)
       reloading = null
-      reload().then(fixRawPictures).catch(problem)
+      reload().then(() => {
+        makeCopies()
+        return fixRawPictures()
+      }).catch(problem)
     }
   }
   up.page = page
   drawUploading()
   drawRaw()
   fixRawPictures()
+  makeCopies()
+
+  // Copies of the videos for phones, made here one at a time (phone.js), from the file on this computer when it was
+  // just uploaded and from storage otherwise. It waits for uploads to finish, carries on if the team looks elsewhere
+  // in the page, and a video it couldn't copy is left for next time, or for good if this browser can't read it.
+  async function makeCopies() {
+    if (up.copying || busy() || copies.going || copies.cant || !mightMakeCopies()) return
+    const todo = uncopied()
+    if (!todo.length) return
+    copies.going = true
+    const run = { done: 0, total: todo.length, fraction: 0, made: 0, failed: [], controller: new AbortController() }
+    up.copying = run
+    keepAwake(true)
+    up.page?.drawCopies()
+    try {
+      for (const v of todo) {
+        if (run.controller.signal.aborted) break
+        up.copyTried.add(v.id)
+        run.fraction = 0
+        try {
+          await makeCopy(v, {
+            file: up.files.get(v.id),
+            signal: run.controller.signal,
+            // Drawn again only when the percentage shown changes.
+            onProgress: (fraction) => {
+              const shown = Math.round(run.fraction * 100)
+              run.fraction = fraction
+              if (Math.round(fraction * 100) !== shown) up.page?.drawCopies()
+            }
+          })
+          up.files.delete(v.id)
+          run.made += 1
+        } catch (error) {
+          if (run.controller.signal.aborted) break
+          if (error instanceof CantCopy && error.browser) {
+            copies.cant = error.message
+            break
+          }
+          if (error instanceof CantCopy) tellNotMade(v, error)
+          run.failed.push({ id: v.id, name: v.name, why: error.message, final: Boolean(error.final) })
+        }
+        run.done += 1
+        up.page?.drawCopies()
+      }
+    } finally {
+      copies.going = false
+      up.copying = null
+      up.lastCopy = run
+      if (!busy()) keepAwake(false)
+      if (run.made) toast(`Made ${run.made === 1 ? 'a video' : `${run.made} videos`} smaller for phones.`)
+      up.page?.drawCopies()
+      up.page?.refresh()
+    }
+  }
 
   // RAW photos without pictures (sent up before the server made them): the server makes them, a few per request,
   // while this asks for the next few and shows them as they come. It carries on if the team looks elsewhere in the
@@ -963,7 +1067,7 @@ export async function teamRequest(app, id) {
       clearTimeout(reloading)
       for (const [type, run] of Object.entries(dragging)) window.removeEventListener(type, run)
       measure.disconnect()
-      if (!busy()) window.removeEventListener('beforeunload', warn)
+      if (!busy() && !up.copying) window.removeEventListener('beforeunload', warn)
     }
   }
 }

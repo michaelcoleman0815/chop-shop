@@ -62,8 +62,11 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
     stage.append(frame)
     zoomable(frame, img)
   } else if (kind === 'video') {
+    // The copy made for phones when there is one: the original can be 4K at 100 megabits a second, which a phone
+    // stalls and stutters on. Download still gives the original.
+    let copy = Boolean(v.phone)
     const video = h('video', {
-      src: fileUrl(v.id, 'original'),
+      src: fileUrl(v.id, copy ? 'phone' : 'original'),
       controls: true,
       playsinline: true,
       preload: 'metadata',
@@ -74,7 +77,15 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
       },
       ontimeupdate: () => place(),
       onseeked: () => place(),
-      onerror: () => fallback('This video can’t be played in this browser. Download it to watch it.')
+      // The copy for phones not playing for some reason: the original, before giving up.
+      onerror: () => {
+        if (copy) {
+          copy = false
+          video.src = fileUrl(v.id, 'original')
+          return
+        }
+        fallback('This video can’t be played in this browser. Download it to watch it.')
+      }
     })
     video.setAttribute('playsinline', '')
     video.setAttribute('aria-label', v.name)
@@ -92,7 +103,13 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
   // Pins near the moment the video is at show; on a photo they all do.
   const near = (t) => kind !== 'video' || t === null || t === undefined || !media || Math.abs(media.currentTime - t) < 2.5
 
+  // A video asks four times a second while it plays; the pins are drawn again only when which ones show changes.
+  let drawn = null
   function place() {
+    const showing = pins.filter((p) => p.x !== null && p.x !== undefined && near(p.t))
+    const key = `${showing.map((p) => `${p.id}:${p.n}:${p.x},${p.y}`).join()}|${lit}|${pending ? `${pending.x},${pending.y}` : ''}`
+    if (key === drawn) return
+    drawn = key
     for (const el of frame.querySelectorAll('.pin')) el.remove()
     pins.forEach((p, i) => {
       if (p.x === null || p.x === undefined || !near(p.t)) return

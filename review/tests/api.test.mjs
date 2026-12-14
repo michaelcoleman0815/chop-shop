@@ -1066,3 +1066,76 @@ test('an upload left behind by a closed page doesn’t hold up sending, and the 
     done()
   }
 })
+
+test('a video gets a copy for phones: sent up in parts by the team, played by pastors, given up on after a few tries', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)')
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const added = await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })
+    const invite = await lead.api('POST', `/api/people/${added.person.id}/link`, { json: {} })
+    const { b: dave } = await signInWith(env, invite.url)
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Sunday' } })
+    const put = async (name, kind, bytes) => {
+      const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name, type: kind === 'video' ? 'video/mp4' : 'image/jpeg', size: bytes.length, kind } })
+      const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: bytes, headers: { 'Content-Type': 'application/octet-stream' } })
+      return (await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })).versionId
+    }
+    const clip = await put('welcome.mp4', 'video', new Uint8Array(1000).fill(7))
+    const sermon = await put('sermon.mov', 'video', new Uint8Array(1000).fill(8))
+    const prores = await put('prores.mov', 'video', new Uint8Array(1000).fill(9))
+    const photo = await put('choir.jpg', 'photo', new Uint8Array([1, 2, 3, 4]))
+    await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })
+    const current = async (who, vid) => (await who.api('GET', `/api/requests/${r.id}`)).items.map((i) => i.current).find((v) => v.id === vid)
+    assert.equal((await current(lead, clip)).phone, false)
+
+    // Only the team makes copies, and only of videos.
+    assert.equal((await dave.api('POST', `/api/versions/${clip}/phone`, { json: {} })).status, 403)
+    assert.equal((await lead.api('POST', `/api/versions/${photo}/phone`, { json: {} })).status, 400)
+
+    // A 9 MB copy in two parts. Telling it a part is missing, or the wrong size, is refused.
+    const started = await lead.api('POST', `/api/versions/${clip}/phone`, { json: {} })
+    assert.equal(started.partSize, 8 * 1024 * 1024)
+    const size = 9 * 1024 * 1024
+    const copy = new Uint8Array(size).map((_, i) => i % 249)
+    const parts = []
+    for (let n = 1; n <= 2; n++) {
+      const slice = copy.slice((n - 1) * started.partSize, n * started.partSize)
+      parts.push(await lead.api('PUT', `/api/versions/${clip}/phone/part/${n}`, { body: slice, headers: { 'Content-Type': 'application/octet-stream' } }))
+    }
+    assert.equal((await lead.api('POST', `/api/versions/${clip}/phone/done`, { json: { parts: parts.slice(0, 1), size } })).status, 400)
+    assert.equal((await lead.api('POST', `/api/versions/${clip}/phone/done`, { json: { parts, size } })).ok, true)
+    assert.equal((await lead.api('POST', `/api/versions/${clip}/phone/done`, { json: { parts, size } })).again, true, 'asking twice is safe')
+    assert.equal((await lead.api('POST', `/api/versions/${clip}/phone`, { json: {} })).already, true)
+
+    // The pastor's phone plays the copy, from any point; the original is still there to download.
+    assert.equal((await current(dave, clip)).phone, true)
+    const ranged = await dave.call('GET', `/api/files/${clip}/phone`, { headers: { Range: 'bytes=8388600-8388610' } })
+    assert.equal(ranged.status, 206)
+    assert.equal(ranged.headers.get('Content-Type'), 'video/mp4')
+    assert.deepEqual([...new Uint8Array(await ranged.arrayBuffer())], [...copy.slice(8388600, 8388611)])
+    const saved = await dave.call('GET', `/api/files/${clip}/phone?download=1`)
+    assert.match(saved.headers.get('Content-Disposition'), /welcome-phone\.mp4/)
+    assert.equal((await dave.call('GET', `/api/files/${clip}/original`)).status, 200)
+    assert.equal((await lead.api('GET', '/api/requests')).storage.used, 3000 + 4 + size)
+
+    // One that stopped part way is tried again, three times; one the browser can't read isn't tried again.
+    for (let n = 1; n <= 3; n++) {
+      assert.equal((await current(lead, sermon)).phoneWhy, undefined)
+      await lead.api('POST', `/api/versions/${sermon}/phone`, { json: { failed: 'It stopped part way (decoder reset).' } })
+    }
+    assert.equal((await current(lead, sermon)).phoneWhy, 'It stopped part way (decoder reset).')
+    await lead.api('POST', `/api/versions/${prores}/phone`, { json: { failed: 'It’s in a form this browser can’t read.', final: true } })
+    assert.equal((await current(lead, prores)).phoneWhy, 'It’s in a form this browser can’t read.')
+    assert.equal((await current(dave, prores)).phoneWhy, undefined, 'pastors aren’t told why')
+    assert.equal((await current(dave, prores)).phone, false)
+    assert.equal((await dave.call('GET', `/api/files/${prores}/phone`)).status, 404)
+
+    // Deleting the review takes the copy with it.
+    await lead.api('DELETE', `/api/requests/${r.id}`)
+    assert.deepEqual(env.FILES.keys(), [])
+    assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM phone_copies').first('n')), 0)
+  } finally {
+    done()
+  }
+})

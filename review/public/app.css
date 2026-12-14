@@ -777,3 +777,12 @@ body:has(.welcome) > .foot { display: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
 }
+
+/* On a phone the bars are plain paper. Blurring what passes under them is work the phone redoes every frame, and
+   with a video playing under a bar that made the video stutter. */
+@media (pointer: coarse) {
+  .top, .finish-bar, .rbar-dock:not([hidden]) {
+    background: var(--color-paper);
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+}

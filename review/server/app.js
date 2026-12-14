@@ -723,7 +723,10 @@ route('GET', '/api/requests', async ({ url, db, me }) => {
     const archived = url.searchParams.get('archived') === '1'
     const list = await readSummaries(db, archived ? 'r.archived_at IS NOT NULL' : 'r.archived_at IS NULL', [])
     // What the originals take up in storage (the small pictures and voice notes add little).
-    const used = (await db.first('SELECT COALESCE(SUM(size), 0) AS bytes FROM versions')).bytes
+    // The originals, and the videos' copies for phones.
+    const used = (await db.first(
+      'SELECT (SELECT COALESCE(SUM(size), 0) FROM versions) + (SELECT COALESCE(SUM(size), 0) FROM phone_copies WHERE made_at IS NOT NULL) AS bytes'
+    )).bytes
     return json({ ok: true, requests: list, storage: { used, free: config.freeStorageGB * 1024 ** 3, keepDays: config.keepDays } })
   }
   const list = await readSummaries(
@@ -770,7 +773,9 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
   const asked = await db.first('SELECT finished_at FROM reviewers WHERE request_id = ? AND person_id = ?', r.id, me.id)
   const [items, versions, reviewers, decisions, notes, uploads] = await db.batch([
     ['SELECT id, kind, position, created_at FROM items WHERE request_id = ? ORDER BY position', r.id],
-    [`SELECT v.* FROM versions v JOIN items i ON i.id = v.item_id WHERE i.request_id = ? ORDER BY v.number`, r.id],
+    [`SELECT v.*, pc.made_at AS phone_made, CASE WHEN pc.tries >= ${MAX_PHONE_TRIES} THEN pc.why END AS phone_why
+      FROM versions v JOIN items i ON i.id = v.item_id
+      LEFT JOIN phone_copies pc ON pc.version_id = v.id WHERE i.request_id = ? ORDER BY v.number`, r.id],
     [`SELECT rv.told_at, rv.finished_at, p.id, p.name, p.role, p.phone, p.email
       FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL WHERE rv.request_id = ? ORDER BY p.name COLLATE NOCASE`, r.id],
     [`SELECT d.* FROM decisions d JOIN versions v ON v.id = d.version_id JOIN items i ON i.id = v.item_id WHERE i.request_id = ?`, r.id],
@@ -800,6 +805,8 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
   const shapeVersion = (v) => ({
     id: v.id, number: v.number, name: v.name, type: v.type, size: v.size, width: v.width, height: v.height,
     duration: v.duration, view: Boolean(v.has_view), thumb: Boolean(v.has_thumb), at: v.created_at,
+    // A video's copy for phones, once it's made; the team also hears why one couldn't be, once it's given up on.
+    phone: Boolean(v.phone_made), ...(team && v.phone_why ? { phoneWhy: v.phone_why } : {}),
     decisions: (decisionsOf.get(v.id) || []).map((d) => ({ by: d.person_id, verdict: d.verdict, at: d.at })),
     notes: (notesOf.get(v.id) || []).map(shapeNote)
   })
@@ -1016,6 +1023,82 @@ for (const which of ['view', 'thumb']) {
   }, 'team')
 }
 
+const MAX_PHONE_TRIES = 3
+
+// A video's copy for phones: 720p H.264 at a few megabits a second, made in the media team's browser from the
+// original and sent here in parts like one. A camera's original can be 4K at 100 megabits or more, which a phone
+// can't stream or play smoothly; pastors play this copy instead, and the original stays for downloading.
+async function findVideo(db, vid, me) {
+  const v = await findVersion(db, vid, me)
+  if (v.kind !== 'video') fail(400, 'not-video', 'Only a video gets a copy for phones.')
+  return v
+}
+
+route('POST', '/api/versions/:id/phone', async ({ request, env, db, params, me }) => {
+  const v = await findVideo(db, params.id, me)
+  const data = await body(request)
+  const had = await db.first('SELECT made_at FROM phone_copies WHERE version_id = ?', v.id)
+  if (had?.made_at) return json({ ok: true, already: true })
+  // A copy that couldn't be made: remembered, with why. One the browser can't read at all (`final`) isn't tried
+  // again; one that stopped part way (a laptop going to sleep, say) is, a few times. The pastors play the original.
+  if (data.failed) {
+    const tries = data.final ? MAX_PHONE_TRIES : 1
+    await db.run(
+      `INSERT INTO phone_copies (version_id, why, tries, at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (version_id) DO UPDATE SET upload_id = NULL, why = excluded.why,
+         tries = MIN(?, phone_copies.tries + excluded.tries), at = excluded.at`,
+      v.id, text(data.failed, 300) || 'It couldn’t be made.', tries, now(), MAX_PHONE_TRIES
+    )
+    return json({ ok: true })
+  }
+  const multipart = await files(env).createMultipartUpload(`v/${v.id}/phone`, { httpMetadata: { contentType: 'video/mp4' } })
+  await db.run(
+    `INSERT INTO phone_copies (version_id, upload_id, at) VALUES (?, ?, ?)
+     ON CONFLICT (version_id) DO UPDATE SET upload_id = excluded.upload_id, why = NULL, at = excluded.at`,
+    v.id, multipart.uploadId, now()
+  )
+  return json({ ok: true, partSize: PART })
+}, 'team')
+
+async function phoneUpload(db, v) {
+  const copy = await db.first('SELECT upload_id FROM phone_copies WHERE version_id = ? AND made_at IS NULL', v.id)
+  if (!copy?.upload_id) fail(404, 'no-upload', 'That copy was stopped. Open the review again to make it.')
+  return copy.upload_id
+}
+
+route('PUT', '/api/versions/:id/phone/part/:n', async ({ request, env, db, params, me }) => {
+  const v = await findVideo(db, params.id, me)
+  const n = Number(params.n)
+  if (!Number.isInteger(n) || n < 1 || n > 10000) fail(400, 'part', 'That part isn’t one this copy has.')
+  const uploadId = await phoneUpload(db, v)
+  const buffer = await bytes(request, MAX_PART)
+  const part = await files(env).resumeMultipartUpload(`v/${v.id}/phone`, uploadId).uploadPart(n, buffer)
+  return json({ ok: true, n: part.partNumber, etag: part.etag })
+}, 'team')
+
+route('POST', '/api/versions/:id/phone/done', async ({ request, env, db, params, me }) => {
+  const v = await findVideo(db, params.id, me)
+  const data = await body(request)
+  const had = await db.first('SELECT made_at FROM phone_copies WHERE version_id = ?', v.id)
+  // Finished already: the browser didn't hear the answer and asked again.
+  if (had?.made_at) return json({ ok: true, again: true })
+  const uploadId = await phoneUpload(db, v)
+  const size = number(data.size)
+  const parts = (Array.isArray(data.parts) ? data.parts : [])
+    .map((p) => ({ partNumber: Number(p.n), etag: String(p.etag || '') }))
+    .filter((p) => Number.isInteger(p.partNumber) && p.etag)
+    .sort((a, b) => a.partNumber - b.partNumber)
+  if (!size || parts.length !== Math.ceil(size / PART)) fail(400, 'parts', 'Some of the copy didn’t arrive. Open the review again to make it.')
+  const object = await files(env).resumeMultipartUpload(`v/${v.id}/phone`, uploadId).complete(parts)
+  if (object.size !== size) {
+    await files(env).delete(`v/${v.id}/phone`)
+    await db.run('DELETE FROM phone_copies WHERE version_id = ?', v.id)
+    fail(400, 'size', 'The copy arrived a different size than it left. Open the review again to make it.')
+  }
+  await db.run('UPDATE phone_copies SET upload_id = NULL, size = ?, made_at = ?, why = NULL WHERE version_id = ?', size, now(), v.id)
+  return json({ ok: true })
+}, 'team')
+
 route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) => {
   const data = await body(request)
   const u = await db.first('SELECT * FROM uploads WHERE id = ?', params.id)
@@ -1208,11 +1291,12 @@ async function removeVersions(env, db, where, ...args) {
     [`SELECT n.id FROM notes n JOIN versions v ON v.id = n.version_id WHERE ${where} AND n.voice_type IS NOT NULL`, ...args]
   ]).then((results) => results.map((r) => r.results || []))
   if (!versions.length) return
-  const keys = versions.flatMap((v) => [`v/${v.id}/original`, `v/${v.id}/view`, `v/${v.id}/thumb`]).concat(voices.map((n) => `n/${n.id}/voice`))
+  const keys = versions.flatMap((v) => [`v/${v.id}/original`, `v/${v.id}/view`, `v/${v.id}/thumb`, `v/${v.id}/phone`]).concat(voices.map((n) => `n/${n.id}/voice`))
   for (let i = 0; i < keys.length; i += 1000) await files(env).delete(keys.slice(i, i + 1000))
   await db.batch([
     [`DELETE FROM notes WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
     [`DELETE FROM decisions WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
+    [`DELETE FROM phone_copies WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
     [`DELETE FROM versions WHERE id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args]
   ])
 }
@@ -1240,11 +1324,12 @@ async function findVersion(db, vid, me) {
 }
 
 route('GET', '/api/files/:version/:which', async ({ request, env, url, db, params, me }) => {
-  if (!['original', 'view', 'thumb'].includes(params.which)) fail(404, 'not-found', 'There’s nothing at this address.')
+  if (!['original', 'view', 'thumb', 'phone'].includes(params.which)) fail(404, 'not-found', 'There’s nothing at this address.')
   const v = await findVersion(db, params.version, me)
   const download = url.searchParams.get('download') === '1'
+  const base = v.name.replace(/\.[^.]+$/, '')
   return serve(request, env, `v/${v.id}/${params.which}`, {
-    name: params.which === 'original' ? v.name : `${v.name.replace(/\.[^.]+$/, '')}-${params.which}.jpg`,
+    name: params.which === 'original' ? v.name : params.which === 'phone' ? `${base}-phone.mp4` : `${base}-${params.which}.jpg`,
     download
   })
 })
