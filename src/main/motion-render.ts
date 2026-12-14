@@ -33,9 +33,12 @@ import { exportMattes } from './matte-cutouts'
  * frame rate, and piped as raw RGBA into ffmpeg.
  *
  * Only the stretches where something is on screen are drawn. Each becomes a
- * short QuickTime Animation file with straight alpha (getImageData's pixels,
+ * short PNG-in-QuickTime file with straight alpha (getImageData's pixels,
  * not the canvas's premultiplied ones, which composite wrongly in YUV), and
- * cut-render overlays them in its final pass. No Electron imports: the
+ * cut-render overlays them in its final pass. PNG rather than QuickTime
+ * Animation: as lossless, but a third the size where a graphic holds video
+ * (two phone clips side by side ran 116 MB a second as Animation, 39 as PNG),
+ * so a comparison's spans fit on a nearly full disk. No Electron imports: the
  * binary, the fonts folder and the work folder arrive as arguments.
  */
 
@@ -244,9 +247,9 @@ function encode(
     '-i',
     'pipe:0',
     '-c:v',
-    'qtrle',
+    'png',
     '-pix_fmt',
-    'argb',
+    'rgba',
     path
   ]
   return new Promise((resolve, reject) => {

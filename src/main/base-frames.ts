@@ -1,6 +1,7 @@
 import { createCanvas, ImageData, type Canvas } from '@napi-rs/canvas'
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import type { FrameRange } from './cut-render'
+import { FramePipe } from './frame-pipe'
 
 /**
  * The edit's own picture, for the stretches where a layer clip blends with
@@ -27,39 +28,21 @@ export function baseFrames(ffmpeg: string, args: string[], size: { width: number
   const canvas: Canvas = createCanvas(size.width, size.height)
   const ctx = canvas.getContext('2d')
   const child = spawn(ffmpeg, args, { signal }) as ChildProcessWithoutNullStreams
-  let buffered: Buffer[] = []
-  let have = 0
+  const pipe = new FramePipe(child.stdout, bytes)
   let ended = false
-  let waiting: (() => void) | null = null
   let read = 0
   let said = ''
-  const wake = (): void => {
-    const w = waiting
-    waiting = null
-    w?.()
-  }
-  child.stdout.on('data', (d: Buffer) => {
-    buffered.push(d)
-    have += d.length
-    wake()
-  })
-  const end = (): void => {
+  child.stdout.on('end', () => (ended = true))
+  child.on('error', () => {
     ended = true
-    wake()
-  }
-  child.stdout.on('end', end)
-  child.on('error', end)
+    pipe.end()
+  })
   child.stderr.on('data', (d) => (said = (said + d.toString()).slice(-2000)))
 
   const next = async (): Promise<Buffer | null> => {
-    while (have < bytes && !ended) await new Promise<void>((r) => (waiting = r))
-    if (have < bytes) return null
-    const all = buffered.length === 1 ? buffered[0] : Buffer.concat(buffered)
-    const frame = all.subarray(0, bytes)
-    const rest = all.subarray(bytes)
-    buffered = rest.length ? [rest] : []
-    have = rest.length
-    read++
+    const frame = await pipe.next()
+    if (!frame) ended = true
+    else read++
     return frame
   }
 
@@ -84,7 +67,7 @@ export function baseFrames(ffmpeg: string, args: string[], size: { width: number
       return read > 0 && order[read - 1] === index
     },
     close() {
-      child.stdout.removeAllListeners()
+      pipe.close()
       if (child.exitCode === null) child.kill()
     }
   }

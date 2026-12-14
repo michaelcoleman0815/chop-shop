@@ -6,7 +6,8 @@ import { applyOps, createDoc, currentCut, resolveCut, wordsFromTranscript, type 
 import { renderCut, tempoSteps } from './cut-render'
 import { renderCutLayers } from './layers-render'
 import { ffmpegRun, findFfmpeg, frameColour, makeColourClip, toneLevel, type Rgb } from './test-media'
-import { decodeArgs, decodeSize, videoFacts } from './video-frames'
+import { colorFromReport, decodeArgs, decodeSize, videoFacts } from './video-frames'
+import { colorConversion } from './intake'
 
 /**
  * Layer tracks through the whole export: a video clip moved, scaled and
@@ -146,6 +147,26 @@ describe.skipIf(!FFMPEG)('reading a clip’s frames', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('converts a phone’s HDR clip before reading its frames, as a cutaway is, and leaves ordinary video alone', () => {
+    // ffmpeg's own words for a Pixel 10's HLG clip and an iPhone 11's ordinary one (the Pixel video, 13 December 2026).
+    const pixel =
+      '  Stream #0:0[0x1](eng): Video: hevc (Main 10) (hvc1 / 0x31637668), yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67), 1920x1080, 29932 kb/s, 59.94 tbr\n' +
+      '  Stream #0:1[0x2](eng): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 192 kb/s (default)'
+    const iphone = '  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 1920x1080, 18615 kb/s, 59.94 tbr'
+    expect(colorFromReport(pixel)).toBe('hlg')
+    expect(colorFromReport(iphone)).toBe('sdr')
+    expect(colorFromReport('  Stream #0:0: Video: hevc, yuv420p10le(tv, bt2020nc/bt2020/smpte2084), 3840x2160')).toBe('pq')
+    // Only the video stream counts: a word in the file's title or metadata is not its picture.
+    expect(colorFromReport('    title           : arib-std-b67 test\n  Stream #0:0: Video: h264, yuv420p(tv, bt709), 640x360')).toBe('sdr')
+    const layer = { kind: 'video' as const, src: '/clips/pixel.mp4', in: 0, w: 1, h: 1, start: 0, end: 1 }
+    const convert = colorConversion('hlg')
+    const vf = (a: string[]): string => a[a.indexOf('-vf') + 1]
+    expect(vf(decodeArgs(layer, 0, 60, { width: 608, height: 1080 }, convert))).toBe(
+      `${convert},setpts=(PTS-STARTPTS)/1,fps=60,scale=608:1080:flags=bicubic,format=rgba`
+    )
+    expect(vf(decodeArgs(layer, 0, 60, { width: 608, height: 1080 }))).toBe('setpts=(PTS-STARTPTS)/1,fps=60,scale=608:1080:flags=bicubic,format=rgba')
   })
 
   it('reaches any speed by tempo steps of a half to double', () => {

@@ -335,11 +335,11 @@ describe.skipIf(!FFMPEG)('exports of awkward material', () => {
   })
 
   it('a motion graphic starting on frame 2 shows from frame 2, not frame 3', async () => {
-    // A white card with alpha, 15 frames long, as motion-render writes them (qtrle, argb).
+    // A white card with alpha, 15 frames long, as motion-render writes them (PNG in QuickTime, rgba).
     const card = join(dir, 'card.mov')
     ffmpegRun(ffmpeg, [
-      '-f', 'lavfi', '-i', 'color=c=white:s=320x180:r=30:d=0.5,format=argb',
-      '-c:v', 'qtrle', '-pix_fmt', 'argb', card
+      '-f', 'lavfi', '-i', 'color=c=white:s=320x180:r=30:d=0.5,format=rgba',
+      '-c:v', 'png', '-pix_fmt', 'rgba', card
     ])
     const cut = cutWith([{ op: 'insert', to: 0, beat: { source: 's1', inSec: 0.5, outSec: 1.5 } }])
     // motion-render places a span starting on frame `first` at first / fps.

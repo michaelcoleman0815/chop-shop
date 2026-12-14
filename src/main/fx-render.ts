@@ -178,7 +178,7 @@ interface PlanRender {
   onFrame: () => void
 }
 
-/** One effect's files: its masks and shift maps (FFV1 in gbrp) and its overlay (QuickTime Animation with alpha). */
+/** One effect's files: its masks and shift maps (FFV1 in gbrp) and its overlay (PNG in QuickTime, with alpha). */
 async function renderPlan(
   plan: FxPlan,
   r: PlanRender
@@ -248,7 +248,8 @@ export interface Encoder {
   kill(): void
 }
 
-/** An ffmpeg encode fed raw RGBA frames: lossless FFV1 in gbrp, or QuickTime Animation with straight alpha. */
+/** An ffmpeg encode fed raw RGBA frames: lossless FFV1 in gbrp, or PNG in QuickTime with straight alpha
+ * (as lossless as QuickTime Animation, and a third its size over video). */
 export function encoder(
   ffmpeg: string,
   path: string,
@@ -258,7 +259,7 @@ export function encoder(
   kind: 'gbrp' | 'argb',
   signal?: AbortSignal
 ): Encoder {
-  const codec = kind === 'gbrp' ? ['-pix_fmt', 'gbrp', '-c:v', 'ffv1'] : ['-c:v', 'qtrle', '-pix_fmt', 'argb']
+  const codec = kind === 'gbrp' ? ['-pix_fmt', 'gbrp', '-c:v', 'ffv1'] : ['-c:v', 'png', '-pix_fmt', 'rgba']
   const args = [
     '-hide_banner',
     '-loglevel',
