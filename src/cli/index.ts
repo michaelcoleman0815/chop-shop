@@ -19,6 +19,16 @@ const USAGE = `cutalong <verb> [...]
 
   status                          Cutalong's version, and the chat open in its window
   projects                        the chats
+  new <files or folder...> [--name "..."] [--as talking] [--about "..."] [--brand "..."] [--wait <s>]
+                                  make a chat and its first cut from footage: the talking is cut from, better sound
+                                  goes under it, the rest is material to place; --as talking puts every video in
+                                  the cut in the order given; waits 100 s, then hands back a job
+  add <chat> <files or folder...> [--as talking|sound|broll|camera] [--wait <s>]
+                                  more footage for an edit, as material to place unless --as says: on the end of
+                                  the cut, under it as better sound, or as another camera of the same take
+  run <chat> [command] [--base <n>] [--wait <s>]
+                                  Cutalong's own commands, as a new version: takes, tighten, shorts, captions,
+                                  length 10 minutes, music <file or name>, reframe, brand, all... (no command lists them)
   show <chat>                     the edit as Cutalong's editor reads it, with its version
   docs [name...]                  how to write ops: the basics, or ops, graphics and topics by name
   apply <chat> <ops.json|-> --base <n> [--summary "..."] [--dry-run] [--look] [--out <dir>]
@@ -31,7 +41,7 @@ const USAGE = `cutalong <verb> [...]
   open <chat>                     show the chat in Cutalong's window
   export <chat> [--preview] [--upload-kit] [--wait <s>]
                                   export as Cutalong's Export does; waits 100 s, then hands back a job
-  wait [job] [--wait <s>]         wait on an export (the newest, unless named)
+  wait [job] [--wait <s>]         wait on a job: footage being read, or an export (the newest, unless named)
   jobs                            what has been started from here
 
   --json                          the answer as JSON
@@ -64,6 +74,10 @@ export function parseArgs(argv: string[]): Parsed {
   return { verb: positional.shift() ?? '', positional, flags }
 }
 
+/** The flags given with words of their own, by name. */
+const given = (p: Parsed, names: string[]): Record<string, string> =>
+  Object.fromEntries(names.flatMap((n) => (typeof p.flags[n] === 'string' ? [[n, p.flags[n] as string]] : [])))
+
 /** What the app is asked: the verb's arguments, from the words and flags given. Throws a usage sentence. */
 export function argsFor(p: Parsed, read: (file: string) => string): Record<string, unknown> {
   const chat = p.positional[0] ?? ''
@@ -77,6 +91,20 @@ export function argsFor(p: Parsed, read: (file: string) => string): Record<strin
       return {}
     case 'wait':
       return { job: p.positional[0] ?? '', ...(typeof p.flags.wait === 'string' ? { wait: p.flags.wait } : {}) }
+    case 'new':
+      if (p.positional.length === 0) throw new Error('`cutalong new` needs footage: video files, or a folder of them.')
+      return { files: p.positional.map((f) => resolve(f)), ...given(p, ['name', 'as', 'about', 'brand', 'wait']) }
+    case 'add':
+      needChat()
+      if (p.positional.length < 2) throw new Error('`cutalong add` needs a chat, then the files to add.')
+      return { chat, files: p.positional.slice(1).map((f) => resolve(f)), ...given(p, ['as', 'wait']) }
+    case 'run': {
+      needChat()
+      const rest = p.positional.slice(2).join(' ')
+      // A track named as a file is the file here; any other words are for the app to read.
+      const file = rest && (/[\\/]/.test(rest) || existsSync(resolve(rest))) ? resolve(rest) : rest
+      return { chat, command: p.positional[1] ?? '', rest: file, ...given(p, ['base', 'wait']) }
+    }
     case 'export':
       needChat()
       return {

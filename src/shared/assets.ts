@@ -54,6 +54,19 @@ export function defaultExcerpt(durationSec: number): Range {
   return { startSec, endSec: startSec + length }
 }
 
+const VIDEO_FILE = /\.(mp4|mov|m4v|mkv|webm|avi|mts|m2ts)$/i
+
+export function isVideoFile(name: string): boolean {
+  return VIDEO_FILE.test(name)
+}
+
+const AUDIO_FILE = /\.(wav|mp3|m4a|aac|flac|aif|aiff|ogg|opus|caf)$/i
+
+/** A recording with sound and no picture, like a mic or recorder file. */
+export function isAudioFile(name: string): boolean {
+  return AUDIO_FILE.test(name)
+}
+
 const IMAGE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i
 
 export function isImagePath(path: string): boolean {

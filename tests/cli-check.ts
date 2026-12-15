@@ -4,10 +4,12 @@
  * chat in them, and the command run the way Claude Code's skill runs it, the
  * app's own program as Node on out/cli/cutalong.cjs. Every verb, a change to a
  * chat the window hasn't open and to one it has, and what each left in the file.
+ * Then an edit made from nothing but a video file, with no AI key, through to its
+ * export (on a Mac that has the speech model; it isn't downloaded for a check).
  */
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
-import { tmpdir } from 'os'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { homedir, tmpdir } from 'os'
 import { join } from 'path'
 import { createDoc, currentCut, wordsFromTranscript, type EditDoc } from '../src/shared/edit'
 import { installSkill, skillFolder } from '../src/main/agent-skill'
@@ -73,7 +75,48 @@ const cli = (args: string[], input?: string): { code: number; out: string; err: 
   return { code: r.status ?? -1, out: r.stdout ?? '', err: r.stderr ?? '' }
 }
 
+/** A wide video of the Mac's own voice saying a few lines, one of them twice, and the app's speech model to hear it. */
+function speaking(): string | null {
+  const model = ['Cutalong', 'Chop Shop', 'chop-shop']
+    .map((name) => join(homedir(), 'Library/Application Support', name, 'models/ggml-small.en.bin'))
+    .find((p) => existsSync(p))
+  if (process.platform !== 'darwin' || !model) return null
+  mkdirSync(join(userData, 'models'), { recursive: true })
+  symlinkSync(model, join(userData, 'models/ggml-small.en.bin'))
+  const voice = join(T, 'voice.aiff')
+  const lines = 'This laptop is the fastest one I have used all year. [[slnc 1500]] The battery lasts for two whole days. [[slnc 1500]] The battery lasts for two whole days. [[slnc 1500]] So I would buy it today.'
+  if (spawnSync('say', ['-o', voice, lines]).status !== 0) return null
+  const video = join(T, 'spoken.mp4')
+  const made = spawnSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30', '-i', voice, '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', video], { stdio: 'inherit' })
+  return made.status === 0 ? video : null
+}
+
+/** The whole job as Claude Code does it: a video file in, an export out, and no AI key anywhere. */
+function fromFootage(video: string): void {
+  const made = cli(['new', video, '--name', 'From a file'])
+  check(made.code === 0 && /^Made the chat “From a file”, at version 1\. spoken\.mp4 runs 0:\d\d: \d+ words/.test(made.out), 'new: a chat and its first cut from a video file', made.out + made.err)
+  const words = cli(['show', 'From a file']).out
+  check(/\blaptop\b/i.test(words) && /\bbattery\b/i.test(words), 'new: the words were heard', words.slice(0, 1200))
+
+  const takes = cli(['run', 'From a file', 'takes'])
+  check(takes.code === 0 && /^Made version 2/.test(takes.out), 'run takes: one take of the line said twice', takes.out + takes.err)
+  const short = cli(['run', 'From a file', 'shorts', '--base', '2'])
+  check(short.code === 0 && /^Made version 3/.test(short.out), 'run shorts: vertical, with captions', short.out + short.err)
+
+  const added = cli(['add', 'From a file', clip])
+  check(added.code === 0 && /\ba1 video/.test(added.out), 'add: a clip as material, with an id for ops', added.out + added.err)
+  const opened = cli(['open', 'From a file'])
+  check(opened.code === 0 && /Open in the window: “From a file”/.test(cli(['status']).out), 'open: the new chat opens with no AI set up', opened.out + opened.err)
+  const inWindow = cli(['run', 'From a file', 'length', 'under', '5', 'seconds'])
+  check(inWindow.code === 0 && /^Made version 4/.test(inWindow.out), 'run length: a command run through the window', inWindow.out + inWindow.err)
+
+  const exported = cli(['export', 'From a file'])
+  const out = exported.out.split('\n')[1] ?? ''
+  check(exported.code === 0 && /\(0:0\d, 720×1280\)|\(0:0\d, 1080×1920\)/.test(exported.out) && existsSync(out), 'export: the finished video, upright', exported.out + exported.err)
+}
+
 async function main(): Promise<void> {
+  const speech = speaking()
   if (!existsSync(cliScript)) throw new Error('Build first: npx electron-vite build && node scripts/build-cli.mjs')
   // With nothing running, the command says so (it isn't told where the app is, so it can't start it).
   const before = cli(['status'])
@@ -189,6 +232,9 @@ async function main(): Promise<void> {
     )
     const jobs = cli(['jobs'])
     check(jobs.code === 0 && /\tCLI check\tdone/.test(jobs.out), 'jobs: lists the export as done', jobs.out + jobs.err)
+
+    if (speech) fromFootage(speech)
+    else console.log('--   new: not checked, since this computer has no voice to speak the test or no speech model to hear it')
 
     if (packaged) {
       // The skill as Settings installs it, into a home of the check's own, and its command run as Claude Code would.

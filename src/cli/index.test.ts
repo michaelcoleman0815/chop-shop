@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { argsFor, homeDirs, parseArgs, readHandle } from '.'
@@ -42,6 +42,18 @@ describe('the cutalong command', () => {
       wait: '30'
     })
     expect(argsFor(parseArgs(['wait']), read)).toEqual({ job: '' })
+    // Files are named from where the command runs; the app has a folder of its own.
+    expect(argsFor(parseArgs(['new', 'a.mov', '/shoot', '--name', 'Pod 2', '--as', 'talking']), read)).toEqual({
+      files: [resolve('a.mov'), resolve('/shoot')],
+      name: 'Pod 2',
+      as: 'talking'
+    })
+    expect(() => argsFor(parseArgs(['new']), read)).toThrow(/needs footage/)
+    expect(argsFor(parseArgs(['add', 'Pod', 'b.mov', '--as', 'broll']), read)).toEqual({ chat: 'Pod', files: [resolve('b.mov')], as: 'broll' })
+    expect(() => argsFor(parseArgs(['add', 'Pod']), read)).toThrow(/then the files/)
+    expect(argsFor(parseArgs(['run', 'Pod', 'length', '10', 'minutes', '--base', '2']), read)).toEqual({ chat: 'Pod', command: 'length', rest: '10 minutes', base: '2' })
+    expect(argsFor(parseArgs(['run', 'Pod', 'music', './bed.mp3']), read)).toMatchObject({ rest: resolve('bed.mp3') })
+    expect(argsFor(parseArgs(['run', 'Pod']), read)).toEqual({ chat: 'Pod', command: '', rest: '' })
     expect(argsFor(parseArgs(['jobs']), read)).toEqual({})
   })
 

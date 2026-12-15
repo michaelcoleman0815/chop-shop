@@ -120,8 +120,8 @@ main() {
   if [ -n "$claude" ]; then
     say "$claude"
   else
-    say 'Claude Code can use Cutalong now. Set Cutalong up and drop in a video. Once it has a first cut, start a new Claude Code session and ask for an edit:'
-    say '  “Tighten the intro of my newest video in Cutalong.”'
+    say 'Claude Code can use Cutalong now. Start a new Claude Code session and tell it which video to edit:'
+    say '  “Edit the newest video in my Downloads with Cutalong. Keep the best takes and add captions.”'
   fi
 }
 

@@ -106,8 +106,8 @@ function Install-Cutalong {
 
   Write-Host ''
   if ($claudeCode) {
-    Write-Host 'Claude Code can use Cutalong now. Set Cutalong up and drop in a video. Once it has a first cut, start a new Claude Code session and ask for an edit:'
-    Write-Host '  "Tighten the intro of my newest video in Cutalong."'
+    Write-Host 'Claude Code can use Cutalong now. Start a new Claude Code session and tell it which video to edit:'
+    Write-Host '  "Edit the newest video in my Downloads with Cutalong. Keep the best takes and add captions."'
   } else {
     Write-Host 'Claude Code is not on this PC yet. The skill is ready for when it is: https://claude.com/claude-code'
   }

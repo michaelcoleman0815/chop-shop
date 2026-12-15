@@ -1,17 +1,23 @@
 import { app, ipcMain, type BrowserWindow } from 'electron'
 import { homedir } from 'os'
-import { recentProjects, changeInFile, peekProject } from './projects'
-import { brandOfDoc } from './brand-store'
+import { basename } from 'path'
+import { changeInFile, createProject, peekProject, recentProjects, saveProject } from './projects'
+import { brandOfDoc, readBrands } from './brand-store'
+import { savedPresets } from './preset-store'
 import { neverForBrand, preferencesForPlanner } from './memory'
 import { habitLines } from '../shared/channel-habits'
+import { withHabits } from '../shared/learn/habits'
+import { BUILT_IN_PRESETS, CAPTION_STYLE_PRESETS, SKILL_PRESETS } from '../shared/presets'
 import { getSettings } from './store'
 import { canCutOut } from './fx-ipc'
 import { withRealIcons } from './planner-prompt'
 import { dryRun } from './planner'
 import { editStills } from './plan-look'
 import { getUpdateState } from './updater'
-import { macWork, soundsInTime } from './cutalong'
-import { renderEdit } from './cut-work'
+import { bringIn, findSubjects, lineUpCamera, listenToViews, macWork, soundsInTime } from './cutalong'
+import { extendCut, prepareCut, renderEdit, sortFootage } from './cut-work'
+import { analyzeTrack, findTracks } from './music'
+import { FFMPEG_PATH } from './ffmpeg'
 import { cliBridge } from './cli-bridge'
 import { cliVerbs } from './cli-verbs'
 import { startControl } from './control'
@@ -92,6 +98,37 @@ export function startCli(window: () => BrowserWindow | null): void {
             upload: !!r.upload
           }
         : { ok: false, message: r.message }
+    },
+    // Footage as the window takes it in, sorted by measuring alone: Claude Code is the one reading, so no key is used.
+    footage: {
+      brands: () => readBrands(),
+      sort: ({ session, ...req }, progress) => sortFootage(req, null, progress, session ? macWork : undefined),
+      prepare: ({ paths, soundPaths, brand }, progress) => prepareCut(macWork, { paths, soundPaths, brand }, progress, (path) => path),
+      extend: (req, progress) => extendCut(macWork, req, progress),
+      bringIn,
+      listen: listenToViews,
+      lineUp: lineUpCamera,
+      create: (name) => createProject(name, 'cut'),
+      save: saveProject
+    },
+    commands: {
+      brands: () => readBrands(),
+      presets: async (brand) => [
+        ...withHabits(BUILT_IN_PRESETS, brand.habits),
+        ...CAPTION_STYLE_PRESETS,
+        ...SKILL_PRESETS,
+        ...(await savedPresets())
+      ],
+      readTrack: async (path) => {
+        try {
+          return { ok: true, facts: await analyzeTrack(FFMPEG_PATH, path) }
+        } catch (err) {
+          console.error('[cli] reading a track failed:', err)
+          return { ok: false, message: `${basename(path)} could not be read as music.` }
+        }
+      },
+      findTracks: (query) => findTracks(query, [app.getPath('music')]),
+      findSubjects
     }
   })
 

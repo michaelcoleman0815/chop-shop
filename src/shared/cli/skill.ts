@@ -31,7 +31,7 @@ export interface SkillStamp {
 export const STAMP_FILE = '.cutalong.json'
 
 export const SKILL_DESCRIPTION =
-  'Edit and export videos in Cutalong, the video editor people talk to, with its `cutalong` command: read a chat’s edit as a transcript with word and beat ids, change it with Cutalong’s own edit operations (cutting words and beats, captions, graphics, camera moves, transitions, sound, the look), look at stills of the result, undo, and export. Use when the person mentions Cutalong, a Cutalong chat or edit, or asks to edit a video they have in Cutalong.'
+  'Edit videos of people talking in Cutalong, with its `cutalong` command, from the raw files to the finished export: start an edit from video files or a folder, read it as a transcript with word and beat ids, cut it (best takes, pauses, words, beats, a length), add captions, graphics, camera moves, transitions, B-roll, music and sound, make a vertical Short, look at stills, undo, and export. Use when the person asks to edit, cut, tighten, caption or shorten a video they recorded or to make a Short from one, and whenever they mention Cutalong or a chat or edit in it; not when they name another editor.'
 
 /** SKILL.md, naming the command by its full path. */
 export function skillMarkdown(command: string, version: string): string {
@@ -44,7 +44,19 @@ description: "${SKILL_DESCRIPTION.replace(/"/g, '\\"')}"
 
 Cutalong cuts talking-head videos from their transcript. Each chat in it holds one edit, and every change makes a new version that the person sees in the app and can undo.
 
-The command is \`"${command}"\`; below it is written \`cutalong\`. It talks to the running Cutalong app and starts it when it is closed. It edits and exports; it never calls Claude or costs anything unless asked to (\`--upload-kit\`). \`cutalong\` on its own lists every command and flag. It exits 0 when done, 1 when it refused or nothing changed (it says why), 2 when it was run wrongly, and 3 when Cutalong can't be reached. \`--json\` gives the answer as JSON, with the version and any ops that didn't fit where a command has them. Written by Cutalong ${version}, and written again whenever Cutalong updates.
+The command is \`"${command}"\`; below it is written \`cutalong\`. It talks to the running Cutalong app and starts it when it is closed. The whole edit can be made from here, from the raw files to the export. You do the editing, so Cutalong needs no AI key and nothing is charged for it: only \`--upload-kit\` calls Claude. New footage is transcribed on this computer, unless the person chose a transcription service in Cutalong's Settings. \`cutalong\` on its own lists every command and flag. It exits 0 when done, 1 when it refused or nothing changed (it says why), 2 when it was run wrongly, and 3 when Cutalong can't be reached. \`--json\` gives the answer as JSON, with the version and any ops that didn't fit where a command has them. Written by Cutalong ${version}, and written again whenever Cutalong updates.
+
+## Starting from footage
+
+\`cutalong new <video files or a folder>\` makes a chat and its first cut, whole and in order, with the person's brand look on it when they have one. The files stay where they are. With several, it works out by listening which are the talking to cut from, which has the better sound, and which are B-roll, and says what it decided; the B-roll comes back as material with ids (a1) for ops to place.
+- \`--as talking\` puts every video in the cut, in the order given; \`--about "the sound is from the recorder"\` says what a file is for; \`--name\` names the chat.
+- Transcribing takes a while (the first time also downloads the speech model). The command waits up to 100 s, then hands back a job: run \`cutalong wait <job>\` until it is done, and don't run \`new\` again.
+- Then \`cutalong open "<chat>"\`, so the person can watch, and go on with the loop.
+- \`cutalong add "<chat>" <files>\` brings in more later, as material for ops to place: B-roll, pictures, sounds. \`--as talking\` puts it on the end of the cut instead, \`--as sound\` lines it up as better sound, and \`--as camera\` as another camera of the same take, for angle ops.
+
+## Cutalong's own commands
+
+\`cutalong run "<chat>" <command>\` does in one step what Cutalong works out itself, as a new version: \`takes\` keeps the best take of every line and drops the false starts, \`tighten\` takes out the pauses and fillers, \`captions\`, \`shorts\` makes it vertical with captions, \`reframe\` keeps the speaker in a vertical frame, \`length 10 minutes\`, \`music <file or name>\`, \`brand\`, and \`all\` for the finishing touches. With no command it lists them all. Start a rough recording with \`takes\`, then \`tighten\`, before writing ops of your own: \`show\` is shorter after them.
 
 ## The loop
 
@@ -64,7 +76,7 @@ The command is \`"${command}"\`; below it is written \`cutalong\`. It talks to t
 - Nothing goes over the speaker's face: titles and pops sit low. Never draw a figure of speech as an object, and add no graphic over footage that already shows the point.
 - When the chat is open in Cutalong, the change is made there. If Cutalong is busy in it, or the edit changed since you read it, the command says so: wait, or run \`show\` again.
 - Cutting out of one shot leaves jump cuts. When the person's Settings say to hide them, Cutalong punches in on them, wide and close in turn, and \`show\` and the change's summary say so. Add \`{"op":"punch-jumps","on":false}\` to the ops to leave them as they are.
-- Stills don't show plain captions, words set behind the speaker, or the punch-in on jump cuts; \`export --preview\` does. New footage and Cutalong's own commands (/shorts, /tighten, …) happen in the app for now.
+- Stills don't show plain captions, words set behind the speaker, or the punch-in on jump cuts; \`export --preview\` does.
 `
 }
 

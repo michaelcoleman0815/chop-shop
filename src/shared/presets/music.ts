@@ -11,6 +11,38 @@ import { ideaStarts } from './plan'
  * (docs/research/sound-design.md).
  */
 
+/** What reading a track found (main/music): its length, how loud it is, its beats, and where it plays at its full level. */
+export interface TrackRead {
+  durationSec: number
+  lufs: number | null
+  bpm: number | null
+  beats: number[]
+  bodySec: number | null
+}
+
+/** A read track as a music bed. */
+export function trackOp(path: string, read: TrackRead): Op {
+  return {
+    op: 'music',
+    set: {
+      path,
+      durationSec: read.durationSec,
+      ...(read.lufs !== null ? { lufs: read.lufs } : {}),
+      ...(read.bpm !== null ? { bpm: read.bpm } : {}),
+      beats: read.beats
+    }
+  }
+}
+
+/**
+ * A bed that has to land at once (the steady bed of presets/finish) starts where its track plays at full level, past
+ * an intro that swells in, so the hook lands on the music.
+ */
+export function landing(op: Op, bodySec: number | null, steady: boolean): Op {
+  if (!steady || bodySec === null || op.op !== 'music' || !op.set) return op
+  return { ...op, set: { ...op.set, inSec: bodySec } }
+}
+
 /** A line as it plays: its first and last word, and where it starts and ends. */
 export interface Line {
   from: string

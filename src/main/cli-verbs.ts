@@ -1,4 +1,3 @@
-import { randomUUID } from 'crypto'
 import {
   currentCut,
   currentVersion,
@@ -13,20 +12,24 @@ import { plainIds } from '../shared/edit/plain'
 import { anchorTime, timelineFor } from '../shared/motion'
 import { isPlanCommand } from '../shared/plan/commands'
 import { versionOf } from '../shared/plan/version'
-import { withOwnSounds, type OwnSound } from '../shared/sounds'
-import { withDoc } from '../shared/clipping'
+import { withOwnSounds } from '../shared/sounds'
 import { neverForPlanner, neverLeftOut, type NeverItem } from '../shared/never'
 import { brandInSentence } from '../shared/brands'
 import type { Brand } from '../shared/brand'
-import type { ChatMessage, Project, ProjectSummary } from '../shared/types'
+import type { ProjectSummary } from '../shared/types'
 import { EXIT, refuse, type CliAnswer, type CliFile, type CliRequest } from '../shared/cli/protocol'
 import { readOps, renderRequest, renderTranscript, type Plan, type PlannerOp } from './planner-prompt'
 import { isDesign, type DesignOp } from './plan-design'
 import { looksAt, piecesOf } from './plan-critic'
 import { clock, type Still } from './plan-frames'
-import type { dryRun as DryRun, LeftOutOp } from './planner'
-import { cliJobs, type Job, type Jobs } from './cli-jobs'
+import type { LeftOutOp } from './planner'
+import { answerOf, cliJobs, type Job, type Jobs } from './cli-jobs'
+import { changeEdit, chats, editOf, NO_EDIT, num, runtime, text, withChat, type Progress, type VerbDeps } from './cli-chats'
+import { footageVerbs } from './cli-footage'
+import { runVerb } from './cli-commands'
 import { docs } from './cli-docs'
+
+export { findChat, type CliWindow, type Exported, type VerbDeps } from './cli-chats'
 
 /**
  * What Claude Code can ask of Cutalong through the `cutalong` command
@@ -38,78 +41,20 @@ import { docs } from './cli-docs'
  * its file, so neither writes over the other.
  */
 
-/** The window's side of a change (main/cli-bridge, answered by the renderer's cli-requests). */
-export interface CliWindow {
-  /** The chat open in the window, if any. */
-  open(): Promise<{ path: string; name: string } | null>
-  /**
-   * Takes a chat to change: open in the window, its edit as it is there and why it can't be changed now, if it
-   * can't; not open, held from being opened until released.
-   */
-  take(path: string): Promise<{ open: true; doc: EditDoc | null; busy: string | null; clip: boolean } | { open: false }>
-  /** The window keeps the new edit and says so in the chat, if its edit is still the one taken. Null, or why not. */
-  put(path: string, doc: EditDoc, line: string): Promise<string | null>
-  release(path: string): Promise<void>
-  /** Shows the chat in the window. */
-  show(path: string): Promise<string | null>
-  /** A chat's file changed without the window: its list is read again. */
-  changed(path: string): void
-}
-
-export interface VerbDeps {
-  version: string
-  /** An update downloaded and waiting for Cutalong to restart. */
-  updateWaiting: () => boolean
-  recent: () => Promise<ProjectSummary[]>
-  /** A chat read from its file. */
-  peek: (path: string) => Promise<Project>
-  /** A chat changed in its file's turn (projects.changeInFile). */
-  change: (path: string, fn: (p: Project) => Project | null) => Promise<Project | null>
-  window: CliWindow
-  /** The brand an edit is in, as an export or a plan of it is. */
-  brandOf: (doc: EditDoc) => Promise<Brand>
-  /** What this brand has learned and never does, for the planner's request. */
-  learned: (brand: Brand) => Promise<{ preferences: string[]; never: NeverItem[]; habits: string[] }>
-  sounds: () => Promise<OwnSound[]>
-  hideJumps: () => boolean
-  cutouts: () => Promise<{ person: boolean; objects: boolean }>
-  realIcons: <T>(ops: T[]) => Promise<T[]>
-  dryRun: typeof DryRun
-  stills: (doc: EditDoc, looks: { label: string; at: number }[], brand: Brand | null) => Promise<(Still | null)[]>
-  /** The app's own export of an edit (cut-work renderEdit on the Mac's host); Claude writes the upload kit only when asked. */
-  exportEdit: (
-    doc: EditDoc,
-    opts: { quality: 'preview' | 'final'; uploadKit: boolean },
-    report: (stage: string, percent: number) => void
-  ) => Promise<Exported | { ok: false; message: string }>
-  /** Exports and other long work, kept between commands; made fresh when not given. */
-  jobs?: Jobs
-}
-
-/** What an export made. */
-export interface Exported {
-  ok: true
-  outputPath: string
-  width: number
-  height: number
-  durationSec: number
-  creditsPath: string | null
-  chaptersPath: string | null
-  /** An upload kit was written beside it. */
-  upload: boolean
-}
-
-type Progress = (stage: string, percent: number | null) => void
-
 /** The verbs, by name; each answers in words for Claude to read and, with --json, data a script can use. */
 export function cliVerbs(deps: VerbDeps): (req: CliRequest, progress: Progress) => Promise<CliAnswer> {
   const jobs = deps.jobs ?? cliJobs()
+  const footage = footageVerbs(deps, jobs)
+  const run = runVerb(deps, jobs)
   const verbs: Record<string, (args: Record<string, unknown>, progress: Progress) => Promise<CliAnswer>> = {
     status: () => status(deps),
     projects: () => projects(deps),
+    new: (a, p) => footage.create(a, p),
+    add: (a, p) => withChat(deps, a, (chat) => footage.add(chat, a, p)),
     show: (a) => withChat(deps, a, (chat) => show(deps, chat)),
     docs: (a) => docs(text(a.topic), deps.sounds),
     apply: (a, p) => withChat(deps, a, (chat) => apply(deps, chat, a, p)),
+    run: (a, p) => withChat(deps, a, (chat) => run(chat, a, p)),
     look: (a, p) => withChat(deps, a, (chat) => look(deps, chat, a, p)),
     undo: (a) => withChat(deps, a, (chat) => undo(deps, chat, a)),
     history: (a) => withChat(deps, a, (chat) => history(deps, chat)),
@@ -128,66 +73,6 @@ export function cliVerbs(deps: VerbDeps): (req: CliRequest, progress: Progress) 
   }
 }
 
-const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
-/** A running time as the app says one: 0:52, 12:04. */
-const runtime = (sec: number): string => {
-  const total = Math.max(0, Math.round(sec))
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
-}
-const num = (v: unknown): number | null => {
-  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN
-  return Number.isFinite(n) ? n : null
-}
-
-// ---------- Chats ----------
-
-/** A chat by its name, its id, its file, or the start of its name, when only one starts that way. */
-export function findChat(chats: ProjectSummary[], asked: string): ProjectSummary | string {
-  const q = asked.trim()
-  if (!q) return 'Name the chat: its name, as `cutalong projects` lists it, or its file.'
-  const lower = q.toLowerCase()
-  const exact = chats.filter((c) => c.path === q || c.id === q || c.name.toLowerCase() === lower)
-  if (exact.length === 1) return exact[0]
-  const starts = (exact.length ? exact : chats).filter((c) => c.name.toLowerCase().startsWith(lower))
-  if (starts.length === 1) return starts[0]
-  if (starts.length > 1)
-    return `More than one chat is called that: ${starts
-      .slice(0, 5)
-      .map((c) => `“${c.name}” (${c.path})`)
-      .join(', ')}. Give its file instead.`
-  return `There is no chat called “${q}”. \`cutalong projects\` lists them.`
-}
-
-async function withChat(
-  deps: VerbDeps,
-  args: Record<string, unknown>,
-  then: (chat: ProjectSummary) => Promise<CliAnswer>
-): Promise<CliAnswer> {
-  const found = findChat(await chats(deps), text(args.chat))
-  return typeof found === 'string' ? refuse(found, text(args.chat) ? EXIT.refused : EXIT.usage) : then(found)
-}
-
-/** The person's chats with an edit in them, newest first. */
-const chats = async (deps: VerbDeps): Promise<ProjectSummary[]> => (await deps.recent()).filter((c) => c.mode === 'cut')
-
-/**
- * A chat's edit as it is now: the window's while it is open there, else its file's. With one of its clips open in
- * the window, or the window between chats, the file holds the chat's own edit as it was last kept.
- */
-async function editOf(deps: VerbDeps, chat: ProjectSummary): Promise<{ doc: EditDoc | null; project: Project | null }> {
-  const open = await deps.window.open()
-  if (open?.path === chat.path) {
-    const taken = await deps.window.take(chat.path)
-    if (taken.open && taken.doc && !taken.clip) return { doc: taken.doc, project: null }
-    // Closed meanwhile: the hold the window put on it is let go at once, as nothing here writes.
-    if (!taken.open) await deps.window.release(chat.path).catch(() => undefined)
-  }
-  const project = await deps.peek(chat.path)
-  return { doc: project.edit ?? null, project }
-}
-
-const NO_EDIT = 'This chat has no edit yet: footage goes in through Cutalong first.'
-
 // ---------- status, projects ----------
 
 async function status(deps: VerbDeps): Promise<CliAnswer> {
@@ -203,7 +88,7 @@ async function status(deps: VerbDeps): Promise<CliAnswer> {
 
 async function projects(deps: VerbDeps): Promise<CliAnswer> {
   const list = await chats(deps)
-  if (list.length === 0) return { ok: true, text: 'There are no chats yet. Start one in Cutalong with some footage.', data: [] }
+  if (list.length === 0) return { ok: true, text: 'There are no chats yet. Start one with `cutalong new <files or a folder>`.', data: [] }
   const rows = list.map((c) => `${c.name}\t${c.openedAt.slice(0, 10)}\t${c.path}`)
   return {
     ok: true,
@@ -263,7 +148,14 @@ export function jumpsLine(punchJumps: boolean | undefined, hideJumps: boolean): 
 /** Why each of Cutalong's commands is left to its own verb, or to the window. */
 const COMMAND_INSTEAD: Record<string, string> = {
   undo: 'Use `cutalong undo`.',
-  export: 'Use `cutalong export`.'
+  export: 'Use `cutalong export`.',
+  run: 'Use `cutalong run "<chat>" <command>`.',
+  length: 'Use `cutalong run "<chat>" length <what>`.',
+  brand: 'Use `cutalong run "<chat>" brand`.',
+  'music-track': 'Use `cutalong run "<chat>" music <file or name>`.',
+  take: 'Swap the take yourself: remove or strike the one that plays, and insert the other’s words.',
+  'bring-back': 'Bring the words back yourself, with an insert op.',
+  clipping: 'Make each clip a chat of its own: `cutalong new` on the recording, then cut it down to the moment.'
 }
 
 interface Problem {
@@ -306,7 +198,7 @@ async function apply(deps: VerbDeps, chat: ProjectSummary, args: Record<string, 
   for (const [i, op] of read.ops.entries()) {
     const at = rest[read.at[i]].at
     if (isPlanCommand(op)) {
-      problems.push({ at, op: op.op, reason: `This is one of Cutalong's commands, which the command doesn't run. ${COMMAND_INSTEAD[op.op] ?? 'Ask for it in Cutalong.'}` })
+      problems.push({ at, op: op.op, reason: `This is one of Cutalong's commands, not a change to the edit. ${COMMAND_INSTEAD[op.op] ?? 'Ask for it in Cutalong.'}` })
       continue
     }
     if (isDesign(op) && !(op as unknown as DesignOp).layers?.length) {
@@ -319,13 +211,10 @@ async function apply(deps: VerbDeps, chat: ProjectSummary, args: Record<string, 
   if (ops.length === 0 && jumps.length === 0) return refuse(['Nothing to apply.', ...problemLines(problems)].join('\n'))
 
   progress('Reading the edit', null)
-  const taken = await deps.window.take(chat.path)
-  const held = !taken.open
-  try {
-    if (taken.open && taken.busy) return refuse(taken.busy)
-    const project = taken.open ? null : await deps.peek(chat.path)
-    const doc = taken.open ? taken.doc : (project?.edit ?? null)
-    if (!doc) return refuse(NO_EDIT)
+  let answer: CliAnswer = refuse('Nothing changed in the edit.')
+  /** The edit before and after, for stills of the change once it is kept. */
+  let change: { before: EditDoc; after: EditDoc; applied: Op[]; brand: Brand } | null = null
+  const kept = await changeEdit(deps, chat, async (doc) => {
     const now = currentVersion(doc).n
     if (now !== base)
       return refuse(`The edit is at version ${now} now, not ${base}: it changed since it was read. Run \`cutalong show\` again and write the ops against version ${now}.`)
@@ -364,35 +253,22 @@ async function apply(deps: VerbDeps, chat: ProjectSummary, args: Record<string, 
       [`${verb} version ${made.n} of “${chat.name}”: ${made.summary}`, addedLine, neverLine, ...problemLines(problems)].filter(Boolean).join('\n')
     if (args.dryRun === true) return { ok: true, text: report('Would make'), data: { version: made.n, problems, dryRun: true } }
 
-    const line = `Claude Code made v${made.n}. ${made.summary}`
+    answer = { ok: true, text: report('Made'), data: { version: made.n, summary: made.summary, problems } }
+    change = { before: doc, after: made.next, applied: made.applied, brand }
     progress('Keeping the new version', null)
-    if (taken.open) {
-      const why = await deps.window.put(chat.path, made.next, line)
-      if (why) return refuse(why)
-    } else {
-      const written = await deps.change(chat.path, (p) => {
-        // The edit read above is still the file's: anything saved since means reading it again.
-        if (!p.edit || currentVersion(p.edit).n !== now || p.edit.id !== doc.id) return null
-        const said: ChatMessage = { id: randomUUID(), role: 'assistant', text: line }
-        return { ...withDoc(p, made.next), chat: [...(p.chat ?? []), said] }
-      })
-      if (!written) return refuse('The chat changed while the edit was being made. Run `cutalong show` again.')
-      deps.window.changed(chat.path)
-    }
-    const files = args.look === true ? await stillsOfChange(deps, doc, made.next, made.applied, brand, progress) : []
-    const nothingToSee =
-      args.look === true && files.length === 0
-        ? `No graphics or camera moves were added, so there are no stills of them; \`cutalong look "${chat.name}" --at b3,w12\` draws any moment.`
-        : ''
-    return {
-      ok: true,
-      text: [report('Made'), ...files.map((f) => `Still: ${f.name}`), nothingToSee].filter(Boolean).join('\n'),
-      data: { version: made.n, summary: made.summary, problems },
-      ...(files.length ? { files } : {})
-    }
-  } finally {
-    // Let go of the chat; a window that has gone meanwhile has let go of it already.
-    if (held) await deps.window.release(chat.path).catch(() => undefined)
+    return { next: made.next, line: `Claude Code made v${made.n}. ${made.summary}` }
+  })
+  if (!kept.kept) return kept.answer
+  if (args.look !== true || !change || !answer.ok) return answer
+  const { before, after, applied, brand } = change as { before: EditDoc; after: EditDoc; applied: Op[]; brand: Brand }
+  const files = await stillsOfChange(deps, before, after, applied, brand, progress)
+  const nothingToSee = files.length === 0
+    ? `No graphics or camera moves were added, so there are no stills of them; \`cutalong look "${chat.name}" --at b3,w12\` draws any moment.`
+    : ''
+  return {
+    ...answer,
+    text: [answer.text, ...files.map((f) => `Still: ${f.name}`), nothingToSee].filter(Boolean).join('\n'),
+    ...(files.length ? { files } : {})
   }
 }
 
@@ -471,11 +347,8 @@ async function look(deps: VerbDeps, chat: ProjectSummary, args: Record<string, u
 // ---------- undo and history ----------
 
 async function undo(deps: VerbDeps, chat: ProjectSummary, args: Record<string, unknown>): Promise<CliAnswer> {
-  const taken = await deps.window.take(chat.path)
-  try {
-    if (taken.open && taken.busy) return refuse(taken.busy)
-    const doc = taken.open ? taken.doc : ((await deps.peek(chat.path)).edit ?? null)
-    if (!doc) return refuse(NO_EDIT)
+  let answer: CliAnswer = refuse('Nothing changed in the edit.')
+  const kept = await changeEdit(deps, chat, (doc) => {
     const now = currentVersion(doc).n
     const base = num(args.base)
     if (base !== null && base !== now) return refuse(`The edit is at version ${now} now, not ${base}. Run \`cutalong history\` again.`)
@@ -483,22 +356,10 @@ async function undo(deps: VerbDeps, chat: ProjectSummary, args: Record<string, u
     if (to === null) return refuse('There is nothing to undo: this is the first version.')
     const next = restore(doc, to)
     const n = currentVersion(next).n
-    const line = `Claude Code went back to v${to} (now v${n}).`
-    if (taken.open) {
-      const why = await deps.window.put(chat.path, next, line)
-      if (why) return refuse(why)
-    } else {
-      const written = await deps.change(chat.path, (p) => {
-        if (!p.edit || currentVersion(p.edit).n !== now || p.edit.id !== doc.id) return null
-        return { ...withDoc(p, next), chat: [...(p.chat ?? []), { id: randomUUID(), role: 'assistant', text: line }] }
-      })
-      if (!written) return refuse('The chat changed meanwhile. Run `cutalong history` again.')
-      deps.window.changed(chat.path)
-    }
-    return { ok: true, text: `Back to version ${to}, as version ${n}.`, data: { version: n, restores: to } }
-  } finally {
-    if (!taken.open) await deps.window.release(chat.path).catch(() => undefined)
-  }
+    answer = { ok: true, text: `Back to version ${to}, as version ${n}.`, data: { version: n, restores: to } }
+    return { next, line: `Claude Code went back to v${to} (now v${n}).` }
+  })
+  return kept.kept ? answer : kept.answer
 }
 
 async function history(deps: VerbDeps, chat: ProjectSummary): Promise<CliAnswer> {
@@ -513,21 +374,6 @@ async function history(deps: VerbDeps, chat: ProjectSummary): Promise<CliAnswer>
 }
 
 // ---------- export, wait and jobs ----------
-
-/** How long a command waits on long work before it hands back the job to wait for: inside Claude Code's two minutes. */
-export const WAIT_SEC = 100
-const MAX_WAIT_SEC = 540
-
-const waitMs = (v: unknown): number => {
-  const n = num(v)
-  return Math.round(Math.min(MAX_WAIT_SEC, Math.max(0, n ?? WAIT_SEC)) * 1000)
-}
-
-const stillGoing = (job: Job): CliAnswer => ({
-  ok: true,
-  text: `Still ${job.what === 'export' ? 'exporting' : 'working on'} “${job.chat}”: ${job.stage}${job.percent !== null ? `, ${Math.round(job.percent)}%` : ''}. It carries on in Cutalong; run \`cutalong wait ${job.id}\` to wait for it.`,
-  data: { job: job.id, done: false, stage: job.stage, percent: job.percent }
-})
 
 /**
  * Exports the edit as Cutalong's Export does, the same file in the same place (a preview with --preview), as a job
@@ -559,20 +405,15 @@ async function exportChat(deps: VerbDeps, jobs: Jobs, chat: ProjectSummary, args
     }
   })
   progress(`Exporting version ${n} as job ${job.id}`, null)
-  const answer = await jobs.wait(job.id, waitMs(args.wait), progress)
-  return answer ? withJob(answer, job.id) : stillGoing(job)
+  return answerOf(jobs, job, args.wait, progress)
 }
-
-const withJob = (a: CliAnswer, id: string): CliAnswer =>
-  a.ok && a.data && typeof a.data === 'object' ? { ...a, data: { ...(a.data as object), job: id } } : a
 
 /** Waits on a job (the newest, when none is named) for what it came to. */
 async function waitFor(jobs: Jobs, args: Record<string, unknown>, progress: Progress): Promise<CliAnswer> {
   const asked = text(args.job)
   const job = asked ? jobs.get(asked) : jobs.list()[0]
   if (!job) return refuse(asked ? `There is no job “${asked}”. \`cutalong jobs\` lists them.` : 'Nothing has been started from Claude Code yet.', EXIT.usage)
-  const answer = await jobs.wait(job.id, waitMs(args.wait), progress)
-  return answer ? withJob(answer, job.id) : stillGoing(job)
+  return answerOf(jobs, job, args.wait, progress)
 }
 
 function jobsNow(jobs: Jobs): CliAnswer {

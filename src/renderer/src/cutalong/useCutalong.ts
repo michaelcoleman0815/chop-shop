@@ -7,7 +7,6 @@ import {
   assetsInCut,
   beatAt,
   beatWords,
-  commit,
   currentCut,
   currentVersion,
   filledIn,
@@ -34,8 +33,7 @@ import {
   type BedTrack,
   type EditDoc,
   type Note,
-  type Op,
-  type Source
+  type Op
 } from '../../../shared/edit'
 import {
   beatForAsset,
@@ -55,6 +53,8 @@ import {
   findPreset,
   finishFor,
   finishOps,
+  landing,
+  trackOp,
   withBed,
   changeOps,
   SECTION_STEP_DB,
@@ -122,7 +122,6 @@ import {
   neverFinishNote,
   neverLeftOut,
   neverSaid,
-  neverStrip,
   stripDoc,
   type NeverItem,
   type NeverSaid
@@ -131,6 +130,8 @@ import { uploadReply } from './upload-reply'
 import { findMotionCommand, motionCommandEntries, planMotionCommand, type MotionChange } from '../../../shared/motion'
 import { findFxCommand, fxCommandEntries, planFxCommand } from '../../../shared/fx'
 import { versionOf } from '../../../shared/plan/version'
+import { describeLined, footageRuns, intakeNotes, listOf, profileFor, takesFound } from '../../../shared/plan/intake'
+import { planBrand, planPreset } from '../../../shared/plan/styles'
 import {
   bringBack,
   DEFAULT_PROFILE,
@@ -140,9 +141,6 @@ import {
   topicName,
   type LengthAsk,
   profileById,
-  styleForProfile,
-  suggestProfile,
-  type CuttingProfile,
   planTakes,
   switchedSentence,
   takesOf,
@@ -168,7 +166,16 @@ import {
   type PlanQuote
 } from '../../../shared/setup'
 import type { PlannedCommand } from '../../../shared/plan/commands'
-import { GAMING_KIT_NAMES, joinViews, planFriends, planPovs, readPovWords, type GamingKit, type PovAsk } from '../../../shared/pov'
+import {
+  GAMING_KIT_NAMES,
+  joinSession as joinViewsHeard,
+  planFriends,
+  planPovs,
+  readPovWords,
+  type GamingKit,
+  type LinedView,
+  type PovAsk
+} from '../../../shared/pov'
 import { carrySteps, composeReply, Gathered, runCommandStep, type CommandRunners } from './carry'
 import { useClipping } from './useClipping'
 import { useLearn } from './useLearn'
@@ -524,27 +531,6 @@ const NOT_TRANSCRIBED = /I couldn't transcribe [^,]+, so it is one long beat for
 
 /** The actions that change the edit or bring something into it: they wait for a working key. */
 const CHANGES: ReadonlySet<Action['kind']> = new Set(['plan', 'use-style', 'strip-never', 'add-clip', 'add-icon', 'sign-in', 'add-broll', 'broll-web'])
-
-/** "a", "a and b", "a, b and c". */
-function listOf(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? ''
-  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
-}
-
-/** Where the better sound went, in one sentence with the numbers. */
-function describeLined(lined: { name: string; sound: string; offsetSec: number }[]): string | null {
-  if (lined.length === 0) return null
-  if (lined.length === 1) {
-    const l = lined[0]
-    const at =
-      l.offsetSec >= 0
-        ? `${l.offsetSec.toFixed(2)} s into ${l.sound}`
-        : `${(-l.offsetSec).toFixed(2)} s before ${l.sound} starts`
-    return `The sound is from ${l.sound}, lined up by ear: ${l.name} starts ${at}.`
-  }
-  const sounds = [...new Set(lined.map((l) => l.sound))]
-  return `The sound is from ${listOf(sounds)}, lined up by ear under all ${lined.length} clips.`
-}
 
 /** The first words of a beat, to name a moment the way the person would. */
 function momentOf(doc: EditDoc, beatId: string): string | null {
@@ -1388,19 +1374,15 @@ export function useCutalong() {
       setMediaUrl(r.mediaUrl)
       const unheard = (r.untranscribed?.length ?? 0) > 0 && r.doc.words.length === 0
       untranscribedDoc.current = unheard ? r.doc.id : null
-      const resolved = resolveCut(currentCut(r.doc), r.doc.words, r.doc.sources)
-      const beats = currentCut(r.doc).beats.length
       const one = talking.length === 1
       const what = one ? talking[0].name : `The ${talking.length} clips`
       const found = takesFound(r.doc)
-      const suggested = brandNow().niche ? null : suggestProfile(r.doc.words)
+      const runs = footageRuns(r.doc, talking.map((f) => f.name))
       const text = unheard
         ? readingAgain.current
           ? `I still couldn't transcribe ${one ? what : 'them'}.${heldAsk.current ? ` ${WAITS}` : ''}`
-          : `${what} ${one ? 'runs' : 'run'} ${clock(resolved.durationSec)}, but I couldn't transcribe ${one ? 'it' : 'them'}, so there is nothing to cut by yet.`
-        : r.doc.words.length > 0
-          ? `Got it. ${what} ${one ? 'runs' : 'run'} ${clock(resolved.durationSec)}: ${r.doc.words.length} words in ${beats} beats.${found ? ` ${found}` : ''}`
-          : `Got it. ${what} ${one ? 'runs' : 'run'} ${clock(resolved.durationSec)}.`
+          : `${runs.replace(/\.$/, '')}, but I couldn't transcribe ${one ? 'it' : 'them'}, so there is nothing to cut by yet.`
+        : `Got it. ${runs}${r.doc.words.length > 0 && found ? ` ${found}` : ''}`
       const actions: Action[] = unheard
         ? [TRANSCRIBE_AGAIN, { kind: 'open-editor', label: 'Open the editor' }]
         : [{ kind: 'open-editor', label: 'Open the editor', primary: !studyRef.current && !found }]
@@ -1414,18 +1396,7 @@ export function useCutalong() {
       }
       if (studyRef.current && !unheard)
         actions.unshift({ kind: 'use-style', label: 'Cut it like the video you sent', primary: true })
-      const noticed = [
-        describeLined(r.lined ?? []) ?? '',
-        r.notice ?? '',
-        r.intake?.sentence ?? '',
-        suggested && suggested.profile.id !== DEFAULT_PROFILE.id
-          ? `It sounds like a ${suggested.profile.name.toLowerCase()} video, so I'll cut it as one.`
-          : '',
-        // Clips of another shape than the frame, shown whole on a blurred copy (edit/fill).
-        fillNotice([], filledIn(r.doc), fillMode(currentCut(r.doc))) ?? ''
-      ]
-        .filter(Boolean)
-        .join(' ')
+      const noticed = intakeNotes(r.doc, r, brandNow().niche)
       patch(id, {
         progress: null,
         text,
@@ -3404,35 +3375,8 @@ export function useCutalong() {
     [applyAsVersion, brandNow, neverOf, push]
   )
 
-  /**
-   * What putting a brand on the edit changes, as ops for one version: the
-   * edit names the brand, gets its look (/brand) when `look` is set, and
-   * loses whatever is on that brand's never list.
-   */
-  const brandPlan = useCallback(
-    (d: EditDoc, target: Brand, look: boolean) => {
-      const ops: Op[] = [{ op: 'brand', id: target.id }]
-      const context = { words: d.words, sources: d.sources, assets: d.assets }
-      let cut = applyOps(currentCut(d), ops, context).cut
-      const preset = look ? brandPreset(target) : null
-      let open: string[] = []
-      let takes: ReturnType<typeof planStyle>['takes'] = null
-      if (preset) {
-        const profile = profileFor(d, target.niche)
-        const plan = planStyle(d, styleForProfile('brand', preset.style, profile), cut, {
-          thresholds: profile.takes ?? undefined
-        })
-        ops.push(...plan.ops)
-        cut = applyOps(cut, plan.ops, context).cut
-        open = plan.open
-        takes = plan.takes
-      }
-      const strip = neverStrip(cut, neverOf(target.id), { assets: d.assets, words: d.words, sources: d.sources })
-      ops.push(...strip.ops)
-      return { ops, open, takes, stripped: strip.items, preset }
-    },
-    [neverOf]
-  )
+  /** What putting a brand on the edit changes (shared/plan/styles): its look when `look` is set, and its never list kept. */
+  const brandPlan = useCallback((d: EditDoc, target: Brand, look: boolean) => planBrand(d, target, neverOf(target.id), look), [neverOf])
 
   /** /brand: the chat's brand on the edit, as a version. `look` is false for a brand that keeps off new edits. */
   const brandCommand = useCallback(
@@ -3968,11 +3912,7 @@ export function useCutalong() {
         say(`Drop some footage and I'll run /${command} on it.`)
         return
       }
-      // The edit's own profile, then the brand's niche, then what the words suggest.
-      const profile = profileFor(d, brandNow().niche)
-      const plan = planStyle(d, styleForProfile(command, preset.style, profile), currentCut(d), {
-        thresholds: profile.takes ?? undefined
-      })
+      const plan = planPreset(d, preset, brandNow().niche)
       const lead = plan.takes ? { text: plan.takes.summary, ops: plan.takes.opCount } : undefined
       const done = applyAsVersion(plan.ops, `${preset.title} is on.`, command, lead)
       rememberVersion(docRef.current, { command }, done?.n ?? null)
@@ -4629,47 +4569,21 @@ export function useCutalong() {
     return (docRef.current?.words.length ?? 0) > 0
   }
 
-  /**
-   * The other players' views of one session, once the edit is made from the
-   * person's own: each a camera of it at its line-up, heard on its clock
-   * (main: pov:listen), and the edit made one timeline of the whole session
-   * that stays on theirs and cuts to the others for their reactions, with
-   * everyone at once where everyone reacts (shared/pov) — one version. A view
-   * whose line-up is unsure is in, heard and ready, but not cut to until the
-   * person checks it (main/session-povs says so).
-   */
+  /** The other players' views of one session, joined to the edit made from the person's own (shared/pov/join), as one version. */
   const joinSession = useCallback(
-    async (povs: { path: string; offsetSec: number; sure?: boolean; camera: Omit<Source, 'id'> }[]): Promise<void> => {
+    async (povs: LinedView[]): Promise<void> => {
       const d = docRef.current
       if (!d || povs.length === 0) return
-      const joined = joinViews(d, povs)
-      let next = joined.doc
-      const lines = joined.ops
-      if (lines.length === 0) return
       const id = push({ role: 'assistant', text: '', progress: { stage: 'Listening to the other views', percent: 0 } })
       const off = api.onCutProgress((p) => patch(id, { progress: p }))
-      const lined = commit(next, lines, 'The other players’ views are lined up with yours.').doc
-      const heard = await api.listenPovs({ doc: lined }).catch(() => null)
+      const joined = await joinViewsHeard(d, povs, (lined) => api.listenPovs({ doc: lined }))
       off()
-      const maps = heard && heard.ok ? heard.maps : {}
-      // Where each player's camera sits, for a friends' edit to put it in a corner.
-      const layouts = heard && heard.ok ? (heard.layouts ?? {}) : {}
-      next = {
-        ...next,
-        sources: next.sources.map((s) => (layouts[s.id] ? { ...s, layout: layouts[s.id] } : s)),
-        audio: { ...(next.audio ?? {}), ...maps }
+      if (!joined) {
+        setMessages((ms) => ms.filter((m) => m.id !== id))
+        return
       }
-      setDoc(next)
-      const sure = next.sources.filter((s) => povs.some((p) => p.path === s.path && p.sure !== false)).map((s) => s.id)
-      const ask: PovAsk = sure.length ? { mode: 'reactions', everyone: true, fill: true, only: sure } : { mode: 'mine', fill: true }
-      const plan = planPovs({ ...lined, sources: next.sources, audio: next.audio }, ask)
-      const ops = 'ops' in plan ? [...lines, ...plan.ops] : lines
-      const said =
-        'ops' in plan
-          ? plan.summary
-          : `The other players’ views are lined up with yours, but I couldn’t hear them${
-              heard && !heard.ok ? `: ${heard.message}` : ''
-            }, so it stays on yours.`
+      const { ops, said } = joined
+      setDoc(joined.doc)
       const done = applyAsVersion(ops, said, undefined, { text: said, ops: ops.length })
       patch(id, {
         progress: null,
@@ -5682,33 +5596,11 @@ function bedTrack(op: Op, path: string, bodySec: number | null): BedTrack {
   }
 }
 
-/**
- * A bed that has to land at once (the steady bed of presets/finish) starts where its track plays at full level, past
- * an intro that swells in, so the hook lands on the music.
- */
-function landing(op: Op, bodySec: number | null, steady: boolean): Op {
-  if (!steady || bodySec === null || op.op !== 'music' || !op.set) return op
-  return { ...op, set: { ...op.set, inSec: bodySec } }
-}
-
 /** A track as a music bed: its length, loudness and beats, read once, or why it could not be read. */
 async function musicBed(path: string): Promise<{ op: Op; bodySec: number | null } | { say: string }> {
   const read = await api.analyzeMusic(path)
   if (!read.ok) return { say: read.message }
-  const f = read.facts
-  return {
-    bodySec: f.bodySec ?? null,
-    op: {
-      op: 'music',
-      set: {
-        path,
-        durationSec: f.durationSec,
-        ...(f.lufs !== null ? { lufs: f.lufs } : {}),
-        ...(f.bpm !== null ? { bpm: f.bpm } : {}),
-        beats: f.beats
-      }
-    }
-  }
+  return { op: trackOp(path, read.facts), bodySec: read.facts.bodySec ?? null }
 }
 
 /** Commands that act on the beats of a stretch picked on the strip; any other goes on the whole video. */
@@ -5777,26 +5669,6 @@ function acrossPicked(ops: Op[], beat: string | null, picked: string[] | null): 
 function leadWith(name: string, said: string): string {
   const rest = /^[A-Z][a-z]/.test(said) && !/^I\b/.test(said) ? said.charAt(0).toLowerCase() + said.slice(1) : said
   return `${name.charAt(0).toUpperCase()}${name.slice(1)}, ${rest}`
-}
-
-/** The profile an edit is cut with: its own, the brand's niche, what its words suggest, or a talking head. */
-function profileFor(doc: EditDoc, niche: string): CuttingProfile {
-  return profileById(doc.profile) ?? profileById(niche) ?? suggestProfile(doc.words)?.profile ?? DEFAULT_PROFILE
-}
-
-/**
- * The takes found in a fresh recording, in a sentence for the first reply:
- * "I found 14 lines said more than once and 9 false starts." Empty when none.
- */
-function takesFound(doc: EditDoc): string {
-  const analyses = takesOf(doc)
-  const lines = analyses.reduce((n, a) => n + a.groups.length, 0)
-  const starts = analyses.reduce((n, a) => n + a.restarts.length, 0)
-  if (lines === 0 && starts === 0) return ''
-  const parts: string[] = []
-  if (lines > 0) parts.push(lines === 1 ? 'one line said more than once' : `${lines} lines said more than once`)
-  if (starts > 0) parts.push(starts === 1 ? 'one false start' : `${starts} false starts`)
-  return `I found ${parts.join(' and ')}.`
 }
 
 export type Cutalong = ReturnType<typeof useCutalong>

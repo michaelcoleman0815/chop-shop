@@ -75,9 +75,11 @@ import {
   subjectFrom,
   type Subject,
   EditDocSchema,
+  type EditDoc,
   type Note,
   type Op
 } from '../shared/edit'
+import type { Heard } from '../shared/pov'
 import {
   BUILT_IN_PRESETS,
   describeStyle,
@@ -227,6 +229,93 @@ async function withReadings(asset: NewAsset): Promise<NewAsset> {
   await fs.mkdir(dir, { recursive: true })
   const cutout = await liftPicture(asset.path, { out: cutoutPathFor(asset.path, dir) })
   return cutout ? { ...read, cutout } : read
+}
+
+/** What brings material in: this computer's tools, and the edit's own folder to keep it in. */
+function assetTools(docId: string): AssetTools {
+  return {
+    ffmpeg: FFMPEG_PATH,
+    ytdlp: YTDLP_PATH(),
+    dir: join(app.getPath('videos'), 'Cutalong', 'Assets', docId.replace(/[^\w-]/g, '') || 'loose'),
+    signInFrom: getSettings().videoSignIn ?? null
+  }
+}
+
+/** A file of the person's as an edit's material: footage, a picture with its readings, or a sound. */
+export async function bringIn(docId: string, path: string): Promise<NewAsset> {
+  const asset = await importFile(path, assetTools(docId))
+  return asset.kind === 'image' ? withReadings(asset) : asset
+}
+
+/**
+ * Where the speaker is through each recording, for following them into a narrower frame: the faces the face finder
+ * sees, twice a second.
+ */
+export async function findSubjects(
+  sources: { id: string; path: string; durationSec: number }[]
+): Promise<{ ok: true; subjects: Record<string, Subject> } | { ok: false; finder: boolean; message: string }> {
+  const subjects: Record<string, Subject> = {}
+  try {
+    for (const s of sources) subjects[s.id] = subjectFrom(await detectFaces(s.path, 0, s.durationSec, 2), s.durationSec, 2)
+    return { ok: true, subjects }
+  } catch (err) {
+    return { ok: false, finder: hasFaceFinder(), message: message(err) }
+  }
+}
+
+/**
+ * Each other player's view of a session, heard on the person's own clock
+ * (session-povs: hearViews), so whose voice, laugh or bang each moment is
+ * can be told (shared/pov/choose).
+ */
+export async function listenToViews(doc: EditDoc, progress: (stage: string, percent: number) => void): Promise<Heard> {
+  try {
+    const maps = await hearViews(doc, progress)
+    // Where each player's camera sits in their recording, for a friends' edit to put it in a corner.
+    const layouts: Record<string, StreamLayout> = {}
+    if (hasFaceFinder()) {
+      const views = new Set((currentCut(doc).angles ?? []).flatMap((a) => [a.source, a.of]))
+      for (const s of doc.sources) {
+        if (!views.has(s.id) || s.layout || !(s.width > 0)) continue
+        progress(`Finding the camera in ${basename(s.path)}`, 100)
+        const found = await findLayout(s.path, 0, s.durationSec).catch(() => null)
+        if (found?.cam) layouts[s.id] = found
+      }
+    }
+    return { ok: true, maps, layouts }
+  } catch (err) {
+    return { ok: false, message: message(err) }
+  }
+}
+
+/** Another camera's recording of the same take, lined up by ear with the recording it is of. */
+export async function lineUpCamera(path: string, of: string) {
+  try {
+    const meta = await probe(path)
+    const color = meta.facts?.color
+    let offset: Offset | null = null
+    if (meta.facts?.audio) {
+      const mine = await loudnessEnvelope(FFMPEG_PATH, of)
+      offset = estimateOffset(mine, await loudnessEnvelope(FFMPEG_PATH, path))
+    }
+    const sure = offset !== null && trustworthy(offset)
+    return {
+      ok: true as const,
+      camera: {
+        path,
+        durationSec: meta.durationSec,
+        width: meta.width,
+        height: meta.height,
+        fps: meta.fps > 0 ? meta.fps : 30,
+        ...(color && color !== 'sdr' ? { color } : {})
+      },
+      offsetSec: sure && offset ? offset.offsetSec : 0,
+      sure,
+      hasSound: !!meta.facts?.audio
+    }
+  } catch (err) {
+    return { ok: false as const, message: message(err) }
+  }
 }
 
 export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: string) => string }): void {
@@ -381,44 +470,14 @@ export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: stri
    * YuNet on Windows), twice a second. Without one, the reply says so and
    * framing by hand still works.
    */
-  ipcMain.handle('reframe:find', async (_e, req: { sources: { id: string; path: string; durationSec: number }[] }) => {
-    const subjects: Record<string, Subject> = {}
-    try {
-      for (const s of req.sources) {
-        const samples = await detectFaces(s.path, 0, s.durationSec, 2)
-        subjects[s.id] = subjectFrom(samples, s.durationSec, 2)
-      }
-      return { ok: true as const, subjects }
-    } catch (err) {
-      return { ok: false as const, finder: hasFaceFinder(), message: message(err) }
-    }
-  })
+  ipcMain.handle('reframe:find', (_e, req: { sources: { id: string; path: string; durationSec: number }[] }) =>
+    findSubjects(req.sources)
+  )
 
-  /**
-   * Each other player's view of a session, heard on the person's own clock
-   * (session-povs: hearViews), so whose voice, laugh or bang each moment is
-   * can be told (shared/pov/choose).
-   */
   ipcMain.handle('pov:listen', async (e, req: { doc: unknown }) => {
     const parsed = EditDocSchema.safeParse(req.doc)
     if (!parsed.success) return { ok: false as const, message: 'The edit could not be read.' }
-    try {
-      const maps = await hearViews(parsed.data, (stage, percent) => deps.send(e.sender, 'cut:progress', { stage, percent }))
-      // Where each player's camera sits in their recording, for a friends' edit to put it in a corner.
-      const layouts: Record<string, StreamLayout> = {}
-      if (hasFaceFinder()) {
-        const views = new Set((currentCut(parsed.data).angles ?? []).flatMap((a) => [a.source, a.of]))
-        for (const s of parsed.data.sources) {
-          if (!views.has(s.id) || s.layout || !(s.width > 0)) continue
-          deps.send(e.sender, 'cut:progress', { stage: `Finding the camera in ${basename(s.path)}`, percent: 100 })
-          const found = await findLayout(s.path, 0, s.durationSec).catch(() => null)
-          if (found?.cam) layouts[s.id] = found
-        }
-      }
-      return { ok: true as const, maps, layouts }
-    } catch (err) {
-      return { ok: false as const, message: message(err) }
-    }
+    return listenToViews(parsed.data, (stage, percent) => deps.send(e.sender, 'cut:progress', { stage, percent }))
   })
 
   ipcMain.handle('angle:choose', async () => {
@@ -430,34 +489,7 @@ export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: stri
     return res.canceled ? null : (res.filePaths[0] ?? null)
   })
 
-  ipcMain.handle('angle:line', async (_e, req: { path: string; of: string }) => {
-    try {
-      const meta = await probe(req.path)
-      const color = meta.facts?.color
-      let offset: Offset | null = null
-      if (meta.facts?.audio) {
-        const mine = await loudnessEnvelope(FFMPEG_PATH, req.of)
-        offset = estimateOffset(mine, await loudnessEnvelope(FFMPEG_PATH, req.path))
-      }
-      const sure = offset !== null && trustworthy(offset)
-      return {
-        ok: true as const,
-        camera: {
-          path: req.path,
-          durationSec: meta.durationSec,
-          width: meta.width,
-          height: meta.height,
-          fps: meta.fps > 0 ? meta.fps : 30,
-          ...(color && color !== 'sdr' ? { color } : {})
-        },
-        offsetSec: sure && offset ? offset.offsetSec : 0,
-        sure,
-        hasSound: !!meta.facts?.audio
-      }
-    } catch (err) {
-      return { ok: false as const, message: message(err) }
-    }
-  })
+  ipcMain.handle('angle:line', (_e, req: { path: string; of: string }) => lineUpCamera(req.path, req.of))
 
   // A clip from /clipping exports under its own title (name), with no version number on it.
   ipcMain.handle('cut:render', (e, req: { doc: unknown; quality: 'preview' | 'final'; name?: string }) =>
@@ -755,12 +787,7 @@ export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: stri
   // Material for an edit: files, image links, excerpts of videos at links,
   // search results to pick B-roll from, and icons the renderer drew. All of it
   // is kept on this computer, in the edit's own assets folder.
-  const tools = (docId: string): AssetTools => ({
-    ffmpeg: FFMPEG_PATH,
-    ytdlp: YTDLP_PATH(),
-    dir: join(app.getPath('videos'), 'Cutalong', 'Assets', docId.replace(/[^\w-]/g, '') || 'loose'),
-    signInFrom: getSettings().videoSignIn ?? null
-  })
+  const tools = assetTools
   const needsYtdlp = (): void => {
     if (!existsSync(YTDLP_PATH()))
       throw new Error(`yt-dlp is missing from this build. Run ${helperScript('fetch-ytdlp')}.`)
@@ -768,9 +795,9 @@ export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: stri
 
   ipcMain.handle('assets:add', async (e, req: { docId: string; path?: string; url?: string; range?: Range | null }) => {
     try {
+      if (req.path) return { ok: true as const, asset: await bringIn(req.docId, req.path) }
       let asset: NewAsset
-      if (req.path) asset = await importFile(req.path, tools(req.docId))
-      else if (req.url && isImageUrl(req.url)) asset = await fetchImage(req.url, tools(req.docId))
+      if (req.url && isImageUrl(req.url)) asset = await fetchImage(req.url, tools(req.docId))
       else if (req.url) {
         needsYtdlp()
         asset = await fetchExcerpt(req.url, req.range ?? null, tools(req.docId), (p) =>

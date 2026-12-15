@@ -34,11 +34,7 @@ export function findLink(text: string): string | null {
   return m ? m[0].replace(/[).,]+$/, '') : null
 }
 
-const VIDEO_EXT = /\.(mp4|mov|m4v|mkv|webm|avi|mts|m2ts)$/i
-
-export function isVideoFile(name: string): boolean {
-  return VIDEO_EXT.test(name)
-}
+export { isAudioFile, isVideoFile } from '../../../shared/assets'
 
 /** Initials for the avatar: "michaelcoleman" gives "M". */
 export function initials(name: string): string {
@@ -47,13 +43,6 @@ export function initials(name: string): string {
     .split(/[\s._-]+/)
     .filter(Boolean)
   return (parts[0]?.[0] ?? 'Y').toUpperCase() + (parts[1]?.[0] ?? '').toUpperCase()
-}
-
-const AUDIO_EXT = /\.(wav|mp3|m4a|aac|flac|aif|aiff|ogg|opus|caf)$/i
-
-/** A recording with sound and no picture, like a mic or recorder file. */
-export function isAudioFile(name: string): boolean {
-  return AUDIO_EXT.test(name)
 }
 
 /** How long something has been running, with its units spaced as the rest of the app writes them: "12 s", "9 min 4 s", "1 h 2 min". */

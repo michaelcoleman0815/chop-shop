@@ -10,7 +10,7 @@ import type { CliAnswer } from '../shared/cli/protocol'
 
 export interface Job {
   id: string
-  /** What it is ("export"), and the chat it is for. */
+  /** What it is ("export", "new", "add" or "run"), and the chat it is for. */
   what: string
   chat: string
   startedAt: number
@@ -87,4 +87,31 @@ export function cliJobs(now: () => number = Date.now): Jobs {
       }
     }
   }
+}
+
+/** How long a command waits on long work before it hands back the job to wait for: inside Claude Code's two minutes. */
+export const WAIT_SEC = 100
+const MAX_WAIT_SEC = 540
+
+export const waitMs = (v: unknown): number => {
+  const n = v === undefined || v === null || v === '' ? NaN : Number(v)
+  return Math.round(Math.min(MAX_WAIT_SEC, Math.max(0, Number.isFinite(n) ? n : WAIT_SEC)) * 1000)
+}
+
+/** What a job is doing, before its chat's name. */
+const DOING: Record<string, string> = { export: 'exporting', new: 'making', add: 'adding to', run: 'working on' }
+
+export const stillGoing = (job: Job): CliAnswer => ({
+  ok: true,
+  text: `Still ${DOING[job.what] ?? 'working on'} “${job.chat}”: ${job.stage}${job.percent !== null ? `, ${Math.round(job.percent)}%` : ''}. It carries on in Cutalong; run \`cutalong wait ${job.id}\` to wait for it.`,
+  data: { job: job.id, done: false, stage: job.stage, percent: job.percent }
+})
+
+export const withJob = (a: CliAnswer, id: string): CliAnswer =>
+  a.ok && a.data && typeof a.data === 'object' ? { ...a, data: { ...(a.data as object), job: id } } : a
+
+/** What a job came to, waited for as long as the command was asked to (`--wait`), or how it stands and how to wait on. */
+export async function answerOf(jobs: Jobs, job: Job, wait: unknown, progress: Report): Promise<CliAnswer> {
+  const answer = await jobs.wait(job.id, waitMs(wait), progress)
+  return answer ? withJob(answer, job.id) : stillGoing(job)
 }
