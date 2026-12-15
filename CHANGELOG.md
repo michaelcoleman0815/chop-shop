@@ -4,12 +4,15 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
-## Unreleased
+## 0.7.4 — 2026-12-15
 
 - Claude Code can make a whole edit, from your raw files to the finished export, without you setting anything up in Cutalong first. Tell it which videos or folder to use: it starts the chat, works out which file is you talking, which has the better sound and which is B-roll, and makes the first cut. Cutalong needs no AI key for it, and your words are transcribed on your own computer unless you chose a transcription service in Settings.
 - Claude Code can run Cutalong's own commands, such as /takes, /tighten, /shorts, /reframe, /length, /music and /all, each as a version you can undo.
 - Claude Code can add footage to an edit you have: more talking on the end, better sound under it, B-roll and pictures to place, or another camera of the same take.
 - Cutalong and its Claude Code skill can be installed with one pasted line, on a Mac or Windows. It's on cutalong.io, under Edit from Claude Code.
+- A whip is now one fast, blurred pan with the cut hidden inside it, and it works at any join, even where you talk straight through.
+- The camera no longer punches in during the last second of a shot, or the first second after a transition.
+- The circle that points something out is bolder, with a thin white edge, so it shows on a busy page.
 
 ## 0.7.3 — 2026-12-13
 
