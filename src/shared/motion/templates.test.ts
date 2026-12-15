@@ -170,6 +170,13 @@ describe('callouts', () => {
     // The stroke runs round the region, outside it.
     const ring = done.lit(cx - 300, cy - 260, 600, 520) - done.lit(cx - 190, cy - 100, 380, 200)
     expect(ring).toBeGreaterThan(3000)
+    // A bold ring in its colour on a thin white edge, so it reads on a picture of nearly its own colour.
+    const strokes = (item.layers as Layer[]).flatMap((l) => (l.kind === 'shape' && l.stroke ? [l.stroke] : []))
+    expect(strokes).toHaveLength(2)
+    expect(strokes[0].color).toBe('#FFFFFF')
+    const [edgeWidth, ringWidth] = strokes.map((st) => st.width as number)
+    expect(edgeWidth).toBeGreaterThan(ringWidth)
+    expect(ringWidth).toBeGreaterThanOrEqual(13)
     // Part way through, part of the ring is missing.
     const half = draw(scene, item.start + 0.12)
     const partial = half.lit(cx - 300, cy - 260, 600, 520)

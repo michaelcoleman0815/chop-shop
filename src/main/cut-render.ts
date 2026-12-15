@@ -39,6 +39,8 @@ import {
   srcLength,
   transitionInfo,
   vignetteAngle,
+  whipAt,
+  whipSides,
   viewThroughAngles,
   jumpZooms,
   operatorZooms,
@@ -1110,7 +1112,9 @@ export function segmentSpans(segments: Segment[]): { outStart: number; outEnd: n
   const spans: { outStart: number; outEnd: number }[] = []
   for (const s of segments) {
     const prev = spans[spans.length - 1]
-    const outStart = s.outStart ?? (prev ? prev.outEnd - (s.transition?.sec ?? 0) : 0)
+    // A cut hidden in a move (a whip) overlaps nothing.
+    const overlap = s.transition && !transitionInfo(s.transition.kind).cut ? s.transition.sec : 0
+    const outStart = s.outStart ?? (prev ? prev.outEnd - overlap : 0)
     spans.push({ outStart, outEnd: outStart + s.durationSec })
   }
   return spans
@@ -1802,7 +1806,76 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
       const o = frameAt(spans[k].outStart)
       const d = overlapFrames(k)
       const total = o + runFrames(run)
-      if (d < 1) {
+      if (info.cut) {
+        // A cut hidden in a move, as the owner whips (edit/transitions whipAt): the old picture's last frames and
+        // the new one's first are each moved along the move and smeared by it, with mirrored edges, and meet at
+        // the cut. Nothing overlaps, so the picture runs exactly as long as at a hard cut.
+        const sec = (segments[k].transition as { sec: number }).sec
+        const sides = whipSides(sec)
+        const nb = Math.min(accFrames, Math.max(0, Math.round(sides.before * fps)))
+        const na = Math.min(runFrames(run), Math.max(0, Math.round(sides.after * fps)))
+        // Which way the pictures travel: coming from the right, they move left.
+        const along = info.from === 'left' ? 1 : -1
+        const c = `vw${r}`
+        const parts: string[] = []
+        const moved: string[] = []
+        /** Frame `i` of `input`, `t` seconds from the cut, where the whip has it. */
+        const move = (input: string, i: number, t: number, name: string): void => {
+          const at = whipAt(sec, t)
+          const dx = Math.round(along * at.shift * W)
+          const sigma = (at.blur * W) / Math.sqrt(12)
+          const one = `[${input}]trim=start_frame=${i}:end_frame=${i + 1},setpts=PTS-STARTPTS`
+          if (dx === 0 && sigma < 0.5) {
+            chains.push(`${one}[${name}]`)
+            return
+          }
+          // Laid between two mirror images of itself, smeared along the move, and the frame cut back out where
+          // the move has it: what comes into view past an edge is that edge reflected, as in the owner's.
+          chains.push(`${one},split=3[${name}l][${name}m][${name}r]`, `[${name}l]hflip[${name}lf]`, `[${name}r]hflip[${name}rf]`)
+          const smear = sigma >= 0.5 ? `gblur=sigma=${exact(sigma)}:sigmaV=0,` : ''
+          const x = Math.min(2 * W, Math.max(0, W - dx))
+          chains.push(`[${name}lf][${name}m][${name}rf]hstack=inputs=3,${smear}crop=${W}:${H}:${x}:0[${name}]`)
+        }
+        const split = (input: string, n: number, name: string): string[] => {
+          const names = Array.from({ length: n }, (_, i) => `${name}${i}`)
+          chains.push(`[${input}]split=${n}${names.map((x) => `[${x}]`).join('')}`)
+          return names
+        }
+        const [accBefore, accMoves] = split(vAcc, 2, `${c}a`)
+        const [runMoves, runAfter] = split(`vr${r}`, 2, `${c}b`)
+        if (accFrames - nb > 0) {
+          chains.push(`[${accBefore}]trim=end_frame=${accFrames - nb},setpts=PTS-STARTPTS[${c}before]`)
+          parts.push(`[${c}before]`)
+        } else chains.push(`[${accBefore}]nullsink`)
+        if (nb > 0) {
+          chains.push(`[${accMoves}]trim=start_frame=${accFrames - nb},setpts=PTS-STARTPTS[${c}tail]`)
+          const frames = nb > 1 ? split(`${c}tail`, nb, `${c}t`) : [`${c}tail`]
+          frames.forEach((f, i) => {
+            move(f, i, (i - nb) / fps, `${c}o${i}`)
+            moved.push(`[${c}o${i}]`)
+          })
+        } else chains.push(`[${accMoves}]nullsink`)
+        if (na > 0) {
+          chains.push(`[${runMoves}]trim=end_frame=${na},setpts=PTS-STARTPTS[${c}head]`)
+          const frames = na > 1 ? split(`${c}head`, na, `${c}h`) : [`${c}head`]
+          frames.forEach((f, i) => {
+            move(f, i, i / fps, `${c}i${i}`)
+            moved.push(`[${c}i${i}]`)
+          })
+        } else chains.push(`[${runMoves}]nullsink`)
+        if (moved.length > 0) {
+          // One frame each, stamped again by their count, which the join reads exactly on every version.
+          chains.push(`${moved.join('')}concat=n=${moved.length}:v=1:a=0,setpts=N/(${fps}*TB)[${c}moves]`)
+          parts.push(`[${c}moves]`)
+        }
+        if (runFrames(run) - na > 0) {
+          chains.push(`[${runAfter}]trim=start_frame=${na},setpts=PTS-STARTPTS[${c}after]`)
+          parts.push(`[${c}after]`)
+        } else chains.push(`[${runAfter}]nullsink`)
+        const joined = accFrames + runFrames(run)
+        chains.push(`${parts.join('')}concat=n=${parts.length}:v=1:a=0,${steady(joined)}[${vOut}]`)
+        accFrames = joined
+      } else if (d < 1) {
         // Shorter than a frame once both ends land on frames: the pictures
         // simply cut, while the sound still crossfades below.
         chains.push(`[${vAcc}][vr${r}]concat=n=2:v=1:a=0,${steady(accFrames + runFrames(run))}[${vOut}]`)
@@ -1837,12 +1910,6 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
           chains.push(`[${c}under]fade=t=out:st=0:d=${half}:color=${color}[${c}ua]`)
           chains.push(`[${c}over]fade=t=in:st=${half}:d=${half}:color=${color}[${c}ob]`)
           chains.push(`[${c}ua][${c}ob]${xfade('fade')},format=yuv420p[${c}meet]`)
-        } else if (info.preview === 'whip') {
-          // A whip pan is a fast push with motion blur across its middle.
-          const sigma = Math.max(4, Math.round(W / 40))
-          chains.push(
-            `[${c}under][${c}over]${xfade(info.xfade)},gblur=sigma=${sigma}:sigmaV=0:enable='between(t,${exact(duration * 0.15)},${exact(duration * 0.85)})',format=yuv420p[${c}meet]`
-          )
         } else if (info.preview === 'glitch' || info.preview === 'rgb' || info.preview === 'vhs') {
           chains.push(`[${c}under][${c}over]${lookTransition(info.preview, duration, W, H, fps)},format=yuv420p[${c}meet]`)
         } else {
@@ -1855,10 +1922,12 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
         accFrames = total
       }
       // The sound crossfades over the same overlap, equal power so the room
-      // tone neither dips nor swells.
+      // tone neither dips nor swells. A whip overlaps nothing, and its sound
+      // cuts as at a hard cut.
       const aOut = last ? 'acat' : `ax${r}`
       const overlap = spans[k - 1].outEnd - spans[k].outStart
-      chains.push(`[${aAcc}][ar${r}]acrossfade=d=${exact(overlap)}:c1=qsin:c2=qsin[${aOut}]`)
+      if (info.cut || overlap < 0.001) chains.push(`[${aAcc}][ar${r}]concat=n=2:v=0:a=1[${aOut}]`)
+      else chains.push(`[${aAcc}][ar${r}]acrossfade=d=${exact(overlap)}:c1=qsin:c2=qsin[${aOut}]`)
       vAcc = vOut
       aAcc = aOut
     })

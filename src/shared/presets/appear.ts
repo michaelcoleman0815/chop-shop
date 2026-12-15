@@ -130,7 +130,7 @@ function anchorFor(resolved: Resolved, t: number): { beat: string; word?: string
   if (w) return { beat: w.beat, word: w.id, offsetSec: round(t - w.outStart) }
   // No word near: from the beat's own moment, as placeSfx reads it.
   const through = resolved.transitions?.find((x) => x.beat === beat.id)
-  const moment = through ? (through.outStart + through.outEnd) / 2 : (beat.pictureStart ?? beat.outStart)
+  const moment = through ? (through.at ?? (through.outStart + through.outEnd) / 2) : (beat.pictureStart ?? beat.outStart)
   const offsetSec = round(t - moment)
   return Math.abs(offsetSec) <= 3 ? { beat: beat.id, offsetSec } : null
 }

@@ -12,6 +12,8 @@ import {
   wordsFromTranscript,
   DEFAULT_CAPTIONS,
   DEFAULT_TREATMENT,
+  WHIP_SEC,
+  whipAt,
   type EditDoc
 } from '../shared/edit'
 import {
@@ -263,19 +265,33 @@ describe('render arguments', () => {
     expect(graph).toContain('afade=t=in:st=0:d=0.500000,afade=t=out:st=3.100000:d=1.000000')
   })
 
-  it('puts motion blur across the middle of a whip pan', () => {
+  it('hides a cut in a whip pan as the owner cuts one: each side moved and smeared on its own, nothing overlapping', () => {
     const args = buildRenderArgs(
       [
         seg({ durationSec: 2, outStart: 0 }),
-        seg({ durationSec: 2, outStart: 1.7, transition: { kind: 'whip-left', sec: 0.3 } })
+        seg({ durationSec: 2, outStart: 2, transition: { kind: 'whip-left', sec: WHIP_SEC } })
       ],
       opts
     )
     const graph = args[args.indexOf('-filter_complex') + 1]
-    // The blur's times are the transition's own: it is made from pictures exactly its length.
-    expect(graph).toContain(
-      "[vc1under][vc1over]xfade=transition=slideleft:duration=0.300000:offset=0,gblur=sigma=14:sigmaV=0:enable='between(t,0.045000,0.255000)',format=yuv420p[vc1meet]"
-    )
+    // No xfade and no crossfade: the pictures meet at the cut, and the sound cuts there too.
+    expect(graph).not.toContain('xfade')
+    expect(graph).not.toContain('acrossfade')
+    expect(graph).toContain('[ar0][ar1]concat=n=2:v=0:a=1[acat]')
+    // The old picture's last four frames and the new one's first six are moved; the rest play as they are.
+    expect(graph).toContain('[vw1a0]trim=end_frame=56,setpts=PTS-STARTPTS[vw1before]')
+    expect(graph).toContain('[vw1b1]trim=start_frame=6,setpts=PTS-STARTPTS[vw1after]')
+    // The frame before the cut has drifted 0.07 of the width left (40 of 540), smeared by how far it moves in a thirtieth of a second.
+    const before = whipAt(WHIP_SEC, -1 / 30)
+    expect(before.shift).toBeCloseTo(0.074, 3)
+    const sigma = ((before.blur * 540) / Math.sqrt(12)).toFixed(6)
+    expect(graph).toContain(`hstack=inputs=3,gblur=sigma=${sigma}:sigmaV=0,crop=540:960:${540 + Math.round(before.shift * 540)}:0[vw1o3]`)
+    // The new one cuts in from the right, 0.9 of the width off, and lands 0.40 short a frame later.
+    expect(graph).toContain(`crop=540:960:${540 - Math.round(0.9 * 540)}:0[vw1i0]`)
+    expect(whipAt(WHIP_SEC, 1 / 30).shift).toBeCloseTo(-0.4, 2)
+    expect(graph).toContain('concat=n=10:v=1:a=0,setpts=N/(30*TB)[vw1moves]')
+    // Exactly as long as the two pictures end to end.
+    expect(graph).toContain('[vw1before][vw1moves][vw1after]concat=n=3:v=1:a=0,settb=1/30,fps=30,trim=end_frame=120[vcat]')
   })
 
   it('only breaks a long cut into passes at a hard cut', () => {
@@ -548,6 +564,34 @@ describe.skipIf(!FFMPEG)('rendering a cut', () => {
       maxInputs: 1
     })
     await check(out)
+  })
+
+  it('whips between two lines that run straight into each other, the picture as long as at a hard cut', async () => {
+    // Two seconds of the recording split in the middle: no footage past either side of the cut is free.
+    const whipped = commit(
+      createDoc({ id: 'w', title: 'Whip', source: doc.sources[0], words: [] }),
+      [
+        { op: 'remove', beats: ['b1'] },
+        { op: 'insert', to: 0, beat: { source: 's1', inSec: 0, outSec: 1 } },
+        { op: 'insert', to: 1, beat: { source: 's1', inSec: 1, outSec: 2 } },
+        { op: 'transition', beats: ['b3'], kind: 'whip-left', sec: 0.3 },
+        { op: 'aspect', aspect: 'vertical' }
+      ],
+      'Whip.'
+    ).doc
+    const cut = currentCut(whipped)
+    const resolved = resolveCut(cut, whipped.words, whipped.sources)
+    expect(resolved.durationSec).toBeCloseTo(2, 9)
+    expect(resolved.transitions).toHaveLength(1)
+    const out = await renderCut(cut, resolved, sources, {
+      ffmpeg,
+      outputPath: join(dir, 'whip.mp4'),
+      workDir: join(dir, 'work-whip'),
+      quality: 'preview'
+    })
+    const info = await probeMedia(ffmpeg, out)
+    expect(Math.abs(info.durationSec - 2)).toBeLessThan(0.05)
+    expect(info.hasAudio).toBe(true)
   })
 
   it('opens on a focus pull over the whole frame: blurred on the first frame, sharp once it is over', async () => {

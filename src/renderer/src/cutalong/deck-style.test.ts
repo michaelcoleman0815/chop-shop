@@ -8,6 +8,8 @@ import {
   nextPieceAfter,
   resolveCut,
   wordsFromTranscript,
+  WHIP_SEC,
+  whipAt,
   type TransitionKind
 } from '../../../shared/edit'
 import { deckStyle } from './deck-style'
@@ -55,6 +57,33 @@ describe('what the preview plays', () => {
       9
     )
     expect(layersAt(resolved, t.outEnd + 0.01).map((l) => l.piece)).toEqual([1])
+  })
+
+  it('plays a whip as the export draws it: one picture at a time, moving either side of the cut, heard in full', () => {
+    const whipped = resolveCut(
+      applyOps(currentCut(doc), [{ op: 'transition', beats: ['b2'], kind: 'whip-left', sec: WHIP_SEC }], {
+        words: doc.words,
+        sources: doc.sources
+      }).cut,
+      doc.words,
+      doc.sources
+    )
+    const cutAt = whipped.transitions![0].at!
+    // A frame before the cut: the old picture alone, gone a little left, its edge reflected into the room it leaves.
+    const before = layersAt(whipped, cutAt - 1 / 30).filter((l) => l.visible)
+    expect(before.map((l) => [l.piece, l.transition?.side, l.volume])).toEqual([[0, 'out', 1]])
+    const drawnBefore = deckStyle(before[0]).wrapper
+    expect(drawnBefore.transform).toBe(`translateX(${-Math.round(whipAt(WHIP_SEC, -1 / 30).shift * 1000) / 10}%)`)
+    expect(drawnBefore.WebkitBoxReflect).toBe('right')
+    // A frame after: the new one alone, still 0.4 of the width to the right, landing.
+    const after = layersAt(whipped, cutAt + 1 / 30).filter((l) => l.visible)
+    expect(after.map((l) => [l.piece, l.transition?.side, l.volume])).toEqual([[1, 'in', 1]])
+    const landing = -whipAt(WHIP_SEC, 1 / 30).shift
+    expect(landing).toBeCloseTo(0.4, 1)
+    expect(deckStyle(after[0]).wrapper.transform).toBe(`translateX(${Math.round(landing * 1000) / 10}%)`)
+    expect(deckStyle(after[0]).wrapper.WebkitBoxReflect).toBe('left')
+    // Once landed, still.
+    expect(layersAt(whipped, cutAt + 0.3).every((l) => l.transition === null)).toBe(true)
   })
 
   it('knows what the idle deck should be ready with', () => {

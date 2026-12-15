@@ -1,7 +1,7 @@
 import { pictureSpan, sourceTimeAt, srcTimeAt, type Piece, type Resolved } from './resolve'
 import type { Broll, Cut, Source } from './schema'
 import { outToSrc, speedAt, srcLength, srcToOut, stepsForOutput, type SpeedStep } from './timing'
-import type { TransitionKind } from './transitions'
+import { transitionInfo, whipSides, type TransitionKind } from './transitions'
 
 /**
  * What the preview plays at a moment of the cut: one piece, or two inside a
@@ -22,8 +22,11 @@ export interface Layer {
   volume: number
   /** Whether its picture shows. A J or L cut plays one piece's sound under another's picture. */
   visible: boolean
-  /** Inside a transition: which side this is, and how far through it is, 0 to 1. */
-  transition: { kind: TransitionKind; side: 'out' | 'in'; progress: number } | null
+  /**
+   * Inside a transition: which side this is, and how far through it is, 0 to 1. Inside a cut hidden in a move (a
+   * whip), also how long the move runs and how far the moment is from its cut, before it negative (whipAt).
+   */
+  transition: { kind: TransitionKind; side: 'out' | 'in'; progress: number; sec?: number; fromCut?: number } | null
   /** How fast the recording runs here: 2 is twice as fast, 0 a freeze frame. */
   rate?: number
   /** Running backwards, which a video element cannot play, so the preview steps it. */
@@ -72,10 +75,24 @@ export function layersAt(resolved: Resolved, outSec: number): Layer[] {
     layers.push(layer)
   }
 
+  // Either side of a cut hidden in a move (a whip), the one picture showing moves; the sound cuts as at a hard cut.
+  const whip = (k: number): { kind: TransitionKind; sec: number; at: number; before: number; after: number } | null => {
+    const tr = pieces[k]?.transition
+    if (!tr || k === 0 || !transitionInfo(tr.kind).cut) return null
+    return { kind: tr.kind, sec: tr.sec, at: pieces[k].outStart, ...whipSides(tr.sec) }
+  }
+  for (const w of [whip(hit.index), whip(hit.index + 1)]) {
+    if (!w || t < w.at - w.before || t >= w.at + w.after) continue
+    const side = t < w.at ? 'out' : 'in'
+    const progress = (t - (w.at - w.before)) / Math.max(1e-6, w.before + w.after)
+    for (const l of layers)
+      if (l.visible) l.transition = { kind: w.kind, side, progress, sec: w.sec, fromCut: t - w.at }
+  }
+
   // Inside a transition both sides play, crossfading at equal power.
   const coming = pieces[hit.index]
   const going = pieces[hit.index - 1]
-  if (coming.transition && going && t < going.outEnd) {
+  if (coming.transition && !transitionInfo(coming.transition.kind).cut && going && t < going.outEnd) {
     const progress = Math.min(1, Math.max(0, (t - coming.outStart) / Math.max(1e-6, going.outEnd - coming.outStart)))
     const kind = coming.transition.kind
     for (const l of layers) {

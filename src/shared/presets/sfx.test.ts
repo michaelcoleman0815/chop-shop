@@ -43,7 +43,7 @@ const opsOf = (r: ReturnType<typeof sfxCommand>): Op[] => {
 }
 
 describe('placing sound effects', () => {
-  it('lands each kind on its moment: a word, the cut, a transition’s middle, the end of a riser', () => {
+  it('lands each kind on its moment: a word, the cut, a whip’s cut, the end of a riser', () => {
     const cut = apply([
       { op: 'transition', beats: ['b3'], kind: 'whip-left', sec: 0.3 },
       { op: 'sfx', beats: ['b1'], add: { kind: 'pop', word: doc.words[2].id } },
@@ -58,11 +58,25 @@ describe('placing sound effects', () => {
     const b2 = resolved.beats.find((b) => b.id === 'b2')!
     expect(of('hit').startSec).toBeCloseTo(b2.outStart, 9)
     expect(of('riser').startSec + SFX_INFO.riser.sec).toBeCloseTo(b2.outStart, 9)
+    // A whip hides a cut in its move, and the whoosh peaks on the cut, where it moves fastest.
     const t = resolved.transitions![0]
-    expect(of('whoosh').atSec).toBeCloseTo((t.outStart + t.outEnd) / 2, 9)
-    expect(of('whoosh').startSec).toBeCloseTo((t.outStart + t.outEnd) / 2 - SFX_INFO.whoosh.sec / 2, 9)
+    const b3 = resolved.beats.find((b) => b.id === 'b3')!
+    expect(t.at).toBeCloseTo(b3.outStart, 9)
+    expect(of('whoosh').atSec).toBeCloseTo(b3.outStart, 9)
+    expect(of('whoosh').startSec).toBeCloseTo(b3.outStart - SFX_INFO.whoosh.sec / 2, 9)
     // In playing order.
     expect(placed.map((p) => p.startSec)).toEqual([...placed.map((p) => p.startSec)].sort((a, b) => a - b))
+  })
+
+  it('lands a whoosh through the middle of a transition that lays one picture over another', () => {
+    const cut = apply([
+      { op: 'transition', beats: ['b3'], kind: 'dissolve', sec: 0.4 },
+      { op: 'sfx', beats: ['b3'], add: { kind: 'whoosh' } }
+    ])
+    const resolved = resolveCut(cut, doc.words, doc.sources)
+    const t = resolved.transitions![0]
+    expect(t.at).toBeUndefined()
+    expect(placeSfx(cut.beats, resolved)[0].atSec).toBeCloseTo((t.outStart + t.outEnd) / 2, 9)
   })
 
   it('starts a riser into the first beat with the video, its start cut off, so it still ends on time', () => {

@@ -247,6 +247,31 @@ describe('the camera over the speaker’s shots', () => {
     expect(settleOps(punched, r, [UPRIGHT], 9 / 16)).toEqual([])
   })
 
+  it('leaves out a punch in the last second of a shot, and in the first second of one a whip brought in', () => {
+    // Two takes far apart in the recording, so the second line is a shot of its own, about 3.4 s long.
+    const lines = [said(5, 1, 'p-'), said(10, 10, 'q-')]
+    const words = lines.flat()
+    const doc = createDoc({ id: 'd', title: 'Gifts', source: UPRIGHT, words })
+    const own = { words, sources: [UPRIGHT] }
+    const base = applyOps(currentCut(doc), [{ op: 'operator', set: OWN_CAMERA }], own).cut
+    const second = base.beats.find((b) => b.from === lines[1][0].id)!.id
+    const punches = (cut: Cut, word: Word): boolean => {
+      const ops: Op[] = [{ op: 'camera', beats: [second], move: { kind: 'punch-in', word: word.id } }]
+      const punched = applyOps(cut, ops, own).cut
+      const r = resolveCut(punched, words, [UPRIGHT])
+      const z = zoomOf(operatorZooms(punched, r, [UPRIGHT]), r, lines[1][0])
+      return !!z && z.keys.some((k) => k.ease === 'punch')
+    }
+    // Early in the shot it punches; on the last word, under a second before the cut, it does not ("i dont need to
+    // do fast zooms at the end of a clip").
+    expect(punches(base, lines[1][1])).toBe(true)
+    expect(punches(base, lines[1][9])).toBe(false)
+    // Brought in on a whip, the shot settles for a second first.
+    const whipped = applyOps(base, [{ op: 'transition', beats: [second], kind: 'whip-left', sec: 0.3 }], own).cut
+    expect(punches(whipped, lines[1][1])).toBe(false)
+    expect(punches(whipped, lines[1][4])).toBe(true)
+  })
+
   it('in a long take, pushes in until a late punch and lands the punch on top of the push', () => {
     const lines = [said(30, 1, 'm-')]
     const words = lines.flat()

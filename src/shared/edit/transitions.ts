@@ -37,6 +37,11 @@ export interface TransitionInfo {
   color?: 'black' | 'white'
   /** For wipes, slides, covers and whips: where the new picture comes from. */
   from?: 'left' | 'right' | 'top' | 'bottom'
+  /**
+   * A cut hidden in a fast move (a whip pan, whipAt): the two pictures never share the frame, so it lays nothing
+   * over anything, needs no footage past either side of the cut and moves no word. `sec` is the move's length.
+   */
+  cut?: true
 }
 
 export const TRANSITION_INFO = {
@@ -44,8 +49,8 @@ export const TRANSITION_INFO = {
   'dip-to-black': { xfade: 'fade', label: 'a dip to black', defaultSec: 0.6, preview: 'dip', color: 'black' },
   'dip-to-white': { xfade: 'fade', label: 'a dip to white', defaultSec: 0.6, preview: 'dip', color: 'white' },
   flash: { xfade: 'fade', label: 'a white flash', defaultSec: 0.16, preview: 'dip', color: 'white' },
-  'whip-left': { xfade: 'slideleft', label: 'a whip pan', defaultSec: 0.3, preview: 'whip', from: 'right' },
-  'whip-right': { xfade: 'slideright', label: 'a whip pan', defaultSec: 0.3, preview: 'whip', from: 'left' },
+  'whip-left': { xfade: 'slideleft', label: 'a whip pan', defaultSec: 0.3, preview: 'whip', from: 'right', cut: true },
+  'whip-right': { xfade: 'slideright', label: 'a whip pan', defaultSec: 0.3, preview: 'whip', from: 'left', cut: true },
   'push-left': { xfade: 'slideleft', label: 'a push', defaultSec: 0.4, preview: 'slide', from: 'right' },
   'push-right': { xfade: 'slideright', label: 'a push', defaultSec: 0.4, preview: 'slide', from: 'left' },
   'push-up': { xfade: 'slideup', label: 'a push', defaultSec: 0.4, preview: 'slide', from: 'bottom' },
@@ -156,6 +161,72 @@ export type Fade = z.infer<typeof FadeSchema>
 
 export function transitionInfo(kind: TransitionKind): TransitionInfo {
   return TRANSITION_INFO[kind]
+}
+
+/**
+ * A whip pan as the owner cuts one, measured frame by frame on three of theirs (RXQjPGBKwQQ at 4.9, 34.5 and
+ * 55.4 s, 14 December 2026, all at 30 fps, each into the next thing on their list): a cut hidden in a fast move,
+ * never two pictures side by side. The old picture drifts off along the move, faster each frame (0.01, 0.04, then
+ * 0.08 of the frame's width over its last three); it cuts at full speed; the new one lands from 0.9 of the width
+ * away and brakes hard, 0.41, 0.20, 0.08 and 0.03 of the width short on the frames after, still by the sixth. Both
+ * sides run on one clock, a fall to 0.45 of the distance each frame, and every frame is smeared along the move by
+ * how far it travelled in that frame, as a camera's shutter smears it (a fit to within 0.03 of the width on every
+ * frame). The edges are mirrored, and nothing zooms. Their version, made with v6's linear slide of both pictures,
+ * was "terrible"; "the slide should be an animation" (the owner, 14 December 2026).
+ */
+const WHIP = {
+  /** Seconds for the move to fall to 1/e of the way: 0.45 a frame at 30 fps. */
+  tau: 0.041,
+  /** How far the old picture has gone, as a share of the width, as the cut comes. */
+  out: 0.18,
+  /** How far off the new picture is as it cuts in. */
+  in: 0.9,
+  /** Seconds of the move before the cut, and after it, at the measured length. */
+  before: 0.12,
+  after: 0.2
+}
+/** The measured whip's whole length: a `sec` of this plays it as the owner does; others scale its clock. */
+export const WHIP_SEC = WHIP.before + WHIP.after
+/** The most a frame is smeared: past three quarters of the width it is a wash either way. */
+const MAX_WHIP_BLUR = 0.75
+/**
+ * How long each frame's smear lasts: a thirtieth of a second, as on the owner's, whatever the output's rate. At 60
+ * fps a frame's own sixtieth smeared half as far, and the mirrored edge showed a second, sharp copy of the face as the
+ * new picture landed (v7, 14 December 2026).
+ */
+const WHIP_SHUTTER_SEC = 1 / 30
+
+/** How long a whip of `sec` moves before its cut and after it. */
+export function whipSides(sec: number): { before: number; after: number } {
+  const k = sec / WHIP_SEC
+  return { before: WHIP.before * k, after: WHIP.after * k }
+}
+
+/**
+ * Where a whip of `sec` has the picture `t` seconds from its cut (before it negative), and how smeared: `shift` is
+ * how far along the move the picture sits, as a share of the frame's width (the old picture gone ahead of where it
+ * stood, positive; the new one still short of where it lands, negative), and `blur` how long the smear is, as a
+ * share of the width: how far it moves in a thirtieth of a second. Still, outside the move.
+ */
+export function whipAt(sec: number, t: number): { shift: number; blur: number } {
+  const { before, after } = whipSides(sec)
+  const tau = WHIP.tau * (sec / WHIP_SEC)
+  if (!(tau > 0) || t < -before || t >= after) return { shift: 0, blur: 0 }
+  // Each side runs to exactly nothing at its far end, so the picture never jumps as the move starts or stops.
+  if (t < 0) {
+    const floor = Math.exp(-before / tau)
+    const scale = WHIP.out / (1 - floor)
+    return {
+      shift: scale * (Math.exp(t / tau) - floor),
+      blur: Math.min(MAX_WHIP_BLUR, ((scale * Math.exp(t / tau)) / tau) * WHIP_SHUTTER_SEC)
+    }
+  }
+  const floor = Math.exp(-after / tau)
+  const scale = WHIP.in / (1 - floor)
+  return {
+    shift: -scale * (Math.exp(-t / tau) - floor),
+    blur: Math.min(MAX_WHIP_BLUR, ((scale * Math.exp(-t / tau)) / tau) * WHIP_SHUTTER_SEC)
+  }
 }
 
 const ALIASES: Record<string, TransitionKind> = {

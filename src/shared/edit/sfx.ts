@@ -92,13 +92,14 @@ export function placeSfx(
   timing: {
     beats: { id: string; outStart: number; pictureStart?: number }[]
     words: { id: string; outStart: number }[]
-    transitions?: { beat: string; outStart: number; outEnd: number }[]
+    transitions?: { beat: string; outStart: number; outEnd: number; at?: number }[]
   },
   /** The length of a file from the sounds folder, when it is known; a built-in sound's is in SFX_INFO. */
   lengthOf: (s: Sfx) => number = () => 0
 ): PlacedSfx[] {
   const at = new Map(timing.beats.map((b) => [b.id, b.pictureStart ?? b.outStart]))
-  const into = new Map((timing.transitions ?? []).map((t) => [t.beat, (t.outStart + t.outEnd) / 2]))
+  // Through the middle of a transition, or on the cut a whip hides, where it moves fastest.
+  const into = new Map((timing.transitions ?? []).map((t) => [t.beat, t.at ?? (t.outStart + t.outEnd) / 2]))
   const words = new Map(timing.words.map((w) => [w.id, w.outStart]))
   const out: PlacedSfx[] = []
   for (const beat of beats) {

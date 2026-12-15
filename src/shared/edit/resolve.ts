@@ -3,7 +3,7 @@ import { cutInAt, cutOutAt } from '../vision/cuts'
 import type { Beat, Cut, Source, Word } from './schema'
 import { outLength, outToSrc, sliceSteps, srcToOut, stepsForSource, type SpeedStep } from './timing'
 import { punchable } from './punch'
-import { MIN_TRANSITION_SEC, shownTransition, type TransitionKind } from './transitions'
+import { MIN_TRANSITION_SEC, shownTransition, transitionInfo, whipSides, type TransitionKind } from './transitions'
 
 /**
  * Turns a cut into what actually plays: pieces of source in output order, and
@@ -45,7 +45,9 @@ export interface Piece {
   /**
    * Set when this piece comes in over the end of the one before: the two
    * overlap by `sec` on the output clock, which is why outStart is earlier
-   * than the previous piece's outEnd.
+   * than the previous piece's outEnd. A cut hidden in a move (a whip,
+   * TransitionInfo.cut) overlaps nothing: it starts where the one before
+   * ends, and `sec` is how long the move runs across that cut.
    */
   transition?: { kind: TransitionKind; sec: number }
   /**
@@ -86,12 +88,14 @@ export interface ResolvedTransition {
   /** The beat it comes in over. */
   from: string
   kind: TransitionKind
-  /** How long the overlap runs. */
+  /** How long the overlap runs: for a cut hidden in a move (a whip), how long the move runs. */
   sec: number
   /** The length asked for. Longer than sec where more would lay words over each other. */
   asked: number
   outStart: number
   outEnd: number
+  /** Where a cut hidden in a move cuts: the pictures meet there and nowhere else. */
+  at?: number
 }
 
 export interface ResolvedWord {
@@ -460,7 +464,8 @@ export function resolveCut(cut: Cut, words: Word[], sources: Source[]): Resolved
   let clock = 0
 
   for (const d of playing) {
-    const overlap = d.transition?.sec ?? 0
+    // A cut hidden in a move lays nothing over anything: the clock runs on as at a hard cut.
+    const overlap = d.transition && !transitionInfo(d.transition.kind).cut ? d.transition.sec : 0
     const outStart = Math.max(0, clock - overlap)
     const piece: Piece = {
       beat: d.beat.id,
@@ -475,15 +480,30 @@ export function resolveCut(cut: Cut, words: Word[], sources: Source[]): Resolved
     if (d.hold !== undefined) piece.hold = d.hold
     if (d.transition) {
       piece.transition = { kind: d.transition.kind, sec: d.transition.sec }
-      transitions.push({
-        beat: d.beat.id,
-        from: pieces[pieces.length - 1].beat,
-        kind: d.transition.kind,
-        sec: d.transition.sec,
-        asked: d.transition.asked,
-        outStart,
-        outEnd: clock
-      })
+      const from = pieces[pieces.length - 1]
+      if (transitionInfo(d.transition.kind).cut) {
+        // The move runs either side of the cut, as far as the two pictures go.
+        const sides = whipSides(d.transition.sec)
+        transitions.push({
+          beat: d.beat.id,
+          from: from.beat,
+          kind: d.transition.kind,
+          sec: d.transition.sec,
+          asked: d.transition.asked,
+          outStart: Math.max(from.outStart, outStart - sides.before),
+          outEnd: Math.min(piece.outEnd, outStart + sides.after),
+          at: outStart
+        })
+      } else
+        transitions.push({
+          beat: d.beat.id,
+          from: from.beat,
+          kind: d.transition.kind,
+          sec: d.transition.sec,
+          asked: d.transition.asked,
+          outStart,
+          outEnd: clock
+        })
     }
     clock = piece.outEnd
     pieces.push(piece)
@@ -751,6 +771,12 @@ function overlapAt(p: Draft, q: Draft, index: WordIndex, sources: Map<string, So
   // What plays: a look kept as a dissolve plays as the look.
   const kind = q.beat.transition ? shownTransition(q.beat.transition) : undefined
   if (!kind) return
+  // A cut hidden in a move needs no footage either side of the cut: it plays wherever a hard cut would, the whole
+  // length asked, between two lines that run straight into each other included.
+  if (transitionInfo(kind).cut) {
+    q.transition = { kind, sec: asked, asked }
+    return
+  }
   const lenP = playsFor(p)
   const lenQ = playsFor(q)
   const stepsP = stepsOf(p)
@@ -775,8 +801,8 @@ function overlapAt(p: Draft, q: Draft, index: WordIndex, sources: Map<string, So
     forwards(p) && lastP >= 0 ? Math.max(0, lenP - srcToOut(stepsP, index.words[lastP].endSec - p.srcStart)) : lenP
   const quietQ =
     forwards(q) && firstQ >= 0 ? Math.max(0, srcToOut(stepsQ, index.words[firstQ].startSec - q.srcStart)) : lenQ
-  // p may already be overlapped at its head by the transition before it.
-  const takenP = p.transition?.sec ?? 0
+  // p may already be overlapped at its head by the transition before it; a move hiding a cut overlaps nothing.
+  const takenP = p.transition && !transitionInfo(p.transition.kind).cut ? p.transition.sec : 0
 
   // How much of each piece's own footage an overlap may cover: all but the
   // moment it keeps to itself, and for p, all but what its own way in took.

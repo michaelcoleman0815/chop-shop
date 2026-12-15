@@ -17,7 +17,9 @@ import type { Beat, Cut, Source, Treatment } from './schema'
  *   stood still at the usual framing and this one is too short to push: the jump reads as a cut to a new shot.
  * - A punch-in asked for on a word (Cut.operator.punch) runs inside the shot the word lands in, as the owner's do:
  *   still until the word, or from the cut when it starts the shot, then in on the punch curve, held to the cut. In a
- *   long take whose word comes after it would have started pushing, it pushes until the word and punches on top.
+ *   long take whose word comes after it would have started pushing, it pushes until the word and punches on top. A
+ *   word later than that needs a second of the shot after it, and a shot a transition brought in settles for a
+ *   second first; otherwise the shot does without the punch.
  * - A shot running straight into a split that slides in (edit/slide) ends on the whole frame, which the split moves
  *   down under its seam: one cut into starts closer (push.zoom) and eases out over the shot; a shorter one stands still.
  * - Anything else stands still.
@@ -71,6 +73,17 @@ const MAX_ZOOM = 1.32
 const JOIN_SEC = 0.045
 /** How near a join is to a cut the recording already had for it to be that cut: edit/resolve sets it there, to a hair. */
 const ON_CUT_SEC = 0.004
+/**
+ * The least of a shot left after a punch-in's word, where the punch does not start the shot: "i dont need to do fast
+ * zooms at the end of a clip" (the owner, 14 December 2026, of punches 0.4 to 0.6 s before the cut). Theirs land
+ * about 1.3 s before it.
+ */
+const PUNCH_ROOM_SEC = 1
+/**
+ * How long a shot a transition brought in holds before a punch-in: the whip already moved it, and a snap straight
+ * after reads as one move piled on another (theirs held 1.1 s after the whip at 55.4 s in RXQjPGBKwQQ).
+ */
+const SETTLE_SEC = 1
 
 function ownPicture(beat: Beat | undefined): boolean {
   const t = beat?.treatment
@@ -255,7 +268,14 @@ export function operatorZooms(cut: Cut, resolved: Resolved, sources: Source[]): 
     const after = before ? beats.get(resolved.pieces[before.pieces[before.pieces.length - 1]].beat) : undefined
     const ok = free(shot) && (shot.cut || endsWhole(cut, after)) && !intoMove.has(shot)
     let keys: ShotZoom['keys'] | null = null
-    const punch = punches.find((p) => p.at >= shot.start - 0.02 && p.at < shot.end - 0.1)
+    const cameIn = !!resolved.pieces[shot.pieces[0]].transition
+    const punch = punches.find((p) => {
+      if (p.at < shot.start - 0.02 || p.at >= shot.end - 0.1) return false
+      const into = p.at - shot.start
+      if (cameIn && into < SETTLE_SEC) return false
+      // From the cut, a punch has the whole shot; later, it needs room before the next cut.
+      return into < 0.04 || shot.end - p.at >= PUNCH_ROOM_SEC
+    })
     if (intoSlide.has(shot)) {
       const push = style.push
       if (ok && push && shot.cut && length >= push.minSec)

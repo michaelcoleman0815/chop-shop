@@ -14,7 +14,10 @@ import {
   type Cut,
   type EditDoc,
   type Resolved,
-  type TransitionKind
+  type TransitionKind,
+  WHIP_SEC,
+  whipAt,
+  whipSides
 } from './index'
 import { EditDocSchema as SHIPPED_0_2_13 } from './schema-0.2.13'
 import { transitionFamily } from '../never'
@@ -118,6 +121,64 @@ describe('transitions on the output clock', () => {
     const never = r.words.find((w) => w.id === 'w8')!
     expect(people.outEnd).toBeLessThanOrEqual(never.outStart + 1e-9)
     expectWordsOnTheirPieces(doc, r)
+  })
+
+  it('hide a cut in a whip: nothing overlaps, so it plays its whole length where the words run straight on', () => {
+    const doc = makeDoc()
+    // Split mid-sentence: no handle either side, where a dissolve gets a tenth of a second.
+    const split = apply(doc, [{ op: 'split', beat: 'b2', at: 'w8' }])
+    const plain = resolve(doc, split)
+    const r = resolve(doc, apply(doc, [{ op: 'transition', beats: ['b4'], kind: 'whip-left', sec: 0.3 }], split))
+    // The clock, the pieces and every word are where the hard cut had them.
+    expect(r.durationSec).toBeCloseTo(plain.durationSec, 9)
+    r.pieces.forEach((p, i) => {
+      expect(p.srcStart).toBeCloseTo(plain.pieces[i].srcStart, 9)
+      expect(p.outStart).toBeCloseTo(plain.pieces[i].outStart, 9)
+    })
+    r.words.forEach((w, i) => expect(w.outStart).toBeCloseTo(plain.words[i].outStart, 9))
+    const q = r.pieces.find((p) => p.beat === 'b4')!
+    expect(q.transition).toEqual({ kind: 'whip-left', sec: 0.3 })
+    // The move runs either side of the cut, more of it after.
+    const sides = whipSides(0.3)
+    expect(r.transitions).toEqual([
+      {
+        beat: 'b4',
+        from: 'b2',
+        kind: 'whip-left',
+        sec: 0.3,
+        asked: 0.3,
+        outStart: q.outStart - sides.before,
+        outEnd: q.outStart + sides.after,
+        at: q.outStart
+      }
+    ])
+    expectWordsOnTheirPieces(doc, r)
+  })
+
+  it('move a whip as the owner’s move, frame by frame at 30 fps: a short drift off, a long landing, still at both ends', () => {
+    const at = (frame: number): { shift: number; blur: number } => whipAt(WHIP_SEC, frame / 30)
+    // The old picture's last three frames: 0.01, 0.04 and 0.08 of the width along, measured.
+    expect(at(-3).shift).toBeCloseTo(0.01, 1)
+    expect(at(-2).shift).toBeCloseTo(0.03, 1)
+    expect(at(-1).shift).toBeCloseTo(0.07, 1)
+    // The new one's: 0.9 off as it cuts in, then 0.41, 0.20, 0.08, 0.03 short.
+    expect(at(0).shift).toBeCloseTo(-0.9, 2)
+    expect(at(1).shift).toBeCloseTo(-0.4, 1)
+    expect(at(2).shift).toBeCloseTo(-0.18, 1)
+    expect(at(3).shift).toBeCloseTo(-0.08, 1)
+    expect(at(4).shift).toBeCloseTo(-0.03, 1)
+    // Smeared by how far it moves in a thirtieth of a second: 0.33 of the width the frame after the cut, as measured.
+    expect(at(1).blur).toBeCloseTo(0.33, 1)
+    // Still outside the move, and never a jump as it starts or stops.
+    expect(whipAt(WHIP_SEC, -0.2)).toEqual({ shift: 0, blur: 0 })
+    expect(whipAt(WHIP_SEC, 0.25)).toEqual({ shift: 0, blur: 0 })
+    expect(Math.abs(whipAt(WHIP_SEC, -WHIP_SEC * 0.375 + 1e-6).shift)).toBeLessThan(1e-4)
+    expect(Math.abs(whipAt(WHIP_SEC, WHIP_SEC * 0.625 - 1e-6).shift)).toBeLessThan(1e-4)
+    // A longer whip plays the same move slower.
+    expect(whipAt(WHIP_SEC * 2, 2 / 30).shift).toBeCloseTo(at(1).shift, 9)
+    // The same smear whatever the frame rate: at 60 fps a frame's own sixtieth smeared half as far, and the mirrored
+    // edge showed a second face as the new picture landed.
+    expect(whipAt(WHIP_SEC, 1 / 60).blur).toBeGreaterThan(at(1).blur)
   })
 
   it('keeps captions on the speech and never pages across a transition', () => {

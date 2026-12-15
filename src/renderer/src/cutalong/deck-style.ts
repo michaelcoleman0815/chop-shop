@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import { transitionInfo, type Layer } from '../../../shared/edit'
+import { transitionInfo, whipAt, type Layer } from '../../../shared/edit'
 
 /**
  * How a deck looks in the preview at one moment of a transition: an honest
@@ -64,10 +64,24 @@ export function deckStyle(layer: Layer | null): DeckStyle {
                 : `inset(0 0 ${hidden} 0)`
       }
       break
-    case 'slide':
     case 'whip':
+      if (t.sec !== undefined && t.fromCut !== undefined) {
+        // A cut hidden in a move, drawn as the export draws it (whipAt): only the picture showing moves, smeared by
+        // how fast it goes, with its edge reflected into the room it leaves. CSS blurs both ways; the export only
+        // along the move.
+        const at = whipAt(t.sec, t.fromCut)
+        const along = -sign * at.shift
+        wrapper.transform = `translate${axis}(${pct(along)})`
+        if (at.blur > 0.005) wrapper.filter = `blur(${Math.min(24, Math.round(at.blur * 60))}px)`
+        if (Math.abs(along) > 0.001)
+          wrapper.WebkitBoxReflect = axis === 'X' ? (along > 0 ? 'left' : 'right') : along > 0 ? 'above' : 'below'
+        break
+      }
       wrapper.transform = coming ? `translate${axis}(${pct(sign * (1 - p))})` : `translate${axis}(${pct(-sign * p)})`
-      if (info.preview === 'whip') wrapper.filter = `blur(${Math.round(Math.sin(p * Math.PI) * 12)}px)`
+      wrapper.filter = `blur(${Math.round(Math.sin(p * Math.PI) * 12)}px)`
+      break
+    case 'slide':
+      wrapper.transform = coming ? `translate${axis}(${pct(sign * (1 - p))})` : `translate${axis}(${pct(-sign * p)})`
       break
     case 'cover':
       if (coming) wrapper.transform = `translate${axis}(${pct(sign * (1 - p))})`

@@ -300,17 +300,21 @@ function build(ctx: BuildContext): Layer[] {
     const h = Math.min(r.h * 1.3 + 40 * u, frame.height - margin * 2)
     const cx = clamp(r.px, w / 2 + margin, frame.width - w / 2 - margin)
     const cy = clamp(r.py, h / 2 + margin, frame.height - h / 2 - margin)
-    layers.push({
+    const ring = (color: string, width: number, effects?: Effects): Layer => ({
       kind: 'shape',
       start,
       end,
       shape: { type: 'ellipse', w, h, startAngle: -115, sweep: 1.07 },
-      stroke: stroke(10),
+      stroke: stroke(width, color),
       trim: { end: keys([0, 0, 'easy-ease'], [0.34, 1]) },
-      effects: shadow(u),
+      ...(effects ? { effects } : {}),
       transform: { x: cx, y: cy, rotation: -4, ...out() }
     })
-    reach = [cx - w / 2 - 6 * u, cx + w / 2 + 6 * u]
+    // Bold enough to read on a phone, on a thin white edge that keeps it apart from a picture of nearly its own
+    // colour: a red circle round a price on an orange shop page all but vanished at 10 (gifts Short, 14 December
+    // 2026).
+    layers.push(ring('#FFFFFF', 20, shadow(u)), ring(accent, 13))
+    reach = [cx - w / 2 - 10 * u, cx + w / 2 + 10 * u]
     labelY = cy
   } else if (style === 'underline') {
     const m = 14 * u
