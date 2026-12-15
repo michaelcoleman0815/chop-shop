@@ -78,6 +78,25 @@ describe('Cutalong’s skill for Claude Code', () => {
     expect(await refreshSkillOnLaunch({ ...next, packaged: false })).toBe('blocked')
   })
 
+  it('writes the whole skill at launch over the mark the install lines leave', async () => {
+    for (const [name, quoted] of [
+      ['install.sh', /printf '(\{.*\})\\n' >"\$skill\/\.cutalong\.json"/],
+      ['install.ps1', /WriteAllText\(\$mark, '(\{.*\})'\)/]
+    ] as const) {
+      const script = await fs.readFile(join(__dirname, '../../site/src/public', name), 'utf8')
+      const mark = quoted.exec(script)?.[1]
+      expect(mark, name).toBeTruthy()
+      const p = await place()
+      await fs.mkdir(skillFolder(p.home), { recursive: true })
+      await fs.writeFile(join(skillFolder(p.home), STAMP_FILE), mark!)
+      expect(await refreshSkillOnLaunch(p), name).toBe('rewritten')
+      expect(await skillStatus(p)).toMatchObject({ installed: true })
+      expect(await read(p, 'SKILL.md')).toMatch(/Cutalong 0\.5\.1/)
+      // The scripts wait for a mark that isn't theirs.
+      expect(await read(p, STAMP_FILE)).not.toContain('"version":"install"')
+    }
+  })
+
   it('is written only by an installed Cutalong, never over a skill it didn’t write, and taken away only when it did', async () => {
     expect(blockedReason({ ...(await place()), packaged: false })).toMatch(/development copy/)
     expect(blockedReason({ ...(await place()), exe: '/private/var/folders/x/AppTranslocation/y/d/Cutalong.app/Contents/MacOS/Cutalong' })).toMatch(

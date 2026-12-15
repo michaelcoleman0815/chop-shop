@@ -121,6 +121,9 @@ export async function removeSkill(p: SkillPlace): Promise<AgentToolsStatus> {
  * At launch: a skill Cutalong wrote is written again when it was written by another version or for a copy of the
  * app somewhere else, so an update or a move never leaves it pointing at what is gone. Nothing happens to a skill
  * that isn't installed, or from a copy that can't write it.
+ *
+ * The install line on cutalong.io counts on this: it leaves a stamp of its own in an empty folder, opens the app, and
+ * the skill is written here (site/src/public/install.sh and install.ps1).
  */
 export async function refreshSkillOnLaunch(p: SkillPlace): Promise<'rewritten' | 'current' | 'absent' | 'blocked'> {
   const stamp = await readStamp(skillFolder(p.home))

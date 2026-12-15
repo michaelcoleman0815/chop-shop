@@ -265,6 +265,28 @@ description: Cutalong is a Mac video editor for YouTube creators. Drop in your f
     </div>
   </section>
 
+  {{#downloadReady}}<section class="code" id="claude-code" aria-labelledby="code-title">
+    <div class="container">
+      <div class="code-block">
+        <div class="code-copy reveal">
+          <h2 id="code-title">Edit from Claude&nbsp;Code</h2>
+          <p class="lead">One line installs Cutalong and gives Claude Code the skill to use it. Paste it yourself, or ask Claude Code to run&nbsp;it.</p>
+        </div>
+        <div class="code-lines reveal">
+          <div>
+            <h3 class="code-where">On a Mac, in Terminal</h3>
+            <div class="code-line"><code class="mono" id="line-mac">curl -fsSL {{origin}}/install.sh | bash</code><button class="btn btn-quiet" type="button" data-copy="line-mac" aria-describedby="line-mac" hidden>Copy</button></div>
+          </div>
+          <div>
+            <h3 class="code-where">On Windows, in PowerShell</h3>
+            <div class="code-line"><code class="mono" id="line-windows">irm {{origin}}/install.ps1 | iex</code><button class="btn btn-quiet" type="button" data-copy="line-windows" aria-describedby="line-windows" hidden>Copy</button></div>
+          </div>
+          <p class="code-note">Make the first cut in Cutalong. After that, ask Claude Code for changes, and each one is a new version you can&nbsp;undo.</p>
+        </div>
+      </div>
+    </div>
+  </section>{{/downloadReady}}
+
   <section class="questions" id="questions" aria-labelledby="questions-title">
     <div class="container questions-grid">
       <h2 id="questions-title" class="reveal">Questions</h2>

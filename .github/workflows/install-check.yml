@@ -1,0 +1,53 @@
+name: Install line check
+
+# The install lines on cutalong.io (site/src/public/install.sh and install.ps1), run for real on a clean Mac and a
+# clean Windows PC: the latest release downloaded and installed, the app opened, its Claude Code skill written, and
+# the command in it answering.
+on:
+  push:
+    paths:
+      - 'site/src/public/install.*'
+      - '.github/workflows/install-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install
+        run: cat site/src/public/install.sh | bash
+
+      - name: The command in the skill answers
+        run: |
+          test -d /Applications/Cutalong.app
+          ~/.claude/skills/cutalong/cutalong status
+
+      - name: Again, with Cutalong there and open
+        run: cat site/src/public/install.sh | bash
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      # Windows PowerShell 5.1, the one every Windows PC has.
+      - name: Install
+        shell: powershell
+        run: Get-Content site/src/public/install.ps1 -Raw | Invoke-Expression
+
+      - name: The command in the skill answers
+        shell: powershell
+        run: |
+          & "$env:USERPROFILE\.claude\skills\cutalong\cutalong.cmd" status
+          exit $LASTEXITCODE
+
+      - name: Again in PowerShell 7, with Cutalong there and open
+        shell: pwsh
+        run: Get-Content site/src/public/install.ps1 -Raw | Invoke-Expression

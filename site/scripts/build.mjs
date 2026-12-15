@@ -121,6 +121,14 @@ writeFileSync(
 writeFileSync(join(OUT, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${ORIGIN}/sitemap.xml\n`)
 
 cpSync(join(SRC, 'public'), OUT, { recursive: true })
+// The install lines on the page fetch these two, which download from the same releases the buttons do. Windows
+// PowerShell 5.1 reads anything but ASCII wrong.
+const repo = /^https:\/\/github\.com\/[^/]+\/[^/]+/.exec(config.downloadUrl)?.[0]
+for (const name of ['install.sh', 'install.ps1']) {
+  const script = readFileSync(join(SRC, 'public', name), 'utf8')
+  check(repo && script.includes(`'${repo}/releases'`), `${name} should download from ${repo}/releases, as downloadUrl does`)
+  check(name !== 'install.ps1' || /^[\x00-\x7f]*$/.test(script), `${name} should be ASCII only`)
+}
 writeFileSync(
   join(OUT, 'site.webmanifest'),
   JSON.stringify(
@@ -172,6 +180,9 @@ if (!preview) {
       '# Every file in assets/ has its content hash in its name, so it never changes in place.',
       '/assets/*',
       '  Cache-Control: public, max-age=31536000, immutable',
+      '',
+      '# The install lines: text to read in a browser, and never an old copy.',
+      ...['/install.sh', '/install.ps1'].flatMap((path) => [path, '  Content-Type: text/plain; charset=utf-8', '  Cache-Control: no-cache']),
       '',
       '# Keep the pages.dev copies of the site out of search results; the custom domain is the one to index.',
       'https://:project.pages.dev/*',

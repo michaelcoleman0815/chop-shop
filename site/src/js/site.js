@@ -200,6 +200,25 @@ if (getLinks.length) {
   })
 }
 
+// ---- The install lines: a button beside each copies it. Without script the lines are there to select.
+document.querySelectorAll('[data-copy]').forEach((button) => {
+  const line = document.getElementById(button.dataset.copy)
+  let back = 0
+  button.hidden = false
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(line.textContent)
+      button.textContent = 'Copied'
+    } catch {
+      // The browser refused the clipboard: the line is selected instead, ready for the keyboard.
+      getSelection().selectAllChildren(line)
+      button.textContent = 'Selected'
+    }
+    clearTimeout(back)
+    back = setTimeout(() => (button.textContent = 'Copy'), 2000)
+  })
+})
+
 // ---- The header takes a hairline once the page has moved under it.
 const slab = document.querySelector('.slab')
 if (slab) {

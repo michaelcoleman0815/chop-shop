@@ -55,6 +55,18 @@ reply and the Privacy draft switch from “when Cutalong is ready” to the list
 up before were promised one email, when Cutalong is ready: send it, and ask before you write to them about anything
 else.
 
+## The install lines
+
+“Edit from Claude Code” on the landing page shows one line for a Mac and one for Windows. They fetch
+[`src/public/install.sh`](src/public/install.sh) and [`src/public/install.ps1`](src/public/install.ps1), which the build
+copies to the site's root. Each one downloads the latest release, checks it against the release's own checksum,
+installs it and opens it, or keeps a Cutalong that is already there.
+
+They do not write the Claude Code skill. Cutalong does that at launch wherever it finds its mark
+(`refreshSkillOnLaunch` in the app's `src/main/agent-skill.ts`), so the scripts leave the mark, open the app and wait
+for the skill. The build stops if either script names another repository than `downloadUrl`, or if the Windows one has
+anything but ASCII in it.
+
 ## Deploy on Cloudflare Pages
 
 The project is set up with:
