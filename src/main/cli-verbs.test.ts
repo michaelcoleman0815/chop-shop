@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { basename, join } from 'path'
 import { addSources, createDoc, currentCut, currentVersion, wordsFromTranscript, type EditDoc } from '../shared/edit'
 import { BrandSchema, type Brand } from '../shared/brand'
 import type { Brands } from '../shared/brands'
@@ -438,7 +438,7 @@ describe('footage from Claude Code', () => {
   const brings: VerbDeps['footage']['bringIn'] = async (_doc, path) => ({
     kind: path.endsWith('.png') ? 'image' : 'video',
     path,
-    title: path.split('/').pop()!,
+    title: basename(path),
     durationSec: path.endsWith('.png') ? null : 12,
     width: 1920,
     height: 1080,
