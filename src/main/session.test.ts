@@ -140,6 +140,27 @@ describe('one take recorded twice', () => {
     )
   })
 
+  it('takes a camera left running before the first line as the picture, not as B-roll', async () => {
+    const quiet = [
+      facts({ name: '2026-10-16 20-49-09.mp4', durationSec: 50, speech: 0.4 }),
+      facts({ name: 'MVI_0001.MP4', durationSec: 40, speech: 0.1 }),
+      facts({ name: 'MVI_0002.MP4', durationSec: 41, speech: 0.1 }),
+      facts({ name: 'MVI_0004.MP4', durationSec: 12, speech: 0.1 })
+    ]
+    const guess = guessRoles(quiet)
+    expect(guess.talking).toEqual(['/shoot/2026-10-16 20-49-09.mp4'])
+    const heard: string[] = []
+    const roles = await separateSameTakes(guess, quiet, (path) => (heard.push(path), envelopeOf(path)))
+    expect(roles.talking).toEqual(['/shoot/MVI_0001.MP4'])
+    expect(roles.sound).toEqual(['/shoot/2026-10-16 20-49-09.mp4'])
+    // As long as the recorder but another recording, and too short to be its camera.
+    expect(roles.broll).toEqual(['/shoot/MVI_0002.MP4', '/shoot/MVI_0004.MP4'])
+    expect(heard).not.toContain('/shoot/MVI_0004.MP4')
+    expect(roles.reply).toBe(
+      'MVI_0001.MP4 is the talking. The sound comes from 2026-10-16 20-49-09.mp4. MVI_0002.MP4 and MVI_0004.MP4 are B-roll.'
+    )
+  })
+
   it('leaves a second camera of the same take out, and says /angle adds it', async () => {
     const two = [facts({ name: 'MVI_0001.MP4', durationSec: 40 }), facts({ name: 'MVI_0003.MP4', durationSec: 40 })]
     const roles = await separateSameTakes(guessRoles(two), two, envelopeOf)

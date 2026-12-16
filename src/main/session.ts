@@ -194,16 +194,28 @@ function describeRoles(talking: FileFacts[], sound: FileFacts[], broll: FileFact
  * recorder file becomes the sound under the camera's picture, and a second
  * camera is left out, with a sentence saying /angle adds it. Different takes
  * of the same lines never line up that closely, as their timing differs.
+ *
+ * A camera left running before the first line sounds mostly quiet in the part
+ * that is measured, so it can pass for B-roll beside its own recorder file.
+ * One about as long as the recorder that lines up with it is the picture.
  */
 export async function separateSameTakes(
   roles: Roles,
   files: FileFacts[],
   envelopeOf: (path: string) => Promise<Envelope> = (path) => loudnessEnvelope(platform().tool('ffmpeg'), path)
 ): Promise<Roles> {
-  if (roles.talking.length < 2) return roles
   const byPath = new Map(files.map((f) => [f.path, f]))
   const fact = (path: string): FileFacts | undefined => byPath.get(path)
   const recorder = (path: string): boolean => RECORDER_NAME.test(fact(path)?.name ?? '')
+  const alike = (a: number, b: number): boolean => Math.min(a, b) >= 0.8 * Math.max(a, b)
+  /** The recorder files a clip taken for B-roll could be the camera of. */
+  const recordersFor = (path: string): string[] => {
+    const f = fact(path)
+    if (!f?.hasVideo || !f.hasAudio || f.durationSec < 20 || recorder(path)) return []
+    return roles.talking.filter((t) => recorder(t) && alike(f.durationSec, fact(t)?.durationSec ?? 0))
+  }
+  const unsure = roles.broll.filter((path) => recordersFor(path).length > 0)
+  if (roles.talking.length + unsure.length < 2) return roles
   const envelopes = new Map<string, Promise<Envelope | null>>()
   const envelope = (path: string): Promise<Envelope | null> => {
     let e = envelopes.get(path)
@@ -220,8 +232,21 @@ export async function separateSameTakes(
     const shorter = Math.min(ea.db.length * ea.hopSec, eb.db.length * eb.hopSec)
     return trustworthy(o) && o.confidence >= 0.7 && o.overlapSec >= 0.8 * shorter
   }
+  const cameras: string[] = []
+  for (const path of unsure) {
+    for (const of of recordersFor(path)) {
+      if (!(await sameTake(path, of))) continue
+      cameras.push(path)
+      break
+    }
+  }
+  const all = [...roles.talking, ...cameras].sort((a, b) => {
+    const [fa, fb] = [fact(a), fact(b)]
+    return fa && fb ? shot(fa).localeCompare(shot(fb)) : 0
+  })
+  const broll = roles.broll.filter((path) => !cameras.includes(path))
   // Cameras first, so a recorder file is matched with the picture it goes under.
-  const order = [...roles.talking].sort((a, b) => Number(recorder(a)) - Number(recorder(b)))
+  const order = [...all].sort((a, b) => Number(recorder(a)) - Number(recorder(b)))
   const kept: string[] = []
   const sound = [...roles.sound]
   const repeats: { path: string; of: string }[] = []
@@ -237,17 +262,17 @@ export async function separateSameTakes(
     else if (recorder(path)) sound.push(path)
     else repeats.push({ path, of: twin })
   }
-  if (kept.length === roles.talking.length) return roles
-  const talking = roles.talking.filter((p) => kept.includes(p))
+  if (kept.length === all.length) return roles
+  const talking = all.filter((p) => kept.includes(p))
   const list = (paths: string[]): FileFacts[] => paths.map(fact).filter((f): f is FileFacts => !!f)
   const reply = [
-    describeRoles(list(talking), list(sound), list(roles.broll)),
+    describeRoles(list(talking), list(sound), list(broll)),
     ...repeats.map(
       (r) =>
         `${fact(r.path)?.name} is the same take as ${fact(r.of)?.name} from another camera, so I left it out; /angle adds it as a second camera.`
     )
   ].join(' ')
-  return { ...roles, talking, sound, reply }
+  return { ...roles, talking, sound, broll, reply }
 }
 
 const RoleSchema = z.object({

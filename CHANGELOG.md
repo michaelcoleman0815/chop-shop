@@ -4,6 +4,10 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
+## Unreleased
+
+- A camera left running for a while before you start talking is no longer taken for B-roll when you drop it in beside a screen or audio recording of the same take. It's the picture, and the recording goes under it as the sound.
+
 ## 0.7.4 — 2026-12-15
 
 - Claude Code can make a whole edit, from your raw files to the finished export, without you setting anything up in Cutalong first. Tell it which videos or folder to use: it starts the chat, works out which file is you talking, which has the better sound and which is B-roll, and makes the first cut. Cutalong needs no AI key for it, and your words are transcribed on your own computer unless you chose a transcription service in Settings.
