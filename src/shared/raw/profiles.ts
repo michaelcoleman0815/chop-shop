@@ -163,12 +163,19 @@ export function suggestProfile(words: { text: string }[]): { profile: CuttingPro
 /**
  * A preset's style as this profile cuts it: /tighten and /snappy take the
  * profile's pauses and fillers, and drop the takes when the profile says so.
- * Other presets keep their own numbers.
+ * Other presets keep their own numbers, and so do pauses that are the
+ * creator's own (`ownPauses`: a /tighten made from their habits), since what
+ * was measured from their edits says more than the kind of video does.
  */
-export function styleForProfile(command: string, style: StyleSpec, profile: CuttingProfile): StyleSpec {
+export function styleForProfile(
+  command: string,
+  style: StyleSpec,
+  profile: CuttingProfile,
+  ownPauses = false
+): StyleSpec {
   const next: StyleSpec = { ...style }
   if (next.takes && !profile.takes) delete next.takes
-  if (command === 'tighten' || command === 'snappy') {
+  if ((command === 'tighten' || command === 'snappy') && !(ownPauses && next.tighten)) {
     const pick = command === 'tighten' ? profile.tighten : profile.snappy
     if (pick) next.tighten = { maxGapSec: pick.maxGapSec, padSec: pick.padSec, fillers: profile.fillers }
     else delete next.tighten

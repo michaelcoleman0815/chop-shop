@@ -76,7 +76,12 @@ export const PresetSchema = z.object({
       channel: z.string().nullable(),
       measuredAt: z.string()
     })
-    .nullable()
+    .nullable(),
+  /**
+   * A built-in made the creator's own from the habits learned from their edits (learn/habits withHabits): its
+   * pauses and room are theirs, so the kind of video does not replace them (raw/profiles styleForProfile).
+   */
+  fromHabits: z.boolean().optional()
 })
 export type Preset = z.infer<typeof PresetSchema>
 

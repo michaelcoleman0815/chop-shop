@@ -46,6 +46,15 @@ describe('cutting profiles', () => {
     expect(styleForProfile('takes', preset('takes').style, profileById('gaming')!).takes).toBeUndefined()
     // Presets that are not about pauses keep their own numbers.
     expect(styleForProfile('shorts', preset('shorts').style, podcast)).toEqual(preset('shorts').style)
+    // Pauses that are the creator's own (a /tighten made from their habits) stay theirs; takes follow the profile.
+    const own = {
+      takes: true,
+      tighten: { maxGapSec: 0.32, padSec: 0.04, fillers: true },
+      pad: { inSec: 0.04, outSec: 0.04 }
+    }
+    expect(styleForProfile('tighten', own, tech, true)).toEqual(own)
+    const gaming = styleForProfile('tighten', own, profileById('gaming')!, true)
+    expect(gaming).toEqual({ tighten: own.tighten, pad: own.pad })
     expect(PROFILES.map((p) => p.id)).toEqual([
       'talking-head',
       'tech',

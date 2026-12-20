@@ -12,10 +12,14 @@ import { profileFor } from './intake'
  * through `cutalong run` (main/cli-commands).
  */
 
-/** A preset's style on an edit, fitted to the kind of video it is: its own profile, then the brand's niche, then what its words suggest. */
+/**
+ * A preset's style on an edit, fitted to the kind of video it is: its own profile, then the brand's niche, then
+ * what its words suggest. A /tighten made from the creator's habits keeps their pauses and room.
+ */
 export function planPreset(doc: EditDoc, preset: Preset, niche: string): StylePlan {
   const profile = profileFor(doc, niche)
-  return planStyle(doc, styleForProfile(preset.command, preset.style, profile), currentCut(doc), {
+  const style = styleForProfile(preset.command, preset.style, profile, preset.fromHabits === true)
+  return planStyle(doc, style, currentCut(doc), {
     thresholds: profile.takes ?? undefined
   })
 }

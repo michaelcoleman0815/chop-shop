@@ -2,7 +2,20 @@ import { describe, expect, it } from 'vitest'
 import type { Word } from '../edit/schema'
 import { BUILT_IN_PRESETS } from '../presets/preset'
 import type { Alignment } from './align'
-import { fitHabits, habitChanges, habitFacts, habitsStyle, habitsSentence, takeGroups, withHabits } from './habits'
+import { planPreset } from '../plan/styles'
+import { docFor } from '../raw/eval'
+import { FIXTURES } from '../raw/fixtures'
+import {
+  fitHabits,
+  habitChanges,
+  habitFacts,
+  habitsStyle,
+  habitsSentence,
+  habitsUseSentence,
+  MIN_ROOM_SEC,
+  takeGroups,
+  withHabits
+} from './habits'
 import { buildPair } from './label'
 import { CUTTERS, evaluateCutter, styleCutter, type Cutter } from './metrics'
 import { HabitsSchema, LabelledPairSchema, type LabelledPair, type Piece } from './schema'
@@ -238,13 +251,43 @@ describe('cutting with the habits', () => {
     expect(tighten.style.pad).toEqual({ inSec: 0.05, outSec: 0.08 })
     expect(tighten.style.tighten!.padSec).toBeCloseTo(0.07, 2)
     expect(tighten.style.tighten!.fillers).toBe(true)
+    // It still keeps the best takes, as plain /tighten does, and says its pauses are the creator's own.
+    expect(tighten.style.takes).toBe(true)
+    expect(tighten.fromHabits).toBe(true)
     expect(tighten.summary).toMatch(
-      /^Cuts pauses the way you do: past 0\.\d+ s, leaving 0\.05 s before the words and 0\.08 s after, and the ums\.$/
+      /^Keeps the best takes, then cuts pauses the way you do: past 0\.\d+ s, leaving 0\.05 s before the words and 0\.08 s after, and the ums\.$/
     )
     // Everything else is untouched.
     expect(presets.filter((p) => p.command !== 'tighten')).toEqual(
       BUILT_IN_PRESETS.filter((p) => p.command !== 'tighten')
     )
+  })
+
+  it('never cuts closer than MIN_ROOM_SEC to a word, however tight the creator cuts', () => {
+    // Three Shorts cut tight measure about 0 s either side; cut there, soft edges of words go.
+    const tight = { ...habits, pad: { beforeSec: 0.002, afterSec: 0.003, count: 27, heard: true } }
+    const style = habitsStyle(tight)
+    expect(MIN_ROOM_SEC).toBe(0.04)
+    expect(style.pad).toEqual({ inSec: 0.04, outSec: 0.04 })
+    expect(style.tighten!.padSec).toBe(0.04)
+    expect(habitsUseSentence(tight)).toMatch(/, leaving 0\.04 s before the words and 0\.04 s after\.$/)
+    const tighten = withHabits(BUILT_IN_PRESETS, tight).find((p) => p.command === 'tighten')!
+    expect(tighten.summary).toMatch(/leaving 0\.04 s before the words and 0\.04 s after/)
+  })
+
+  it('keeps the best takes and the creator\'s pauses, whatever kind of video it is', () => {
+    const { doc } = docFor(FIXTURES.find((x) => x.name === 'whole line said twice')!)
+    const plain = planPreset(doc, BUILT_IN_PRESETS.find((p) => p.command === 'tighten')!, 'tech')
+    const mine = planPreset(doc, withHabits(BUILT_IN_PRESETS, habits).find((p) => p.command === 'tighten')!, 'tech')
+    const tightenOf = (ops: { op: string }[]): unknown =>
+      (ops.find((o) => o.op === 'tighten') as { set?: unknown } | undefined)?.set
+    // Plain /tighten takes the profile's pauses; with the habits, the creator's stay.
+    expect(tightenOf(plain.ops)).toEqual({ maxGapSec: 0.25, padSec: 0.05, fillers: true })
+    expect(tightenOf(mine.ops)).toEqual(habitsStyle(habits).tighten)
+    // Both drop the line said first.
+    const strikes = (ops: { op: string }[]): unknown[] => ops.filter((o) => o.op === 'strike')
+    expect(strikes(plain.ops).length).toBeGreaterThan(0)
+    expect(strikes(mine.ops)).toEqual(strikes(plain.ops))
   })
 
   it('cuts closer to the creator than plain /tighten does', () => {

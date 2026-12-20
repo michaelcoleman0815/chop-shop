@@ -299,6 +299,17 @@ function threshold(decisions: { gap: number; shortened: boolean }[]): number {
 const TIGHTEN = BUILT_IN_PRESETS.find((p) => p.command === 'tighten')!
 const BASE = TIGHTEN.style.tighten!
 
+/**
+ * The least room kept either side of a cut, however close the creator cuts. Room is measured from the words'
+ * edges as the recording was heard (audio/snap), so a creator who cuts tight measures about 0 s; cut at 0 s, a
+ * word that starts hard starts under the render's de-click fade, and the soft edge of a word ("th", a trailing
+ * "-ing") 30 to 35 dB under the voice is cut short. On a real raw take 0.04 s kept every such edge whole, and a
+ * creator's own joins keep about that much.
+ */
+export const MIN_ROOM_SEC = 0.04
+
+const roomSec = (sec: number, most: number): number => clamp(r2(sec), MIN_ROOM_SEC, most)
+
 /** The habits as a style: pauses cut where the creator cuts them, with their room either side. */
 export function habitsStyle(h: Habits): StyleSpec {
   const pad = h.pad ?? (h.pauses ? { beforeSec: h.pauses.medianSec / 2, afterSec: h.pauses.medianSec / 2 } : null)
@@ -307,33 +318,41 @@ export function habitsStyle(h: Habits): StyleSpec {
   const style: StyleSpec = {
     tighten: {
       maxGapSec: clamp(r2(maxGap), 0.05, 5),
-      padSec: pad ? clamp(r2((pad.beforeSec + pad.afterSec) / 2), 0, 0.5) : BASE.padSec,
+      padSec: pad ? roomSec((pad.beforeSec + pad.afterSec) / 2, 0.5) : BASE.padSec,
       fillers: h.fillers && h.fillers.of > 0 ? h.fillers.n / h.fillers.of >= 0.5 : BASE.fillers
     }
   }
-  if (pad) style.pad = { inSec: clamp(r2(pad.beforeSec), 0, 1), outSec: clamp(r2(pad.afterSec), 0, 1) }
+  if (pad) style.pad = { inSec: roomSec(pad.beforeSec, 1), outSec: roomSec(pad.afterSec, 1) }
   return style
 }
 
-/** The slash commands with /tighten cutting the creator's way, once they have chosen to use their habits. */
+/**
+ * The slash commands with /tighten cutting the creator's way, once they have chosen to use their habits: it
+ * still keeps the best takes, and its pauses and room are theirs (fromHabits), whatever kind of video it is.
+ */
 export function withHabits(presets: Preset[], habits: Habits | null): Preset[] {
   if (!habits) return presets
   return presets.map((p) => (p.command === 'tighten' && p.builtIn ? habitTighten(p, habits) : p))
 }
 
+/** The room at a cut, as the habits' style keeps it. */
+function roomWords(style: StyleSpec, heard: boolean): string {
+  if (!style.pad) return ''
+  return heard
+    ? `, leaving ${seconds(style.pad.inSec)} before the words and ${seconds(style.pad.outSec)} after`
+    : `, leaving ${seconds(style.pad.inSec + style.pad.outSec)} at each cut`
+}
+
 function habitTighten(p: Preset, h: Habits): Preset {
-  const style = habitsStyle(h)
+  const style: StyleSpec = { ...p.style, ...habitsStyle(h) }
   const t = style.tighten!
-  const room = !style.pad
-    ? ''
-    : h.pad && !h.pad.heard
-      ? `, leaving ${seconds(style.pad.inSec + style.pad.outSec)} at each cut`
-      : `, leaving ${seconds(style.pad.inSec)} before the words and ${seconds(style.pad.outSec)} after`
+  const room = roomWords(style, !h.pad || h.pad.heard)
+  const cuts = p.style.takes ? 'Keeps the best takes, then cuts' : 'Cuts'
   const summary =
     t.maxGapSec >= 5
-      ? `Cuts the way you do: pauses stay as you leave them${t.fillers ? ', the ums go' : ''}.`
-      : `Cuts pauses the way you do: past ${seconds(t.maxGapSec)}${room}${t.fillers ? ', and the ums' : ''}.`
-  return { ...p, summary, style }
+      ? `${cuts} the way you do: pauses stay as you leave them${t.fillers ? ', the ums go' : ''}.`
+      : `${cuts} pauses the way you do: past ${seconds(t.maxGapSec)}${room}${t.fillers ? ', and the ums' : ''}.`
+  return { ...p, summary, style, fromHabits: true }
 }
 
 /** How often, in words. */
@@ -415,18 +434,16 @@ export function habitsKey(h: Habits): string {
 
 /** What keeping the habits does, in a sentence. */
 export function habitsUseSentence(h: Habits): string {
-  const t = habitsStyle(h).tighten!
+  const style = habitsStyle(h)
+  const t = style.tighten!
   if (t.maxGapSec >= 5) {
     return `With these, /tighten and /brand leave your pauses as they are${t.fillers ? ' and cut the ums' : ''}.`
   }
   const what = t.fillers
     ? `the ums and any pause past ${seconds(t.maxGapSec)}`
     : `any pause past ${seconds(t.maxGapSec)}`
-  const room = !h.pad
-    ? ''
-    : h.pad.heard
-      ? `, leaving ${seconds(h.pad.beforeSec)} before the words and ${seconds(h.pad.afterSec)} after`
-      : `, leaving ${seconds(h.pad.beforeSec + h.pad.afterSec)} at each cut`
+  // The room the cuts will really keep: the creator's, never under MIN_ROOM_SEC.
+  const room = h.pad ? roomWords(style, h.pad.heard) : ''
   return `With these, /tighten and /brand cut ${what}${room}.`
 }
 
