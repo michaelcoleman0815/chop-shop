@@ -118,7 +118,7 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 const SPEECH_SAMPLE_SEC = 180
 
 /** Where the built-in sound effects are kept once made. */
-const sfxDir = (): string => join(app.getPath('userData'), 'sfx')
+export const sfxDir = (): string => join(app.getPath('userData'), 'sfx')
 
 /** The folders a person's own sound effects are usually in. */
 const soundFolders = (): string[] => [
@@ -140,7 +140,7 @@ function readSounds(): Promise<OwnSound[]> {
   return readingSounds
 }
 /** What the app asks a plan for: the edit, the words or notes, and what the person said yes to first (main/plan-quote). */
-type PlanRequest = {
+export type PlanRequest = {
   doc: unknown
   request: string
   notes: Note[]
@@ -317,6 +317,44 @@ export async function lineUpCamera(path: string, of: string) {
     return { ok: false as const, message: message(err) }
   }
 }
+
+/**
+ * Claude's plan for an edit and what is asked of it, with what the brand has learned, its logos, its never list, how
+ * its videos run and the person's own sounds: for the window, and for the panel in Premiere (main/premiere-panel).
+ */
+export async function planFor(req: PlanRequest, progress: (stage: string) => void): ReturnType<typeof planEdit> {
+  const parsed = EditDocSchema.safeParse(req.doc)
+  const brand = parsed.success ? await brandOfDoc(parsed.data) : await readBrand()
+  // What this brand has learned from its own chats.
+  const preferences = await preferencesForPlanner(brand.id).catch(() => [])
+  const logos = brand.logos.map((l) => l.name)
+  const never = await neverForBrand(brand.id).catch(() => [])
+  const said = neverForPlanner(never)
+  // How the brand's own videos run, when any were learned: a Short asked for aims at their usual length.
+  const habits = habitLines(brand.videos)
+  // Their own sound effects, so the edit reaches for those before the made ones.
+  const sounds = await soundsInTime()
+  // What the last edits looked like, so this one is not the same again.
+  const before = parsed.success ? await lately(latelyPath(), parsed.data.id).catch(() => []) : []
+  const local = getSettings().localPlanner
+  const result = local
+    ? await planEditLocally({ ...req, preferences, logos, never: said, habits }, { host: await localHost(), model: local })
+    : await planEdit({ ...req, preferences, logos, never: said, habits, sounds, lately: before }, { progress })
+  if (!parsed.success) return result
+  const offered = keepOffList(result, parsed.data, never, brandInSentence(brand))
+  if (offered.ok) await remember(latelyPath(), parsed.data, offered.ops).catch(() => undefined)
+  return offered
+}
+
+/** What a plan would cost, with the person's sounds counted in; null where it costs nothing or cannot run. */
+export async function quoteFor(req: Omit<QuoteInput, 'more'>): Promise<ReturnType<typeof planQuote>> {
+  if (getSettings().localPlanner || !(await keyDeps().read())) return null
+  const sounds = await soundsInTime()
+  return planQuote({ ...req, more: soundsLines(sounds).join('\n').length + 1200 }, getSettings())
+}
+
+/** Whether words can be planned here at all: Claude with the person's key, or a local AI. */
+export const canPlan = async (): Promise<boolean> => !!getSettings().localPlanner || !!(await keyDeps().read())
 
 export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: string) => string }): void {
   /**
@@ -575,49 +613,11 @@ export function registerCutalongIpc(deps: { send: Send; mediaUrlFor: (path: stri
   // brand's videos usually run (shared/channel-habits).
   // Claude plans unless the person picked a model on this Mac in Settings.
   // The edit's own brand gives the logos and the never list, which the plan is checked against too.
-  ipcMain.handle(
-    'cut:plan',
-    async (
-      e,
-      req: PlanRequest
-    ) => {
-      const parsed = EditDocSchema.safeParse(req.doc)
-      const brand = parsed.success ? await brandOfDoc(parsed.data) : await readBrand()
-      // What this brand has learned from its own chats.
-      const preferences = await preferencesForPlanner(brand.id).catch(() => [])
-      const logos = brand.logos.map((l) => l.name)
-      const never = await neverForBrand(brand.id).catch(() => [])
-      const said = neverForPlanner(never)
-      // How the brand's own videos run, when any were learned: a Short asked for aims at their usual length.
-      const habits = habitLines(brand.videos)
-      // Their own sound effects, so the edit reaches for those before the made ones.
-      const sounds = await soundsInTime()
-      // What the last edits looked like, so this one is not the same again.
-      const before = parsed.success ? await lately(latelyPath(), parsed.data.id).catch(() => []) : []
-      const local = getSettings().localPlanner
-      const result = local
-        ? await planEditLocally(
-            { ...req, preferences, logos, never: said, habits },
-            { host: await localHost(), model: local }
-          )
-        : await planEdit(
-            { ...req, preferences, logos, never: said, habits, sounds, lately: before },
-            { progress: (stage) => deps.send(e.sender, 'cut:progress', { stage, percent: null }) }
-          )
-      if (!parsed.success) return result
-      const offered = keepOffList(result, parsed.data, never, brandInSentence(brand))
-      if (offered.ok) await remember(latelyPath(), parsed.data, offered.ops).catch(() => undefined)
-      return offered
-    }
-  )
+  ipcMain.handle('cut:plan', (e, req: PlanRequest) => planFor(req, (stage) => deps.send(e.sender, 'cut:progress', { stage, percent: null })))
 
   // What an edit will cost, before it starts: worked out here from what it would send, with nothing asked of Claude.
   // Null where it costs nothing (a local AI) or cannot run (no key).
-  ipcMain.handle('cut:quote', async (_e, req: Omit<QuoteInput, 'more'>) => {
-    if (getSettings().localPlanner || !(await keyDeps().read())) return null
-    const sounds = await soundsInTime()
-    return planQuote({ ...req, more: soundsLines(sounds).join('\n').length + 1200 }, getSettings())
-  })
+  ipcMain.handle('cut:quote', (_e, req: Omit<QuoteInput, 'more'>) => quoteFor(req))
 
   // Claude reads a message before any footage is read: one edit, a vlog,
   // clips from a long recording, words kept for footage still to come, or a

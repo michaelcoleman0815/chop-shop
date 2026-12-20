@@ -56,6 +56,7 @@ import type { Make } from '../shared/make/schema'
 import type { Kept } from '../shared/make/kept'
 import type { WindowReply, WindowRequest } from '../shared/cli/window'
 import type { AgentToolsStatus } from '../shared/cli/skill'
+import type { PremierePanelStatus } from '../shared/premiere/panel'
 
 type Progress = { stage: string; percent: number | null }
 
@@ -614,6 +615,10 @@ const api = {
   agentStatus: (): Promise<AgentToolsStatus> => ipcRenderer.invoke('agent:status'),
   agentInstall: (): Promise<AgentToolsStatus> => ipcRenderer.invoke('agent:install'),
   agentRemove: (): Promise<AgentToolsStatus> => ipcRenderer.invoke('agent:remove'),
+  /** Cutalong's panel in Premiere Pro (main/panel-host): whether it is in, and putting it in or taking it out. */
+  panelStatus: (): Promise<PremierePanelStatus> => ipcRenderer.invoke('panel:status'),
+  panelInstall: (): Promise<PremierePanelStatus> => ipcRenderer.invoke('panel:install'),
+  panelRemove: (): Promise<PremierePanelStatus> => ipcRenderer.invoke('panel:remove'),
   /** `quick` takes a key Anthropic accepted before as working, without asking again: for launch. */
   checkKey: (opts?: {
     quick?: boolean

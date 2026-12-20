@@ -129,6 +129,8 @@ export function parseXmeml(text: string): XmemlSequence | null {
   for (const f of descendantsOf(doc, 'file')) {
     const id = f.attrs.id
     if (!id || files.has(id) || f.children.length === 0) continue
+    // A title or a shape Premiere draws itself says so in place of a path: there is no file to find.
+    if (childOf(f, 'mediaSource')) continue
     const url = textOf(f, 'pathurl')
     const video = pathOf(f, 'media', 'video', 'samplecharacteristics')
     files.set(id, {

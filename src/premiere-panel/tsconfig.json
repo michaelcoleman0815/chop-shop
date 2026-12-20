@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.web.json",
+  "compilerOptions": { "composite": false, "types": [], "target": "ES2021", "lib": ["ES2021", "DOM", "DOM.Iterable"] },
+  "include": ["./**/*"],
+  "exclude": []
+}

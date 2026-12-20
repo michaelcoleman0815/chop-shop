@@ -73,7 +73,9 @@ type Plan = (doc: EditDoc, never: NeverItem[], brand: Brand) => Promise<Planned 
 
 export function runVerb(
   deps: VerbDeps,
-  jobs: Jobs
+  jobs: Jobs,
+  /** Who ran it, as the chat says it. */
+  by = 'Claude Code'
 ): (chat: ProjectSummary, args: Record<string, unknown>, progress: Progress) => Promise<CliAnswer> {
   const own = deps.commands
 
@@ -138,7 +140,7 @@ export function runVerb(
           .join('\n'),
         data: { done: true, chat: chat.name, version: v.n, summary: v.summary, command }
       }
-      return { next: v.next, line: `Claude Code ran /${command}: v${v.n}. ${v.summary}` }
+      return { next: v.next, line: `${by} ran /${command}: v${v.n}. ${v.summary}` }
     })
     return kept.kept ? answer : kept.answer
   }

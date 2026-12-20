@@ -9,6 +9,7 @@ import { planQuote } from '../../../src/main/plan-quote'
 import { triage } from '../../../src/main/triage'
 import { improveAsk } from '../../../src/main/improve-ask'
 import type { AgentToolsStatus } from '../../../src/shared/cli/skill'
+import type { PremierePanelStatus } from '../../../src/shared/premiere/panel'
 import { downloadModel, hasModel, modelSizeMb, type WhisperModel } from '../../../src/main/transcribe'
 import { analyzeTrack } from '../../../src/main/music'
 import { makeAllSfx, readSound } from '../../../src/main/sfx'
@@ -128,6 +129,13 @@ const NO_CLAUDE_CODE: AgentToolsStatus = {
   command: null,
   claudeCode: false,
   blocked: 'Claude Code runs on a Mac or a PC. Install the skill from Cutalong there.'
+}
+
+const NO_PREMIERE: PremierePanelStatus = {
+  installed: false,
+  premiere: false,
+  blocked: 'Premiere Pro runs on a Mac or a PC. Install the panel from Cutalong there.',
+  open: false
 }
 
 export function createPhoneApi(parts: PhoneApiParts): CutalongApi {
@@ -304,6 +312,9 @@ export function createPhoneApi(parts: PhoneApiParts): CutalongApi {
     agentStatus: async () => NO_CLAUDE_CODE,
     agentInstall: async () => NO_CLAUDE_CODE,
     agentRemove: async () => NO_CLAUDE_CODE,
+    panelStatus: async () => NO_PREMIERE,
+    panelInstall: async () => NO_PREMIERE,
+    panelRemove: async () => NO_PREMIERE,
     studyInspiration: async () => ({ ok: false as const, message: ON_THE_MAC.study }),
     onInspirationProgress: quiet,
     listPresets: () => savedPresets(),

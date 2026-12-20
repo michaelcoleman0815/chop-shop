@@ -3,6 +3,7 @@ import type { MapStatus } from '../../../../../shared/maps'
 import { SIGN_IN_LOCKED, signInBrowsers } from '../../../../../shared/platform'
 import type { Settings, UpdateState } from '../../../../../shared/types'
 import type { AgentToolsStatus } from '../../../../../shared/cli/skill'
+import type { PremierePanelStatus } from '../../../../../shared/premiere/panel'
 import { api, device } from '../../api'
 import { Button } from '../../components/ui'
 import { grow } from '../../motion'
@@ -176,6 +177,54 @@ function ClaudeCodeRow(): JSX.Element {
   )
 }
 
+/** Cutalong's panel inside Premiere Pro (main/panel-install): put in and taken out here, and put in again by an update. */
+function PremiereRow(): JSX.Element {
+  const [status, setStatus] = useState<PremierePanelStatus | null>(null)
+  const [working, setWorking] = useState<'install' | 'remove' | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  // Just put in while Premiere was open: it shows at once, unless one was taken out since Premiere opened.
+  const [wasOpen, setWasOpen] = useState(false)
+
+  useEffect(() => {
+    void api.panelStatus().then(setStatus, () => undefined)
+  }, [])
+
+  const change = async (to: 'install' | 'remove'): Promise<void> => {
+    setProblem(null)
+    setWorking(to)
+    try {
+      const next = await (to === 'install' ? api.panelInstall() : api.panelRemove())
+      setStatus(next)
+      setProblem(next.failed ?? null)
+      setWasOpen(to === 'install' && next.installed && next.open)
+    } catch (err) {
+      setProblem(`That didn’t work: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setWorking(null)
+    }
+  }
+
+  const installed = !!status?.installed
+  return (
+    <SetRow
+      title="Premiere Pro"
+      tag={installed ? 'Installed' : undefined}
+      desc={
+        problem ??
+        (installed
+          ? `In Premiere, open Window, then UXP Plugins, then Cutalong. ${wasOpen ? 'If it isn’t there, close Premiere and open it again.' : 'The panel updates with Cutalong.'}`
+          : (status?.blocked ?? 'Adds a Cutalong panel to Premiere, kept up to date with Cutalong.'))
+      }
+      find="adobe premiere pro panel plugin extension uxp"
+      control={
+        <Button small disabled={!status || !!working || (!installed && !!status.blocked)} onClick={() => void change(installed ? 'remove' : 'install')}>
+          {working === 'install' ? 'Installing…' : working === 'remove' ? 'Removing…' : installed ? 'Remove' : 'Install'}
+        </Button>
+      }
+    />
+  )
+}
+
 export function ThisComputerSection({
   settings,
   onSettings
@@ -240,6 +289,7 @@ export function ThisComputerSection({
       )}
       {!device.away['feature:maps'] && <MapsRow />}
       {!phone && <ClaudeCodeRow />}
+      {!phone && <PremiereRow />}
       {!phone && (
         <SetRow
           title="Updates"

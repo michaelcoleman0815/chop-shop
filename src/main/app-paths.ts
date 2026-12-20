@@ -26,4 +26,6 @@ const testData = process.env.CUTALONG_TEST_DATA
 if (testData) {
   app.setPath('userData', join(testData, 'userData'))
   app.setPath('videos', join(testData, 'videos'))
+  // Where other programs' own folders are, such as Adobe's list of Premiere's panels.
+  app.setPath('appData', testData)
 }

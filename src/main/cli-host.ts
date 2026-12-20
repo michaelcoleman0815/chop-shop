@@ -19,7 +19,9 @@ import { extendCut, prepareCut, renderEdit, sortFootage } from './cut-work'
 import { analyzeTrack, findTracks } from './music'
 import { FFMPEG_PATH } from './ffmpeg'
 import { cliBridge } from './cli-bridge'
-import { cliVerbs } from './cli-verbs'
+import { cliVerbs, type VerbDeps } from './cli-verbs'
+import { cliJobs } from './cli-jobs'
+import { startPremierePanel } from './panel-host'
 import { startControl } from './control'
 import { installSkill, refreshSkillOnLaunch, removeSkill, skillStatus, type SkillPlace } from './agent-skill'
 import type { WindowReply } from '../shared/cli/window'
@@ -63,7 +65,8 @@ export function startCli(window: () => BrowserWindow | null): void {
   // The page itself loaded again (a reload): it says it is ready once more when its chat is in.
   window()?.webContents.on('did-navigate', () => bridge.gone())
 
-  const answer = cliVerbs({
+  const jobs = cliJobs()
+  const deps: VerbDeps = {
     version: app.getVersion(),
     updateWaiting: () => getUpdateState().status === 'ready',
     recent: recentProjects,
@@ -129,10 +132,13 @@ export function startCli(window: () => BrowserWindow | null): void {
       },
       findTracks: (query) => findTracks(query, [app.getPath('music')]),
       findSubjects
-    }
-  })
+    },
+    jobs
+  }
+  // The panel in Premiere edits the same chats, by the same commands (main/panel-host).
+  startPremierePanel(deps, jobs)
 
-  void startControl({ dir: app.getPath('userData'), version: app.getVersion(), answer })
+  void startControl({ dir: app.getPath('userData'), version: app.getVersion(), answer: cliVerbs(deps) })
     .then((control) => app.on('will-quit', () => void control.close()))
     .catch((err) => console.error('[cli] the cutalong command cannot reach this app:', err))
 

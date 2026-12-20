@@ -6,6 +6,9 @@ Changes waiting for the next version go under "Unreleased". When the version goe
 
 ## Unreleased
 
+- Cutalong has a panel inside Premiere Pro, for version 25.6 and newer. Install it in Settings, under This Mac, then open Window, UXP Plugins, Cutalong in Premiere. It works from the sequence you have open: ask for the best takes, tighter pauses, a Short, captions or music, look over the script with what would go crossed out, and the cut opens as a new sequence. Your own sequence is never changed.
+- A cut made from the panel is sliced from your own clips, so their colour, effects, titles and microphone tracks stay on, and captions go in as Premiere text on a track of their own, so any of them can be retyped or restyled.
+- A Premiere project made with /premiere no longer opens with a red out-of-sync mark on its clips: each clip's sound now starts on the same part of a frame as its picture.
 - A camera left running for a while before you start talking is no longer taken for B-roll when you drop it in beside a screen or audio recording of the same take. It's the picture, and the recording goes under it as the sound.
 
 ## 0.7.4 — 2026-12-15

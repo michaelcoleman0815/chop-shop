@@ -81,6 +81,7 @@ import { mockCutouts } from './mattes-mock'
 import { CHANGES } from './changelog'
 import { chipOf } from './start-chips'
 import type { AgentToolsStatus } from '../../../shared/cli/skill'
+import type { PremierePanelStatus } from '../../../shared/premiere/panel'
 
 /**
  * Improve in the preview, which cannot reach Claude: each kind's ask on Start
@@ -106,6 +107,10 @@ const agentInPreview = (): AgentToolsStatus => ({
   claudeCode: true,
   blocked: null
 })
+
+/** The Premiere panel's row, in the preview: goes in and out of a Premiere that isn't there. */
+let panelInstalled = false
+const panelInPreview = (): PremierePanelStatus => ({ installed: panelInstalled, premiere: true, blocked: null, open: false })
 
 function improvedInPreview(ask: string): string {
   const chip = chipOf(ask)
@@ -946,6 +951,16 @@ export function createMockApi(): CutalongApi {
     agentRemove: async () => {
       agentInstalled = false
       return agentInPreview()
+    },
+    panelStatus: async () => panelInPreview(),
+    panelInstall: async () => {
+      await sleep(600)
+      panelInstalled = true
+      return panelInPreview()
+    },
+    panelRemove: async () => {
+      panelInstalled = false
+      return panelInPreview()
     },
 
     studyInspiration: async ({ url, path }) => {

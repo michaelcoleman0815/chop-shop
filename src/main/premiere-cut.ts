@@ -601,15 +601,19 @@ function xmemlWriter(opts: {
   /**
    * Where a clip starting on frame `start` reads its file from. A picture shows
    * what the export shows there: the first of the file's own frames at or
-   * after where its piece started, and one frame on for every frame since. A
-   * sound starts on a frame too, so it reads from the moment that frame is
-   * on the piece's clock, which keeps every word where the export has it.
+   * after where its piece started, and one frame on for every frame since. The
+   * sound linked to a picture reads from the same moment of the file, on the
+   * same clock, J and L cuts included: a part of a frame between them is
+   * enough for Premiere to mark every clip out of sync. A sound on its own
+   * reads from the moment its frame is on the piece's clock, which keeps
+   * every word where the export has it.
    */
   const inPoint = (p: Placed, start: number, still: boolean): number => {
     if (still) return 0
-    const o = p.origin
-    if (p.kind === 'audio') return Math.max(0, o.srcStart + (start / rate.fps - o.outStart))
-    const own = sequenceRate(media.get(p.path)?.video?.fps || opts.fps).fps
+    const lead = p.kind === 'audio' && p.group !== undefined ? groupOf(p.group)?.find((g) => g.kind === 'video' && g.path === p.path) : p
+    if (!lead || lead.kind === 'audio') return Math.max(0, p.origin.srcStart + (start / rate.fps - p.origin.outStart))
+    const o = lead.origin
+    const own = sequenceRate(media.get(lead.path)?.video?.fps || opts.fps).fps
     return Math.max(0, Math.ceil(o.srcStart * own - 1e-6) / own + (start - frame(o.outStart)) / rate.fps)
   }
 

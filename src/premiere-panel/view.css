@@ -1,0 +1,619 @@
+/* The Cutalong panel in Premiere: the app's own paper and serif, on Premiere's greys. */
+:root {
+  --ground: #1f1f1f;
+  --card: #292929;
+  --well: #333230;
+  --line: #353535;
+  --line-mid: #505050;
+  --line-strong: #858585;
+  --ink: #f4f1ea;
+  --on-ink: #1f1f1f;
+  --ink-soft: #d5d2cb;
+  --muted: #a9a69f;
+  --coral: #ff6e4e;
+  --pick: #8db9f7;
+  --pickbg: #2d4262;
+  --hl: #6a5520;
+  --hover: #272727;
+  --now: #2f2f2e;
+  --sendbg: #45443f;
+  --error: #ff9c8a;
+  color-scheme: dark;
+}
+:root[data-theme='light'] {
+  --ground: #f3f3f3;
+  --card: #ffffff;
+  --well: #e4e2de;
+  --line: #dadada;
+  --line-mid: #bdbdbd;
+  --line-strong: #858585;
+  --ink: #22232b;
+  --on-ink: #fafafa;
+  --ink-soft: #45464f;
+  --muted: #62636b;
+  --coral: #ff5a36;
+  --pick: #2f63b5;
+  --pickbg: #d3e2fa;
+  --hl: #fbe588;
+  --hover: #ebebeb;
+  --now: #e3e3e1;
+  --sendbg: #e2e0db;
+  --error: #b3261e;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font-family: 'Figtree Variable', -apple-system, 'Segoe UI', sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+button {
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--pick);
+  outline-offset: 1px;
+}
+input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.mono {
+  font-family: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+}
+.serif {
+  font-family: 'Source Serif 4 Variable', Georgia, serif;
+}
+
+.cp {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The sequence that is open, and how long it runs. */
+.cp-head {
+  flex: none;
+  height: 40px;
+  padding: 0 10px 0 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.cp-name {
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.cp-length {
+  font-size: 11px;
+  color: var(--muted);
+  flex: 1;
+}
+.cp-over {
+  flex: none;
+  border: 1px solid transparent;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 999px;
+}
+
+/* Cutalong not open, and no sequence open. */
+.cp-closed {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 28px 72px;
+  gap: 14px;
+}
+.cp-closed h1 {
+  margin: 6px 0 0;
+  font-size: 21px;
+  line-height: 25px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.cp-closed p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 20px;
+  color: var(--ink-soft);
+  max-width: 30em;
+}
+.cp-closed .cp-pri {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+
+.cp-pri {
+  background: var(--ink);
+  color: var(--on-ink);
+  font-weight: 600;
+  font-size: 13.5px;
+  line-height: 18px;
+  padding: 9px 18px;
+  border-radius: 999px;
+}
+.cp-pri.small {
+  font-size: 13px;
+  padding: 7px 16px;
+}
+.cp-sec {
+  border: 1px solid var(--line-mid);
+  color: var(--ink-soft);
+  border-radius: 999px;
+}
+.cp-sec.small {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  padding: 6px 14px;
+}
+
+/* Start: what it can do, with the command for each. */
+.cp-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.cp-start {
+  padding: 30px 0 12px;
+}
+.cp-start h1 {
+  margin: 0;
+  padding: 0 18px;
+  font-size: 25px;
+  line-height: 30px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+.cp-start h1 span {
+  font-style: italic;
+  font-weight: 500;
+  font-size: 1.06em;
+  letter-spacing: -0.01em;
+  background: linear-gradient(transparent 14%, var(--hl) 14%, var(--hl) 92%, transparent 92%);
+  padding: 0 5px;
+  margin: 0 -2px;
+  border-radius: 3px;
+}
+.cp-start p {
+  margin: 0;
+  padding: 8px 18px 20px;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--ink-soft);
+}
+.cp-rows {
+  border-top: 1px solid var(--line);
+}
+.cp-row {
+  width: 100%;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 18px 13px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: baseline;
+}
+.cp-row b {
+  font-size: 13.5px;
+  line-height: 19px;
+  font-weight: 600;
+}
+.cp-row .mono {
+  font-size: 11px;
+  color: var(--muted);
+}
+.cp-row small {
+  grid-column: 1 / -1;
+  font-size: 12.5px;
+  line-height: 17px;
+  color: var(--muted);
+}
+
+/* What was asked, and what came of it. */
+.cp-thread {
+  padding: 16px 0 14px;
+}
+.cp-you {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 0 14px 14px 56px;
+  scroll-margin-top: 16px;
+}
+.cp-you div {
+  background: var(--well);
+  border-radius: 14px 14px 4px 14px;
+  padding: 8px 13px;
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.cp-you small {
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--muted);
+}
+.cp-reply {
+  padding: 0 18px 4px;
+  font-size: 16px;
+  line-height: 24px;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.cp-reply + .cp-reply {
+  margin-top: 10px;
+}
+/* A space before the next thing asked. */
+.cp-reply + .cp-you,
+.cp-actions + .cp-you {
+  margin-top: 20px;
+}
+.cp-reply.wrong {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
+}
+.cp-reply.wrong svg {
+  margin-top: 4px;
+  color: var(--error);
+}
+.cp-aside {
+  display: block;
+  margin-top: 4px;
+  font-family: 'Figtree Variable', -apple-system, 'Segoe UI', sans-serif;
+  font-size: 12.5px;
+  line-height: 17px;
+  color: var(--muted);
+}
+.cp-actions {
+  padding: 12px 18px 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cp-next {
+  padding: 12px 18px 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cp-next button {
+  font-size: 11.5px;
+  line-height: 15px;
+  padding: 5px 11px;
+}
+
+/* Long work: the steps it has taken, then how far it is. */
+.cp-work {
+  padding: 2px 18px 0;
+}
+.cp-step {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 5px 0;
+  font-size: 13.5px;
+  line-height: 19px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.cp-step.done {
+  color: var(--muted);
+}
+.cp-step svg {
+  flex: none;
+  color: var(--muted);
+}
+.cp-live {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 6px 3px 0;
+  border-radius: 50%;
+  background: var(--ink);
+  animation: cp-breathe 1.6s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+@keyframes cp-breathe {
+  50% {
+    opacity: 0.35;
+  }
+}
+.cp-bar {
+  height: 2px;
+  border-radius: 2px;
+  background: var(--line);
+  margin: 16px 0 12px;
+  overflow: hidden;
+}
+.cp-bar i {
+  display: block;
+  height: 100%;
+  background: var(--ink-soft);
+  border-radius: 2px;
+  transform-origin: 0 50%;
+  transition: transform 260ms cubic-bezier(0.2, 0, 0, 1);
+}
+.cp-note {
+  font-size: 14.5px;
+  line-height: 21px;
+  color: var(--ink-soft);
+}
+
+/* The script: what plays, and what was left out. */
+.cp-hint {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 16px 18px 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cp-hint .mono {
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+.cp-line {
+  position: relative;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: start;
+  padding-right: 10px;
+}
+.cp-line > .n {
+  font-size: 10.5px;
+  line-height: 22px;
+  padding-top: 4px;
+  text-align: right;
+  color: var(--muted);
+}
+.cp-say {
+  text-align: left;
+  padding: 4px 6px 4px 11px;
+  display: flex;
+  gap: 11px;
+  min-width: 0;
+}
+.cp-say i {
+  flex: none;
+  width: 2px;
+  align-self: stretch;
+  margin: 2px 0;
+  border-radius: 1px;
+  background: var(--line-strong);
+}
+.cp-say span {
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cp-say s {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--coral);
+  text-decoration-thickness: 1.5px;
+}
+.cp-line.cut .cp-say i {
+  background: transparent;
+}
+.cp-line.now {
+  background: var(--now);
+}
+.cp-line.now .cp-say i {
+  background: var(--pick);
+}
+.cp-act {
+  margin-top: 5px;
+  background: var(--card);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 14px;
+  padding: 2px 9px 3px;
+  opacity: 0;
+}
+.cp-line:focus-within .cp-act,
+.cp-line.now .cp-act {
+  opacity: 1;
+}
+
+/* The one button, and the place to ask. */
+.cp-foot {
+  flex: none;
+  position: relative;
+  border-top: 1px solid var(--line);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--ground);
+}
+.cp-make {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.cp-make p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+  text-align: center;
+  text-wrap: balance;
+}
+.cp-ask {
+  margin: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: var(--card);
+  padding: 4px 4px 4px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.cp-ask input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 20px;
+  padding: 4px 0;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.cp-ask:focus-within {
+  outline: 2px solid var(--pick);
+  outline-offset: 1px;
+}
+.cp-ask:has(button:focus-visible) {
+  outline: none;
+}
+.cp-send {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--sendbg);
+  display: grid;
+  place-items: center;
+}
+.cp-picked {
+  width: 100%;
+  padding: 5px 0 1px;
+  display: flex;
+}
+.cp-picked span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 16px;
+  background: var(--pickbg);
+  border-radius: 999px;
+  padding: 3px 4px 3px 10px;
+}
+.cp-picked button {
+  color: var(--ink-soft);
+  padding: 4px 5px;
+  line-height: 0;
+  border-radius: 50%;
+}
+
+/* The commands, as a slash is typed. */
+.cp-menu {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% - 4px);
+  max-height: 300px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 5px;
+  list-style: none;
+  background: var(--card);
+  border: 1px solid var(--line-mid);
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.28);
+}
+.cp-menu li {
+  padding: 6px 10px 7px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.cp-menu .mono {
+  display: block;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--ink);
+}
+.cp-menu small {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.cp-menu li[aria-selected='true'] {
+  background: var(--well);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cp-row:hover,
+  .cp-line:hover:not(.now) {
+    background: var(--hover);
+  }
+  .cp-line:hover .cp-act {
+    opacity: 1;
+  }
+  .cp-pri:hover,
+  .cp-send:hover {
+    filter: brightness(0.93);
+  }
+  .cp-sec:hover,
+  .cp-over:hover {
+    border-color: var(--line-strong);
+  }
+}
+
+/* What is said comes into place; nothing that was there moves. */
+@media (prefers-reduced-motion: no-preference) {
+  .cp-new {
+    animation: cp-in 260ms cubic-bezier(0.2, 0, 0, 1) backwards;
+  }
+  @keyframes cp-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cp-live {
+    animation: none;
+  }
+  .cp-bar i {
+    transition: none;
+  }
+}

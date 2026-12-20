@@ -99,6 +99,13 @@ describe('what leaves this computer', () => {
     // The statements are read in one place in the main process: the planner's request.
     const cutalong = readFileSync(join(root, 'main/cutalong.ts'), 'utf8')
     expect(cutalong.match(/preferencesForPlanner\(/g)).toHaveLength(1)
-    expect(cutalong).toMatch(/'cut:plan'[\s\S]{0,400}preferencesForPlanner\(brand\.id\)/)
+    expect(cutalong).toMatch(/export async function planFor\([\s\S]{0,400}preferencesForPlanner\(brand\.id\)/)
+    // That request is made for the window and for the panel in Premiere, and for nothing else.
+    expect(cutalong.match(/planFor\(/g)).toHaveLength(2)
+    expect(cutalong).toMatch(/'cut:plan', \(e, req: PlanRequest\) => planFor\(/)
+    const users = readdirSync(join(root, 'main')).filter(
+      (f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && /\bplanFor\b[^\n]*from '\.\/cutalong'/.test(readFileSync(join(root, 'main', f), 'utf8'))
+    )
+    expect(users).toEqual(['panel-host.ts'])
   })
 })

@@ -84,6 +84,9 @@ keeps every version so nothing is lost. It runs on your own Mac or PC: your foot
   `/clipping the funny parts`).
 - **Opens in Premiere.** `/premiere` writes the version as a Premiere project on your own files, with the better sound,
   cutaways, punch-ins, music and effects on their tracks, captions as an SRT, and markers for what stays in Cutalong.
+- **Works inside Premiere.** Settings, This Mac, Premiere Pro puts a Cutalong panel in Premiere (25.6 or newer). It cuts the
+  sequence that is open: the script with what would go crossed out, then the cut as a new sequence sliced from your own
+  clips, with captions as Premiere text. `npm run build:premiere` builds it (`src/premiere-panel`).
 - **Exports** with captions, logo and loudness set to -14 LUFS, rendered by ffmpeg in the colour QuickTime and Chrome
   show HD in (BT.709, and tagged so). The captions in the preview are the export's: the same words at the same size in
   the same place.

@@ -316,6 +316,16 @@ describe('a Premiere project from an edit, read back', () => {
     for (const [i, c] of v1.entries()) expect(c.links).toEqual([c.id, left[i].id, right[i].id])
   })
 
+  it('keeps each linked picture and sound on one clock, so Premiere marks none out of sync', () => {
+    const [left, right] = seq.audio
+    for (const v of seq.video[0]) {
+      const own = [...left, ...right].filter((a) => v.links.includes(a.id))
+      expect(own.length).toBe(2)
+      // Where the file would be at the start of the sequence: the same for both, to the tick, J cuts included.
+      for (const a of own) expect(Math.abs(a.inSec - a.start - (v.inSec - v.start)), v.id).toBeLessThan(1e-9)
+    }
+  })
+
   it('cuts a transition in its middle, and keeps a J cut’s picture and sound apart', () => {
     const tr = resolved.transitions![0]
     const middle = (tr.outStart + tr.outEnd) / 2
@@ -651,7 +661,7 @@ describe.skipIf(!FFMPEG)('a Premiere project plays as the export does', () => {
       expect(Math.abs(a[side] - b[side]), side).toBeLessThan(0.03)
   })
 
-  it('starts every word on the same moment as the export does', () => {
+  it('starts every word where the export does, within the frame its picture starts on', () => {
     const seq = readSequence(readFileSync(xmlPath, 'utf8'))
     const played = join(dir, 'conform.mp4')
     const cut = currentCut(doc)
@@ -672,7 +682,7 @@ describe.skipIf(!FFMPEG)('a Premiere project plays as the export does', () => {
       expect(ours.length, `${hz} Hz`).toBeGreaterThan(1)
       for (const t of ours) {
         const near = Math.min(...theirs.map((x) => Math.abs(x - t)))
-        expect(near, `${hz} Hz word at ${t.toFixed(3)} s`).toBeLessThan(0.012)
+        expect(near, `${hz} Hz word at ${t.toFixed(3)} s`).toBeLessThan(1 / 24)
       }
     }
   })

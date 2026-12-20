@@ -10,6 +10,8 @@ files:
   - out/**
   # The `cutalong` command goes beside the app (extraResources), where its own program can run it as Node.
   - '!out/cli/**'
+  # So do the files of the panel that goes into Premiere Pro.
+  - '!out/premiere-panel*/**'
   - package.json
   - '!**/{.eslintrc,.editorconfig,.prettierrc,tsconfig*.json}'
 
@@ -40,6 +42,14 @@ extraResources:
   # (ELECTRON_RUN_AS_NODE). Keep Electron's RunAsNode fuse on: the command and scripts/check-windows-app.mjs need it.
   - from: out/cli
     to: cli
+  # The Cutalong panel for Premiere Pro (scripts/build-premiere-panel.mjs), which Settings puts in (main/panel-install).
+  - from: out/premiere-panel-app
+    to: premiere-panel
+
+# What the panel in Premiere opens Cutalong with when it is closed. It only opens the app.
+protocols:
+  - name: Cutalong
+    schemes: [cutalong]
 
 mac:
   category: public.app-category.video
