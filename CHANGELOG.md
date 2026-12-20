@@ -4,7 +4,7 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
-## Unreleased
+## 0.7.5 — 2026-12-19
 
 - Cutalong has a panel inside Premiere Pro, for version 25.6 and newer. Install it in Settings, under This Mac, then open Window, UXP Plugins, Cutalong in Premiere. It works from the sequence you have open: ask for the best takes, tighter pauses, a Short, captions or music, look over the script with what would go crossed out, and the cut opens as a new sequence. Your own sequence is never changed.
 - A cut made from the panel is sliced from your own clips, so their colour, effects, titles and microphone tracks stay on, and captions go in as Premiere text on a track of their own, so any of them can be retyped or restyled.
