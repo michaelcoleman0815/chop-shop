@@ -3,6 +3,7 @@
 // the connection drops. A pastor swiping through 300 photos loads about 300 KB each, and the grid about 25 KB.
 
 import { api, ApiError } from './ui.js'
+import { measure } from './dupes.js'
 
 // Camera RAW files (Sony .ARW, Canon .CR2/.CR3, Nikon .NEF, .DNG, Fuji .RAF and the rest): no browser can show
 // them, but each carries the camera's own JPEG of the photo. That JPEG becomes the pictures pastors see, and the
@@ -54,7 +55,7 @@ function typeOf(file) {
 }
 
 // A smaller JPEG of `source`, turned the way the camera says (EXIF orientation 3, 6 or 8) for RAW previews.
-function scaled(source, width, height, longest, quality, turn = 1) {
+export function scaled(source, width, height, longest, quality, turn = 1) {
   const s = Math.min(1, longest / Math.max(width, height))
   const w = Math.max(1, Math.round(width * s))
   const h = Math.max(1, Math.round(height * s))
@@ -376,6 +377,31 @@ export async function rawPictures(reader) {
     height: sideways ? bitmap.width : bitmap.height,
     view: await scaled(bitmap, bitmap.width, bitmap.height, 1800, 0.82, turn),
     thumb: await scaled(bitmap, bitmap.width, bitmap.height, 400, 0.76, turn)
+  }
+}
+
+// A photo looked at for near-identical ones before it goes up (dupes.js): its two measures, how many pixels it
+// has, and a small picture to show. A RAW file is looked at through the camera's JPEG inside it. Null when this
+// browser can't open it, and then it goes up as it is.
+export async function lookAt(file) {
+  let bitmap
+  let turn = 1
+  if (RAW.test(file.name)) {
+    const preview = await rawPreview(fromBlob(file)).catch(() => null)
+    if (!preview?.bitmap) return null
+    ;({ bitmap, turn } = preview)
+  } else {
+    bitmap = await createImageBitmap(file).catch(() => null)
+    if (!bitmap) return null
+  }
+  try {
+    return {
+      ...measure(bitmap, bitmap.width, bitmap.height),
+      pixels: bitmap.width * bitmap.height,
+      small: await scaled(bitmap, bitmap.width, bitmap.height, 240, 0.7, turn)
+    }
+  } finally {
+    bitmap.close?.()
   }
 }
 

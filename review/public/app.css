@@ -751,6 +751,41 @@ dialog[open] { animation: rise var(--base) var(--ease-enter); }
 @keyframes rise { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
 .dialog-body { display: grid; gap: 20px; padding: 24px; }
 .dialog-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+dialog.wide { width: min(920px, calc(100vw - 24px)); }
+
+/* Near-identical photos: a row per set, the one kept ringed in Looks good's green, the rest dimmed. A tap keeps
+   another instead. The list scrolls inside the sheet so its buttons stay in view. */
+.dupe-sheet { display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 14px; min-height: 0; }
+/* The list takes what room is left, so Upload or Delete stays on screen however many sets there are. */
+dialog:has(.dupe-sheet) .dialog-body { max-height: calc(100dvh - 24px); grid-template-rows: auto minmax(0, 1fr) auto; }
+.dupe-sum { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.dupe-list { display: grid; align-content: start; gap: 18px; min-height: 150px; overflow-y: auto; overscroll-behavior: contain; padding: 2px 4px 2px 2px; }
+.dupe-set { display: grid; gap: 8px; }
+.dupe-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+.dupe-head .btn[aria-pressed='true'] { background: var(--good-soft); color: var(--good-ink); }
+.dupe-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(82px, 1fr)); gap: 6px; }
+@media (min-width: 48rem) { .dupe-row { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); } }
+.dupe-tile {
+  position: relative; display: block; aspect-ratio: 4 / 3; padding: 0; border: 0; border-radius: var(--radius-md); overflow: hidden;
+  background: var(--color-stage); cursor: pointer; touch-action: manipulation;
+}
+.dupe-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.45; transition: opacity var(--base) var(--ease); }
+.dupe-tile[aria-pressed='true'] img { opacity: 1; }
+.dupe-tile[aria-pressed='true']::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 4px var(--color-ok); pointer-events: none; }
+/* Not by colour alone: the kept one says Keep. */
+.dupe-keep {
+  position: absolute; right: 6px; top: 6px; display: none; padding: 1px 8px; border-radius: var(--radius-pill);
+  background: var(--color-ok); color: var(--color-card); font-size: 0.75rem; font-weight: 750;
+}
+.dupe-tile[aria-pressed='true'] .dupe-keep { display: inline-flex; }
+.dupe-name {
+  position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); padding: 1px 7px; border-radius: var(--radius-pill);
+  background: oklch(10% 0 0 / 0.62); color: #fff; font-size: 0.75rem; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* Cut from the front when it doesn't fit: the end of a camera's name is what tells two shots apart. */
+  direction: rtl;
+}
+.dupe-tile:focus-visible { outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) { .dupe-tile:hover img { opacity: 0.8; } .dupe-tile[aria-pressed='true']:hover img { opacity: 1; } }
 .tell { display: grid; gap: 10px; padding: 16px; border-radius: var(--radius-lg); background: var(--color-card-2); box-shadow: inset 0 0 0 1px var(--color-rule); }
 .tell-done { display: inline-flex; align-items: center; gap: 6px; color: var(--good-ink); font-weight: 700; }
 .copy-box { width: 100%; min-height: 96px; padding: 10px 12px; border: 1px solid var(--color-rule-mid); border-radius: var(--radius-sm); background: var(--color-card); font-size: 0.9375rem; resize: none; }

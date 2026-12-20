@@ -1139,3 +1139,42 @@ test('a video gets a copy for phones: sent up in parts by the team, played by pa
     done()
   }
 })
+
+test('near-identical photos come out of a review in one request: their files go, the review’s others and other reviews stay', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })).person
+    const sunday = await lead.api('POST', '/api/requests', { json: { title: 'Sunday, December 14' } })
+    const other = await lead.api('POST', '/api/requests', { json: { title: 'Christmas Eve' } })
+    const put = async (r, k) => {
+      const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name: `DSC0${8400 + k}.JPG`, type: 'image/jpeg', size: 1, kind: 'photo', position: k } })
+      const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([k % 256]), headers: { 'Content-Type': 'application/octet-stream' } })
+      await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })
+    }
+    for (let k = 1; k <= 300; k++) await put(sunday, k)
+    await put(other, 1)
+    const items = (await lead.api('GET', `/api/requests/${sunday.id}`)).items
+    const elsewhere = (await lead.api('GET', `/api/requests/${other.id}`)).items[0]
+    const going = items.filter((_, k) => k % 5 !== 0).map((i) => i.id)
+    assert.equal(going.length, 240)
+
+    const before = env.DB.queries
+    const out = await lead.api('POST', `/api/requests/${sunday.id}/remove`, { json: { items: [...going, elsewhere.id, 'nothing-here'] } })
+    assert.ok(env.DB.queries - before <= 50, `removing 240 used ${env.DB.queries - before} queries`)
+    assert.equal(out.removed, 240, 'only this review’s photos, and only ones that exist')
+    const left = (await lead.api('GET', `/api/requests/${sunday.id}`)).items
+    assert.deepEqual(left.map((i) => i.id), items.filter((_, k) => k % 5 === 0).map((i) => i.id))
+    assert.equal((await lead.api('GET', `/api/requests/${other.id}`)).items.length, 1, 'another review keeps its photo')
+    assert.equal(env.FILES.keys().length, 61, 'the files of the 240 are gone')
+
+    // Pastors can't take photos out.
+    const sent = await lead.api('POST', `/api/requests/${sunday.id}/send`, { json: { auto: true } })
+    const { b } = await signInWith(env, sent.results.find((x) => x.person.id === dave.id).url)
+    assert.equal((await b.api('POST', `/api/requests/${sunday.id}/remove`, { json: { items: [left[0].id] } })).status, 403)
+    assert.equal((await lead.api('GET', `/api/requests/${sunday.id}`)).items.length, 60)
+  } finally {
+    done()
+  }
+})

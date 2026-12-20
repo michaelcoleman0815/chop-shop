@@ -1309,6 +1309,20 @@ route('DELETE', '/api/items/:id', async ({ env, db, params }) => {
   return json({ ok: true })
 }, 'team')
 
+// Many photos out of one review at once (the near-identical ones of a burst), with their files, answers and notes,
+// in a few statements however many there are. The list goes in as one JSON value: D1 takes 100 values a statement.
+route('POST', '/api/requests/:id/remove', async ({ request, env, db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  const ids = [...new Set(((await body(request)).items || []).filter((x) => typeof x === 'string'))].slice(0, 1000)
+  if (!ids.length) return json({ ok: true, removed: 0 })
+  const list = JSON.stringify(ids)
+  const mine = 'SELECT i.id FROM items i WHERE i.request_id = ? AND i.id IN (SELECT value FROM json_each(?))'
+  const found = await db.all(mine, r.id, list)
+  await removeVersions(env, db, `v.item_id IN (${mine})`, r.id, list)
+  await db.run('DELETE FROM items WHERE request_id = ? AND id IN (SELECT value FROM json_each(?))', r.id, list)
+  return json({ ok: true, removed: found.length })
+}, 'team')
+
 // ---------- Looking ----------
 
 // The version, its item and its review, if this person may see it.

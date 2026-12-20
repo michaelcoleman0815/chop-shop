@@ -4,7 +4,8 @@
 import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill, menu } from './ui.js'
 import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
-import { upload, dropped, usable, keepAwake, patiently, kindOf, RAW } from './upload.js'
+import { upload, dropped, usable, keepAwake, patiently, kindOf, RAW, lookAt } from './upload.js'
+import { findSets, bestOf, measure as measurePhoto } from './dupes.js'
 import { mightMakeCopies, makeCopy, tellNotMade, CantCopy } from './phone.js'
 import { answeredMarks } from './pastor.js'
 
@@ -278,6 +279,26 @@ export async function teamRequest(app, id) {
   // A job is a file dropped from this computer ({ file }) or one in Google Drive ({ drive: { id, name, size } }).
   const jobName = (job) => job.file?.name || job.drive.name
   const jobSize = (job) => job.file?.size ?? job.drive.size
+  // The same file: the same name and size.
+  const sameFile = (f) => `${f.name}|${f.size}`
+  // In the order the camera took them: DSC08423 before DSC08424, IMG_9 before IMG_10.
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })
+
+  // Runs `work` over `list`, `at` at a time, counting on `run` and drawing the line as it goes, until run's Stop.
+  async function pool(list, at, run, work) {
+    const out = new Array(list.length)
+    let next = 0
+    const one = async () => {
+      while (next < list.length && !run.controller.signal.aborted) {
+        const k = next++
+        out[k] = await work(list[k], k)
+        run.done += 1
+        up.page?.drawProgress()
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(at, list.length) }, one))
+    return out
+  }
 
   function queueUp(jobs, from) {
     if (!busy() || up.batch.stopped) up.batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [], from }
@@ -291,10 +312,185 @@ export async function teamRequest(app, id) {
     while (running.size < 3 && queue.length) startNext()
   }
 
+  // Files added one lot after another: a second drop waits while the first is looked through.
   function add(files) {
+    up.adding = (up.adding || Promise.resolve()).then(() => addNow(files)).catch(problem)
+  }
+
+  async function addNow(files) {
     files = usable(files)
     if (!files.length) return toast('Those weren’t photos or videos.', { bad: true })
-    queueUp(files.map((file) => ({ file, position: up.nextPosition++ })), 'computer')
+    // A file already in this review, or on its way up, isn't added again (same name and size): the same folder
+    // dropped again after a stop carries on where it left off.
+    const have = new Set([
+      ...data.items.map((i) => sameFile(i.current)),
+      ...queue.filter((j) => j.file).map((j) => sameFile(j.file)),
+      ...[...running.values()].filter((e) => e.file).map((e) => sameFile(e.file))
+    ])
+    const fresh = files.filter((f) => !have.has(sameFile(f)))
+    const already = files.length - fresh.length
+    if (!fresh.length) return toast(already === 1 ? 'That one is already in this review.' : `All ${already} are already in this review.`)
+    if (already) toast(`Left out ${plural(already, 'file')} already in this review.`)
+    const going = await leaveOutNear(fresh)
+    if (going?.length) queueUp(going.map((file) => ({ file, position: up.nextPosition++ })), 'computer')
+  }
+
+  // Before photos go up: the near-identical ones among them (a burst of the same moment), and only the best of
+  // each set sent, so they don't take storage. Skip on the line sends them all without looking.
+  async function leaveOutNear(files) {
+    const photos = files.filter((f) => kindOf(f) === 'photo').sort(byName)
+    if (photos.length < 2) return files
+    const run = { done: 0, total: photos.length, controller: new AbortController(), skip: true }
+    up.scanning = run
+    keepAwake(true)
+    drawLine()
+    let looked
+    try {
+      looked = await pool(photos, 3, run, async (file, k) => {
+        const seen = await lookAt(file).catch(() => null)
+        return { id: k, file, name: file.name, size: file.size, raw: RAW.test(file.name), ...(seen || {}) }
+      })
+    } finally {
+      up.scanning = null
+      if (!busy() && !up.copying) keepAwake(false)
+      up.page?.drawUploading()
+    }
+    if (run.controller.signal.aborted) return files
+    const sets = findSets(looked)
+    if (!sets.length) return files
+    const urls = looked.filter((p) => p.small).map((p) => (p.url = URL.createObjectURL(p.small)))
+    try {
+      const out = await chooseFromSets(sets, { picture: (p) => p.url, total: files.length })
+      if (!out) {
+        toast('Nothing was uploaded.')
+        return null
+      }
+      return files.filter((f) => !out.has(f))
+    } finally {
+      urls.forEach((u) => URL.revokeObjectURL(u))
+    }
+  }
+
+  // Photos already in the review: the near-identical ones, found from their thumbnails and judged on their
+  // screen-sized pictures, and all but the best of each set deleted.
+  async function removeNear() {
+    if (busy() || up.scanning) return toast('Wait till the files going up have finished.')
+    const photos = data.items.filter((i) => i.kind === 'photo' && i.current.thumb).sort((a, b) => byName(a.current, b.current))
+    if (photos.length < 2) return toast('There aren’t two photos to compare yet.')
+    const run = { done: 0, total: photos.length, controller: new AbortController() }
+    up.scanning = run
+    drawLine()
+    let sets = []
+    try {
+      const picture = async (v, which) => {
+        const r = await fetch(fileUrl(v.id, which))
+        if (!r.ok) throw new Error(`The ${which} didn’t load (${r.status}).`)
+        return createImageBitmap(await r.blob())
+      }
+      const looked = await pool(photos, 6, run, async (item) => {
+        const v = item.current
+        const out = { id: item.id, item, name: v.name, size: v.size, raw: RAW.test(v.name), pixels: (v.width || 0) * (v.height || 0) }
+        try {
+          const bitmap = await picture(v, 'thumb')
+          out.look = measurePhoto(bitmap, bitmap.width, bitmap.height).look
+          bitmap.close?.()
+        } catch {
+          // Left as it is.
+        }
+        return out
+      })
+      if (run.controller.signal.aborted) return
+      if (!looked.some((p) => p.look)) throw new Error('The photos’ small pictures didn’t load, so they couldn’t be compared. Try again.')
+      sets = findSets(looked)
+      // How sharp each is, from its screen-sized picture: a thumbnail is too small to tell.
+      const members = sets.flat()
+      run.done = 0
+      run.total = members.length
+      run.judging = true
+      drawLine()
+      await pool(members, 6, run, async (p) => {
+        try {
+          const bitmap = await picture(p.item.current, p.item.current.view ? 'view' : 'thumb')
+          p.sharp = measurePhoto(bitmap, bitmap.width, bitmap.height).sharp
+          bitmap.close?.()
+        } catch {
+          p.sharp = 0
+        }
+      })
+      if (run.controller.signal.aborted) return
+    } finally {
+      up.scanning = null
+      drawLine()
+    }
+    if (!sets.length) return toast('No near-identical photos here.')
+    const out = await chooseFromSets(sets, { picture: (p) => fileUrl(p.item.current.id, 'thumb'), deleting: true })
+    if (!out?.size) return
+    const ids = [...out].map((p) => p.id)
+    try {
+      for (let k = 0; k < ids.length; k += 500) await api.post(`/api/requests/${id}/remove`, { items: ids.slice(k, k + 500) })
+      toast(`Deleted ${plural(ids.length, 'photo')}.`)
+    } catch (error) {
+      problem(error)
+    }
+    await reload().catch(problem)
+  }
+
+  // The sets found, each with the one kept ringed. A tap on another photo keeps that one instead, and Keep all keeps
+  // the whole set. Resolves with the photos left out, or null when closed without choosing.
+  async function chooseFromSets(sets, { picture, total = 0, deleting = false }) {
+    const kept = new Map(sets.map((s) => [s, new Set([bestOf(s)])]))
+    const leftOut = () => sets.flatMap((s) => s.filter((p) => !kept.get(s).has(p)))
+    const sum = h('p', { class: 'dupe-sum' })
+    const goLabel = h('span')
+    const draw = () => {
+      const out = leftOut()
+      const bytes = out.reduce((n, p) => n + (p.size || 0), 0)
+      const answered = out.filter((p) => p.item?.current.decisions.length || p.item?.current.notes.length).length
+      sum.textContent = out.length
+        ? `${deleting ? 'Deletes' : 'Leaves out'} ${plural(out.length, 'photo')}, ${size(bytes)}.` +
+          (answered ? ` ${answered === 1 ? 'One has' : `${answered} have`} pastors’ answers, which go too.` : '')
+        : 'Every photo is kept.'
+      goLabel.textContent = deleting ? `Delete ${plural(out.length, 'photo')}` : `Upload ${plural(total - out.length, 'file')}`
+    }
+    const rows = sets.map((s) => {
+      const tiles = s.map((p) => {
+        const tile = h('button', { type: 'button', class: 'dupe-tile', title: p.name, 'aria-label': `Keep ${p.name}`, onclick: () => {
+          kept.set(s, new Set([p]))
+          paint()
+          draw()
+        } }, h('img', { src: picture(p), alt: '', loading: 'lazy', decoding: 'async' }), h('span', { class: 'dupe-keep', 'aria-hidden': 'true' }, 'Keep'),
+          h('span', { class: 'dupe-name' }, p.name))
+        return { p, tile }
+      })
+      const all = h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => {
+        kept.set(s, kept.get(s).size === s.length ? new Set([bestOf(s)]) : new Set(s))
+        paint()
+        draw()
+      } }, 'Keep all')
+      const paint = () => {
+        const keep = kept.get(s)
+        for (const { p, tile } of tiles) tile.setAttribute('aria-pressed', String(keep.has(p)))
+        all.setAttribute('aria-pressed', String(keep.size === s.length))
+      }
+      paint()
+      return h('div', { class: 'dupe-set' },
+        h('div', { class: 'dupe-head' }, h('span', { class: 'muted' }, `${s.length} alike`), all),
+        h('div', { class: 'dupe-row' }, tiles.map((t) => t.tile)))
+    })
+    draw()
+    const extra = sets.reduce((n, s) => n + s.length - 1, 0)
+    const choice = await dialog(`${plural(sets.length, 'set')} of near-identical photos`, h('div', { class: 'dupe-sheet' },
+      h('p', { class: 'lead' }, `${plural(extra + sets.length, 'photo')} are the same moment shot more than once, with nobody moving. The best of each is ringed and ${deleting ? 'stays' : 'goes up'}; tap another to keep it instead.`),
+      sum,
+      h('div', { class: 'dupe-list' }, rows)), {
+      wide: true,
+      actions: deleting
+        ? [{ label: 'Cancel', value: null }, { label: goLabel, value: 'chosen', danger: true }]
+        : [{ label: `Upload all ${total}`, value: 'all' }, { label: goLabel, value: 'chosen', primary: true }]
+    })
+    if (choice === 'all') return new Set()
+    if (choice === 'chosen') return new Set(leftOut().map((p) => (deleting ? p : p.file)))
+    return null
   }
 
   function addFromDrive(list) {
@@ -306,7 +502,7 @@ export async function teamRequest(app, id) {
     if (!job) return
     keepAwake(true)
     const key = Math.random().toString(36).slice(2)
-    const entry = { size: jobSize(job), fraction: 0, controller: new AbortController() }
+    const entry = { size: jobSize(job), file: job.file || null, fraction: 0, controller: new AbortController() }
     running.set(key, entry)
     // From Drive, Google sends the file to the review's storage itself; the page only asks, three at a time.
     const going = job.file
@@ -371,11 +567,11 @@ export async function teamRequest(app, id) {
   // again, so Stop stays the same button under the pointer: a button made again between pressing and letting go
   // never gets the click, and Stop on a 709-photo upload did nothing (2026-12-20).
   let live = null
-  function liveLine(kind, words, more, fraction, stop) {
+  function liveLine(kind, words, more, fraction, stop, label = 'Stop') {
     if (live?.kind !== kind || !line.contains(live.bar)) {
       live = { kind, words: h('b'), more: h('span', { class: 'muted' }), bar: h('i') }
       fill(line, h('span', { class: 'line-text' }, live.words, live.more), h('span', { class: 'line-bar' }, live.bar),
-        stop ? h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: stop }, 'Stop') : null)
+        stop ? h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: stop }, label) : null)
     }
     live.words.textContent = words
     live.more.textContent = more
@@ -394,6 +590,12 @@ export async function teamRequest(app, id) {
     const sent = Boolean(data.request.sentAt)
     const goes = goesIn(data.request, app.keepDays)
     const soon = goes?.soon ? h('span', { class: 'goes-soon' }, `Deletes itself ${goes.words}`) : null
+    if (up.scanning) {
+      const run = up.scanning
+      return liveLine(run.judging ? 'judging' : 'scanning',
+        `${run.judging ? 'Seeing which is sharpest' : 'Looking for near-identical photos'}: ${run.done} of ${run.total}`, '',
+        run.total ? run.done / run.total : 0, () => run.controller.abort(), run.skip ? 'Skip' : 'Stop')
+    }
     if (busy()) {
       const moving = [...running.values()].filter((e) => !e.controller.signal.aborted).reduce((sum, e) => sum + e.fraction * e.size, 0)
       const fraction = up.batch.bytes ? Math.min(1, (up.batch.doneBytes + moving) / up.batch.bytes) : 0
@@ -663,7 +865,7 @@ export async function teamRequest(app, id) {
     const sent = Boolean(data.request.sentAt)
     if (!sent) {
       if (!data.items.length) return { label: 'Add photos', icon: 'upload', run: () => picker.click() }
-      const holding = busy() || Boolean(up.fixing) || untried().length > 0
+      const holding = busy() || Boolean(up.fixing) || Boolean(up.scanning) || untried().length > 0
       return {
         label: data.reviewers.length ? `Send to ${listWords(data.reviewers.map((p) => p.name))}` : 'Send',
         icon: 'send', disabled: !data.reviewers.length || holding, run: sendReview
@@ -719,6 +921,7 @@ export async function teamRequest(app, id) {
       sent ? { label: 'Ask someone else', icon: 'people', run: askSomeoneElse } : null,
       data.reviewing ? { label: 'Review it yourself', icon: 'eye', run: () => go(`/review/${id}`) } : null,
       sent && data.items.length ? { label: `Download all ${data.items.length}`, icon: 'download', run: () => save(data.items) } : null,
+      data.items.filter((i) => i.kind === 'photo').length > 1 ? { label: 'Delete near-identical photos', icon: 'trash', run: () => removeNear().catch(problem) } : null,
       '-',
       sent ? { label: data.request.archivedAt ? 'Bring back' : 'Put away', icon: 'archive', run: putAway } : null,
       { label: 'Delete this review', icon: 'trash', danger: true, run: deleteReview },

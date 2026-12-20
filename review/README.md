@@ -6,6 +6,12 @@ out, and approve them.
 - **The media team** drags a whole Sunday's folder into a review (hundreds of photos go up three at a time, in the
   order the camera named them), or pastes the link to the photographer's **Google Drive** folder and the page brings
   it in from Google itself. They pick which pastors should look, and send it.
+- **Near-identical photos** don't take storage. Before a folder goes up, the page looks through its photos for bursts
+  of the same moment and shows each set with the best one ringed (a RAW file over a JPEG, then the most pixels, then
+  the sharpest); **Upload** sends just those, a tap keeps another, and **Keep all** keeps a whole set. Files already in
+  the review are left out. For photos already uploaded, **Delete near-identical photos** in the review's **⋯** menu
+  does the same. Only shots where nobody moved count: a head turning, a hand lifting or a mouth opening makes it a
+  different photo (`public/js/dupes.js`, tuned on a real Sunday's 802 RAW files).
 - **Each pastor** gets a text or email with their own link. They tap it and they're in: no password, no app, no
   account. Their phone stays signed in after that.
 - **A Sunday's photos** come as a grid, and the pastor checks the ones they approve: a tap on a photo puts a check on
@@ -224,7 +230,8 @@ Node 22.5 or later. For Cloudflare's own runtime: `npx wrangler pages dev public
 ## Tests
 
 ```bash
-npm test             # the server: setup, links, uploads in parts, Google Drive (against a stand-in), answers, cleaning up
+npm test             # the server: setup, links, uploads in parts, Google Drive (against a stand-in), answers, cleaning up;
+                     # and near-identical photos: a burst is one set, a hand lifting is not
 npm run test:e2e     # the whole thing in Chromium: the team on a computer, a pastor on an iPhone (needs ffmpeg)
 node tests/e2e.mjs --shots shots/   # the same, saving a screenshot of each step
 node tests/uploads.mjs  # 44 files on a bad connection: failed parts, lost answers, a dropout, leaving the page
