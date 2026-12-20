@@ -13,9 +13,14 @@ import { zipOf } from './zip-write'
  * does: one copy a removal, and an error when there is none to remove.
  */
 
-/** Opens a zip with the computer's own program. */
+/**
+ * Opens a zip with the computer's own program. On Windows that is its own tar, which reads zips: the tar a build
+ * machine puts first, Git's, reads neither zips nor C:\ (it takes "C:" for another computer).
+ */
 const unzip = (zip: string, to: string): Buffer =>
-  process.platform === 'win32' ? execFileSync('tar', ['-xf', zip, '-C', to]) : execFileSync('unzip', ['-q', zip, '-d', to])
+  process.platform === 'win32'
+    ? execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', zip, '-C', to])
+    : execFileSync('unzip', ['-q', zip, '-d', to])
 
 const homes: string[] = []
 afterEach(async () => {
