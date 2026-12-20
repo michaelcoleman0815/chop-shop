@@ -280,7 +280,7 @@ export async function teamRequest(app, id) {
   const jobSize = (job) => job.file?.size ?? job.drive.size
 
   function queueUp(jobs, from) {
-    if (!busy()) up.batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [], from }
+    if (!busy() || up.batch.stopped) up.batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [], from }
     for (const job of jobs) {
       queue.push(job)
       up.batch.total += 1
@@ -315,7 +315,7 @@ export async function teamRequest(app, id) {
         signal: entry.controller.signal,
         onProgress: (fraction) => {
           entry.fraction = fraction
-          up.page?.drawUploading()
+          up.page?.drawProgress()
         }
       })
       : patiently(() => api.post(`/api/requests/${id}/drive`, { fileId: job.drive.id, position: job.position }), entry.controller.signal)
@@ -337,14 +337,19 @@ export async function teamRequest(app, id) {
         if (!busy()) {
           if (!up.copying) keepAwake(false)
           up.page?.finished()
-          if (!up.batch.failed.length && up.batch.done) toast(`${plural(up.batch.done, 'file')} ${up.batch.from === 'drive' ? 'brought in from Google Drive' : 'uploaded'}.`)
+          if (up.batch.stopped) toast(`Stopped: ${up.batch.done} of ${plural(up.batch.total, 'file')} ${up.batch.from === 'drive' ? 'brought in from Google Drive' : 'uploaded'}.`)
+          else if (!up.batch.failed.length && up.batch.done) toast(`${plural(up.batch.done, 'file')} ${up.batch.from === 'drive' ? 'brought in from Google Drive' : 'uploaded'}.`)
         }
       })
   }
 
+  // Nothing more starts, and the files going up stop where they are (the server drops their parts). The line
+  // says it's stopping until the last of them has let go, which is a moment for a RAW photo being read.
   function stopAll() {
     queue.length = 0
+    if (running.size) up.batch.stopped = true
     for (const entry of running.values()) entry.controller.abort()
+    drawLine()
   }
 
   function retry() {
@@ -357,6 +362,25 @@ export async function teamRequest(app, id) {
   const drawRaw = () => drawLine()
   const drawUploading = () => drawLine()
   const drawCopies = () => drawLine()
+  // A file's progress, many times a second: only the words and bar of the line showing it, nothing else.
+  const drawProgress = () => {
+    if (live && line.contains(live.bar)) drawLine({ progress: true })
+  }
+
+  // The line while files go up or videos are made smaller. Its words and bar change in place and are never made
+  // again, so Stop stays the same button under the pointer: a button made again between pressing and letting go
+  // never gets the click, and Stop on a 709-photo upload did nothing (2026-12-20).
+  let live = null
+  function liveLine(kind, words, more, fraction, stop) {
+    if (live?.kind !== kind || !line.contains(live.bar)) {
+      live = { kind, words: h('b'), more: h('span', { class: 'muted' }), bar: h('i') }
+      fill(line, h('span', { class: 'line-text' }, live.words, live.more), h('span', { class: 'line-bar' }, live.bar),
+        stop ? h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: stop }, 'Stop') : null)
+    }
+    live.words.textContent = words
+    live.more.textContent = more
+    live.bar.style.width = `${Math.round(fraction * 100)}%`
+  }
 
   async function clearStalled() {
     const left = data.stalled || []
@@ -365,19 +389,19 @@ export async function teamRequest(app, id) {
     await Promise.allSettled(left.map((u) => api.del(`/api/uploads/${u.id}`)))
   }
 
-  function drawLine() {
-    renderAction()
+  function drawLine({ progress = false } = {}) {
+    if (!progress) renderAction()
     const sent = Boolean(data.request.sentAt)
     const goes = goesIn(data.request, app.keepDays)
     const soon = goes?.soon ? h('span', { class: 'goes-soon' }, `Deletes itself ${goes.words}`) : null
     if (busy()) {
-      const moving = [...running.values()].reduce((sum, e) => sum + e.fraction * e.size, 0)
+      const moving = [...running.values()].filter((e) => !e.controller.signal.aborted).reduce((sum, e) => sum + e.fraction * e.size, 0)
       const fraction = up.batch.bytes ? Math.min(1, (up.batch.doneBytes + moving) / up.batch.bytes) : 0
-      return fill(line,
-        h('span', { class: 'line-text' }, h('b', null, `${up.batch.from === 'drive' ? 'Bringing in from Google Drive' : 'Uploading'}: ${up.batch.done} of ${up.batch.total}`),
-          h('span', { class: 'muted' }, ` · ${size(up.batch.doneBytes + moving)} of ${size(up.batch.bytes)}`)),
-        h('span', { class: 'line-bar' }, h('i', { style: { width: `${Math.round(fraction * 100)}%` } })),
-        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: stopAll }, 'Stop'))
+      if (up.batch.stopped) {
+        return liveLine('stopping', `Stopping: ${up.batch.done} of ${up.batch.total} ${up.batch.from === 'drive' ? 'brought in' : 'uploaded'}`, '', fraction, null)
+      }
+      return liveLine('uploading', `${up.batch.from === 'drive' ? 'Bringing in from Google Drive' : 'Uploading'}: ${up.batch.done} of ${up.batch.total}`,
+        ` · ${size(up.batch.doneBytes + moving)} of ${size(up.batch.bytes)}`, fraction, stopAll)
     }
     if (up.batch.failed.length) {
       const names = up.batch.failed.slice(0, 2).map(jobName).join(', ') + (up.batch.failed.length > 2 ? ` and ${up.batch.failed.length - 2} more` : '')
@@ -414,11 +438,8 @@ export async function teamRequest(app, id) {
     if (up.copying) {
       const run = up.copying
       const fraction = Math.min(1, (run.done + run.fraction) / run.total)
-      return fill(line,
-        h('span', { class: 'line-text' }, h('b', null, `Making the videos smaller for phones: ${Math.min(run.done + 1, run.total)} of ${run.total}`),
-          h('span', { class: 'muted' }, ` · ${Math.round(run.fraction * 100)}%`)),
-        h('span', { class: 'line-bar' }, h('i', { style: { width: `${Math.round(fraction * 100)}%` } })),
-        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => run.controller.abort() }, 'Stop'))
+      return liveLine('copying', `Making the videos smaller for phones: ${Math.min(run.done + 1, run.total)} of ${run.total}`,
+        ` · ${Math.round(run.fraction * 100)}%`, fraction, () => up.copying?.controller.abort())
     }
     if (copies.cant && uncopied(true).length && !up.copyHush) {
       return fill(line,
@@ -951,6 +972,7 @@ export async function teamRequest(app, id) {
     refresh: () => reload().catch(() => {}),
     drawUploading,
     drawCopies,
+    drawProgress,
     soon,
     renderFooter,
     // After uploads, or pictures made: catch up, make pictures for any RAW photo that came without one, and the
@@ -995,7 +1017,7 @@ export async function teamRequest(app, id) {
             onProgress: (fraction) => {
               const shown = Math.round(run.fraction * 100)
               run.fraction = fraction
-              if (Math.round(fraction * 100) !== shown) up.page?.drawCopies()
+              if (Math.round(fraction * 100) !== shown) up.page?.drawProgress()
             }
           })
           up.files.delete(v.id)

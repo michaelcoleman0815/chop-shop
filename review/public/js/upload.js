@@ -438,9 +438,13 @@ export async function prepare(file) {
   return { kind }
 }
 
+const stopped = () => new ApiError(0, 'stopped', 'Stopped.')
+
 // One part, with progress as it goes.
 function putPart(path, blob, onBytes, signal) {
   return new Promise((resolve, reject) => {
+    // An abort that already happened is never heard by a listener added now, so it's looked at first.
+    if (signal?.aborted) return reject(stopped())
     const xhr = new XMLHttpRequest()
     xhr.open('PUT', path)
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
@@ -457,7 +461,7 @@ function putPart(path, blob, onBytes, signal) {
       else reject(new ApiError(xhr.status, data?.error || 'broken', data?.message || 'Part of the file didn’t arrive.'))
     }
     xhr.onerror = () => reject(new ApiError(0, 'offline', 'The connection dropped.'))
-    xhr.onabort = () => reject(new ApiError(0, 'stopped', 'Stopped.'))
+    xhr.onabort = () => reject(stopped())
     if (signal) signal.addEventListener('abort', () => xhr.abort(), { once: true })
     xhr.send(blob)
   })
@@ -488,6 +492,7 @@ function untilBack(signal) {
 // doesn't count against the tries: the upload carries on when the phone is back.
 async function tries(run, signal, times = 5) {
   for (let attempt = 1; ; attempt++) {
+    if (signal?.aborted) throw stopped()
     try {
       return await run()
     } catch (error) {
