@@ -33,6 +33,7 @@ const READ: Triage = {
   route: 'clipping',
   reply: '',
   link: 'none',
+  find: [],
   clip: { count: 8, minSec: 0, maxSec: 30, funny: true, topic: '' },
   question: { text: '', options: [] }
 }
@@ -80,6 +81,31 @@ describe('reading a message before its footage', () => {
     expect(ask('tighten it up')).toBe('edit')
   })
 
+
+  it('finds B-roll asked for in words with nothing to edit, even without Claude', () => {
+    const plain = (request: string, files: TriageInput['files'] = []) => plainTriage({ request, files, link: null, hasEdit: false })
+    expect(plain('find me B-roll of a city at night, please')).toMatchObject({ route: 'find', find: ['a city at night'] })
+    expect(plain('I need stock footage of people shopping in an Apple Store')).toMatchObject({
+      route: 'find',
+      find: ['people shopping in an Apple Store']
+    })
+    expect(plain('get me clips of rockets launching?').find).toEqual(['rockets launching'])
+    // Footage to edit is an edit, whatever the words ask for in it; other words are not a search.
+    expect(plain('find me b-roll of a city at night', [{ name: 'a.mov', durationSec: 60, video: true, audio: true }]).route).toBe('edit')
+    expect(plain('make this a short').route).toBe('edit')
+    expect(plain('make this a short').find).toEqual([])
+    // Claude is told the road, and what goes in it.
+    expect(TRIAGE_SYSTEM).toContain('- find: find B-roll for the person to pick from')
+    expect(TRIAGE_SYSTEM).toContain('Footage sent to be edited is an edit, even when the words ask for B-roll in it.')
+  })
+
+  it('takes what Claude says to look for: trimmed, each once, at most four, and the words when it names none', () => {
+    const find = (f: string[], said = 'find me some b-roll') => readTriage({ ...READ, route: 'find', find: f }, said).find
+    expect(find([' city at night ', 'city at night', '', 'rain on a window', 'a', 'b', 'c'])).toEqual(['city at night', 'rain on a window', 'a', 'b'])
+    expect(find([])).toEqual(['find me some b-roll'])
+    // Any other road looks for nothing, whatever came back in the field.
+    expect(readTriage({ ...READ, route: 'edit', find: ['city at night'] }, 'x').find).toEqual([])
+  })
 
   it('sends each file as its name, length and kind, never what is in it, with the commands and the words', () => {
     const sent = triageRequest({
@@ -130,6 +156,7 @@ describe('reading a message before its footage', () => {
       route: 'clipping',
       reply: '',
       link: 'none',
+      find: [],
       clip: { said: INPUT.request, count: 8, length: { minSec: 15, maxSec: 30 }, funny: true, topic: null, single: false, profile: null },
       question: null
     })

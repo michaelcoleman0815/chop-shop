@@ -1,6 +1,7 @@
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
 import { z } from 'zod'
 import type { ClipAsk } from '../shared/clipping'
+import { brollAsk } from '../shared/broll/ask'
 import { keyMessage, type ClaudeKeyState } from '../shared/setup'
 import type { PlanQuestion } from '../shared/plan/commands'
 import { claude, describeError, keyDeps, MODEL } from './planner'
@@ -12,8 +13,8 @@ import { usageTicket } from './usage'
 /**
  * What a message asks Cutalong to make, read by Claude before any footage is
  * read: one edit, a vlog of a day's clips, many clips from a long recording,
- * words to keep until the footage comes, or a question to answer; and what a
- * link sent with it is for. The planner reads the words again once there is
+ * words to keep until the footage comes, B-roll to find, or a question to
+ * answer; and what a link sent with it is for. The planner reads the words again once there is
  * an edit, with its transcript, and carries them out; this only says which
  * road they take, so a three-hour stream is never cut as one video and a
  * day of clips is told as a story.
@@ -26,10 +27,13 @@ Routes:
 - vlog: tell a day's clips as a story: a vlog, a day in the life, a trip, from many short clips.
 - clipping: cut many short clips, each its own video, from one or more long recordings: a stream, a church service, a sermon, a podcast, an interview, when the person asks for clips, reels, shorts, TikToks or highlights from it ("turn this into clips", "make reels out of this", "clip this sermon").
 - grid: play two to four videos dropped in at once, side by side in a grid with a label on each, when the person asks for a grid, a 2x2 or the videos side by side.
+- find: find B-roll for the person to pick from (a clip, a photo, a GIF or a logo) when they ask for it in words, with nothing to edit in this message ("find me B-roll of a city at night", "I need clips of people shopping in an Apple Store", "get me the Tesla logo"). Footage sent to be edited is an edit, even when the words ask for B-roll in it.
 - wait: there is no footage yet, no edit open and nothing made in this chat, and the words ask for something to be made: say in one sentence that you will do it when the footage comes ("Drop your footage and I'll make it a Short with captions.").
 - answer: a question, or talk that asks for nothing to be made: reply as one side of a conversation, in at most three sentences. Read the message in the light of the <chat> block (what was just said) and the <made> block (what this chat already holds, such as clips from a sermon), and answer what the person actually asked, from what the <commands> block says Cutalong can do. When they mention something you have no record of, such as a setting they changed or something they connected, say plainly that you cannot see it from here and ask what they hope it will change. When you cannot tell what they mean, say what you think they mean and ask. Say what to drop only when nothing is made yet and they want something made; never tell them to drop footage when the chat already holds what they are talking about.
 
 A link in the message is one of: study (a video whose style the person likes, to cut theirs like it), material (footage to use in their edit, such as B-roll or an excerpt), page (a web page to show on screen as a screenshot), cards (videos to show on screen as YouTube shows them, a card each with its thumbnail, title and views, read from their pages without downloading them), or none when there is no link.
+
+For find, "find" holds what to look for: a short search phrase for each shot they want, as a stock site is searched ("city skyline at night", "people shopping in an Apple Store"), at most four. For any other route, leave it empty.
 
 For clipping, "clip" says how many clips (0 lets Cutalong choose), how long each is in seconds (minSec and maxSec, 0 when not said), whether they are the funny parts, and what they are about ("" when not said). For any other route, fill it with 0, false and "".
 
@@ -38,9 +42,11 @@ Ask only when the road itself is unclear and the wrong one would cost the person
 Write as Cutalong: first person, plain words, exact numbers, no exclamation marks, no emoji, no praise.`
 
 export const TriageSchema = z.object({
-  route: z.enum(['edit', 'vlog', 'clipping', 'grid', 'wait', 'answer']),
+  route: z.enum(['edit', 'vlog', 'clipping', 'grid', 'find', 'wait', 'answer']),
   /** For wait and answer: what to say. Empty otherwise. */
   reply: z.string(),
+  /** For find: what to look for, a search phrase a shot. Empty otherwise. */
+  find: z.array(z.string()),
   link: z.enum(['study', 'material', 'page', 'cards', 'none']),
   clip: z.object({
     count: z.number(),
@@ -79,6 +85,8 @@ export type TriageResult =
       route: Triage['route']
       reply: string
       link: Triage['link']
+      /** For find: what to look for, a search phrase a shot, at most four. Empty for any other route. */
+      find: string[]
       clip: ClipAsk
       question: PlanQuestion | null
     }
@@ -140,11 +148,17 @@ export function readTriage(t: Triage, said: string): Extract<TriageResult, { ok:
     .slice(0, 4)
   const text = t.question.text.trim()
   const { count, minSec, maxSec, funny, topic } = t.clip
+  const find =
+    t.route === 'find'
+      ? [...new Set(t.find.map((f) => f.replace(/\s+/g, ' ').trim()).filter(Boolean))].slice(0, 4)
+      : []
   return {
     ok: true,
     route: t.route,
     reply: t.reply.trim(),
     link: t.link,
+    // Found with nothing to look for: what was said, whole, is what to look for.
+    find: t.route === 'find' && find.length === 0 && said ? [said] : find,
     clip: {
       said,
       count: count > 0 ? Math.round(count) : null,
@@ -167,10 +181,13 @@ export function readTriage(t: Triage, said: string): Extract<TriageResult, { ok:
 export function plainTriage(input: TriageInput): Extract<TriageResult, { ok: true }> {
   // Many short videos asked for in so many words, of footage long enough to give them: the clips, not one edit.
   const clipping = MANY_CLIPS.test(input.request) && (input.hasEdit || input.files.some(longEnough))
+  // B-roll asked for in words, with nothing to edit in the message: found, not cut.
+  const wanted = !clipping && !input.link && !input.files.some((f) => f.video || f.audio) ? brollAsk(input.request) : null
   return readTriage(
     {
-      route: clipping ? 'clipping' : 'edit',
+      route: clipping ? 'clipping' : wanted ? 'find' : 'edit',
       reply: '',
+      find: wanted ? [wanted] : [],
       link: input.link ? 'study' : 'none',
       clip: { count: 0, minSec: 0, maxSec: 0, funny: false, topic: '' },
       question: { text: '', options: [] }

@@ -100,6 +100,7 @@ export function triageAnswer({ request, files, edit }: Pick<Asked, 'request' | '
           ? 'Cutalong cuts what you drop by what you say.'
           : '',
     link: 'none',
+    find: [],
     clip: { count, minSec: 0, maxSec: 0, funny: /funn/.test(t), topic: '' },
     question: { text: '', options: [] }
   }

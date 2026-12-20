@@ -197,11 +197,11 @@ import {
   tagSignalsWith,
   useMemory
 } from './memory'
-import { momentsFor } from '../../../shared/broll/moment'
+import { looseMoments, momentsFor } from '../../../shared/broll/moment'
 import type { ChatMessage, Project, ProjectSummary } from '../../../shared/types'
 import { api, device, mediaUrlFor } from './api'
 import { markExported } from './firstRun'
-import { offerReply, pickedAside, swapWords, webWaits, type BrollPick, type BrollWebAsk, type BrollWhere } from './broll'
+import { keptAside, offerReply, pickedAside, swapWords, webWaits, type BrollPick, type BrollWebAsk, type BrollWhere } from './broll'
 import type { Attachment } from './components/Composer'
 import type { Action, Msg } from './components/Message'
 import type { Progress } from './components/Working'
@@ -508,6 +508,9 @@ const BARE_CLIP_MIN_SEC = 10 * 60
 /** What placing material asks the planner, when the person dropped it in without a word. */
 const PLACE_MATERIAL = 'Put the material I just brought in where it fits what I am saying.'
 
+/** Where B-roll picked with no edit open is saved (main/broll/app assetsDir): Cutalong/Assets/found-broll in Movies. */
+const FOUND_BROLL = 'found-broll'
+
 /** The button on a reply whose footage could not be transcribed: it reads the footage again (transcribeAgain). */
 const TRANSCRIBE_AGAIN: Action = { kind: 'retry', label: 'Try again', payload: 'transcribe', primary: true }
 const isTranscribeAgain = (a: Action): boolean => a.kind === 'retry' && a.payload === 'transcribe'
@@ -649,6 +652,8 @@ export function useCutalong() {
   const undoRef = useRef<() => void>(() => undefined)
   /** Words said before there was footage, which shape the edit when the footage comes. */
   const waitingWords = useRef<string | null>(null)
+  /** B-roll picked in a chat before it had footage (its chatKey): it goes into the edit made there next. */
+  const foundBroll = useRef<{ chat: number; assets: Omit<Asset, 'id'>[] }>({ chat: -1, assets: [] })
   const panelRef = useRef<PanelStatus | null>(null)
   panelRef.current = panel
   const setPanel = useCallback((next: SetStateAction<PanelStatus | null>): void => {
@@ -1625,6 +1630,8 @@ export function useCutalong() {
         where?: BrollWhere
         perMoment?: number
         except?: { path: string; url: string | null }
+        /** What was said, for B-roll asked for with no edit open: whether it is for a Short. */
+        words?: string
       } = {}
     ): Promise<void> => {
       const where = opts.where ?? 'thread'
@@ -1643,24 +1650,24 @@ export function useCutalong() {
         return
       }
       const d = docRef.current
-      if (!d) {
-        say('Drop some footage first, then I can find B-roll for it.')
-        return
-      }
       const target = brandNow()
       const first = (b: string | string[] | null | undefined): string | null => (Array.isArray(b) ? (b[0] ?? null) : (b ?? null))
-      const moments = momentsFor(
-        d,
-        wants.map((w) => ({ search: w.search, beat: first(w.beat) })),
-        { niche: target.niche || undefined }
-      )
+      // With no edit open, the words alone are what to look for, and a pick is saved as a file (takeBroll).
+      const moments = d
+        ? momentsFor(
+            d,
+            wants.map((w) => ({ search: w.search, beat: first(w.beat) })),
+            { niche: target.niche || undefined }
+          )
+        : looseMoments(wants.map((w) => w.search), { words: opts.words, niche: target.niche || undefined })
       if (moments.length === 0) {
         say('That line is not in the cut any more, so there is nothing to find B-roll for.')
         return
       }
       // Bound to the chat and the edit it was asked in: either changed meanwhile, a free find gives way, quietly.
+      // Asked with no edit open, it is bound to the chat alone: footage dropped meanwhile takes its picks.
       const mine = chatKey.current
-      const still = (): boolean => chatKey.current === mine && docRef.current?.id === d.id
+      const still = (): boolean => chatKey.current === mine && (!d || docRef.current?.id === d.id)
       const since = Date.now()
       const looking = { stage: 'Looking for B-roll', percent: null }
       const id = where === 'thread' ? push({ role: 'assistant', text: '', progress: looking }) : null
@@ -1718,11 +1725,11 @@ export function useCutalong() {
         return offerReply(
           { ...found, results },
           {
-            moment: found.moment.beat ? momentOf(docRef.current ?? d, found.moment.beat) : null,
+            moment: d && found.moment.beat ? momentOf(docRef.current ?? d, found.moment.beat) : null,
             where,
             webQuote,
             beats: Array.isArray(w?.beat) ? w.beat : null,
-            docId: d.id
+            ...(d ? { docId: d.id } : { loose: true })
           }
         )
       })
@@ -1750,6 +1757,51 @@ export function useCutalong() {
   )
 
   /**
+   * A B-roll pick with no edit open: fetched into Cutalong's own folder for
+   * found B-roll, said where it is with its credit, and kept for this chat,
+   * so it goes into the edit made here next. Footage dropped while it was
+   * fetched takes it at once, as any pick is taken.
+   */
+  const keepBroll = useCallback(
+    async (pick: BrollPick): Promise<void> => {
+      const mine = chatKey.current
+      const id = push({ role: 'assistant', text: '', progress: { stage: 'Fetching it', percent: 0 } })
+      const off = api.onBrollProgress((p) => {
+        if (chatKey.current === mine) patch(id, { progress: p })
+      })
+      // Counted as work, so another project can't open while it is still coming in.
+      const r = await during(() =>
+        api.brollFetch({ candidate: pick.candidate, docId: FOUND_BROLL, seconds: pick.seconds, output: pick.output, brandId: brandNow().id })
+      )
+      off()
+      if (chatKey.current !== mine) return
+      if (!r.ok) {
+        patch(id, { progress: null, text: r.message, error: true })
+        return
+      }
+      if (docRef.current) {
+        const placed = placeAsset(r.asset, pick.hint)
+        patch(id, {
+          progress: null,
+          text: placed.text,
+          aside: pickedAside(r.asset, pick.candidate),
+          actions: placed.n ? [{ kind: 'open-editor', label: 'Open the editor', primary: true }] : undefined
+        })
+        return
+      }
+      const kept = foundBroll.current.chat === mine ? foundBroll.current.assets : []
+      foundBroll.current = { chat: mine, assets: [...kept.filter((a) => a.path !== r.asset.path), r.asset] }
+      patch(id, {
+        progress: null,
+        text: `${r.asset.title} is saved. Drop your footage in this chat and it goes into the edit with it.`,
+        aside: keptAside(r.asset, pick.candidate),
+        actions: device.reveal ? [{ kind: 'reveal', label: device.reveal, payload: r.asset.path, primary: true }] : undefined
+      })
+    },
+    [brandNow, during, patch, placeAsset, push]
+  )
+
+  /**
    * A B-roll pick: fetched (only the stretch it needs, from a long video),
    * normalized, credited, and cut to on its beat, as a new version. Swapping
    * the B-roll on a beat is the same: the pick takes that beat.
@@ -1762,7 +1814,9 @@ export function useCutalong() {
         else push({ role: 'assistant', text })
       }
       if (!d) {
-        say('Drop some footage first, then this can go into it.')
+        // Found with no edit open: saved as a file, and kept for the edit this chat makes next.
+        if (pick.docId) say('That B-roll was found for an edit that is closed now. Open it again, and pick it there.')
+        else await keepBroll(pick)
         return
       }
       // Found for one edit, it goes into that one only: picked in another (a chat or a clip opened since), it is not.
@@ -1795,7 +1849,7 @@ export function useCutalong() {
         actions: placed.n && id ? [{ kind: 'open-editor', label: 'Open the editor', primary: true }] : undefined
       })
     },
-    [brandNow, during, patch, placeAsset, push]
+    [brandNow, during, keepBroll, patch, placeAsset, push]
   )
 
   /** Other B-roll for a beat that already cuts to some, in the editor's panel: picking one swaps it. */
@@ -4784,6 +4838,11 @@ export function useCutalong() {
           })
           return
         }
+        // B-roll asked for in words, with nothing to edit in the message: found with no edit needed (offerBroll).
+        if (route?.route === 'find' && recordingsIn.length === 0) {
+          await offerBroll(route.find.map((search) => ({ search })), { words })
+          return
+        }
         if (route?.link === 'page' && link)
           setMessages((ms) => ms.map((m) => (m.id === userId && m.link ? { ...m, link: { ...m.link, meta: 'A page to show' } } : m)))
         // On a phone, a vlog, clips from a long recording or a grid are on the Mac for now: said once, and the
@@ -4850,6 +4909,14 @@ export function useCutalong() {
         // files is already a version of its own, with its own summary, so what Claude does with the words
         // (labels, whose sound) is the next one rather than added onto it.
         const started = !before && docRef.current !== null && !vlogged && !gridded
+        // B-roll picked in this chat before it had footage goes into the edit just made, placed as any material is.
+        const carried = started && foundBroll.current.chat === chatKey.current ? foundBroll.current.assets : []
+        if (carried.length > 0 && docRef.current) {
+          let d = docRef.current
+          for (const a of carried) d = addAssetTo(d, a).doc
+          setDoc(d)
+          foundBroll.current = { chat: -1, assets: [] }
+        }
         if (!projectRef.current) void ensureProject(docRef.current?.title ?? fallbackName)
         if (stills.length > 0 && !gridded) {
           if (docRef.current) await addMaterial(stills)
@@ -4909,9 +4976,10 @@ export function useCutalong() {
         } else if (words && !asked && docRef.current && (!link || route?.link === 'none' || !route?.link)) {
           // A shot, the voice, the style or the length of a made video, made again for a quote (useMake).
           if (!started && (await make.asked(words))) return
-          // Whatever was said is the ask, a sentence or a whole prompt: Claude reads it, with the footage as sorted.
+          // Whatever was said is the ask, a sentence or a whole prompt: Claude reads it, with the footage as sorted,
+          // and with B-roll picked before the footage came, to place.
           const intake = started ? intakeId.current : null
-          const n = await planWords(words, { first: started })
+          const n = await planWords(carried.length > 0 ? `${words}\n${PLACE_MATERIAL}` : words, { first: started })
           const d = docRef.current
           if (intake && n !== null && d) {
             const takes = planTakes(d).ops
@@ -4946,12 +5014,14 @@ export function useCutalong() {
       keyOpen,
       make,
       neverOf,
+      offerBroll,
       persist,
       planWords,
       push,
       readAsk,
       ruledCommand,
       runCommand,
+      setDoc,
       showcase,
       stopped,
       stripNever,

@@ -569,8 +569,9 @@ const api = {
   }): Promise<PlanQuote | null> => ipcRenderer.invoke('cut:quote', req),
   /**
    * What a message asks Cutalong to make, read by Claude before any footage
-   * is: an edit, a vlog, clips from a long recording, words to wait for
-   * footage with, or a question answered; and what a link with it is for.
+   * is: an edit, a vlog, clips from a long recording, B-roll to find, words
+   * to wait for footage with, or a question answered; and what a link with it
+   * is for.
    */
   triage: (req: {
     request: string
@@ -585,9 +586,11 @@ const api = {
   }): Promise<
     | {
         ok: true
-        route: 'edit' | 'vlog' | 'clipping' | 'grid' | 'wait' | 'answer'
+        route: 'edit' | 'vlog' | 'clipping' | 'grid' | 'find' | 'wait' | 'answer'
         reply: string
         link: 'study' | 'material' | 'page' | 'cards' | 'none'
+        /** For find: what to look for, a search phrase a shot. */
+        find: string[]
         clip: ClipAsk
         question: PlanQuestion | null
       }

@@ -55,6 +55,7 @@ import { mockVlogApi } from './vlog-mock'
 import { mockMakeApi } from './make-mock'
 import { keepInProject } from '../../../shared/make/kept'
 import { mockBrollApi } from './broll-mock'
+import { brollAsk } from '../../../shared/broll/ask'
 import type { Word } from '../../../shared/edit'
 import { alignPair, buildPair, learnedVideo, learnState, type LabelledPair } from '../../../shared/learn'
 import { synthFinished, synthRecording } from '../../../shared/learn/synth'
@@ -920,18 +921,21 @@ export function createMockApi(): CutalongApi {
           ? { ok: false as const, message: keyMessage('none'), needsKey: true, keyState: 'none' as const }
           : { ok: false as const, message: 'Claude reads what you ask, and this browser preview has no connection to it.' }
     },
-    // The preview cannot reach Claude: footage starts an edit, a link is a style to learn, words wait for footage.
-    triage: async ({ files, link, hasEdit }) =>
-      key === null
-        ? { ok: false as const, message: keyMessage('none'), keyState: 'none' as const }
-        : {
-            ok: true as const,
-            route: files.length > 0 || hasEdit ? ('edit' as const) : link ? ('edit' as const) : ('wait' as const),
-            reply: files.length > 0 || hasEdit || link ? '' : "Drop your footage and I'll start on it.",
-            link: link ? ('study' as const) : ('none' as const),
-            clip: { said: '', count: null, length: null, funny: false, topic: null, single: false, profile: null },
-            question: null
-          },
+    // The preview cannot reach Claude: footage starts an edit, a link is a style to learn, B-roll asked for in so many
+    // words is found (shared/broll/ask), other words wait for footage.
+    triage: async ({ request, files, link, hasEdit }) => {
+      if (key === null) return { ok: false as const, message: keyMessage('none'), keyState: 'none' as const }
+      const wanted = files.length === 0 && !link ? brollAsk(request) : null
+      return {
+        ok: true as const,
+        route: hasEdit || files.length > 0 || link ? ('edit' as const) : wanted ? ('find' as const) : ('wait' as const),
+        reply: files.length > 0 || hasEdit || link || wanted ? '' : "Drop your footage and I'll start on it.",
+        link: link ? ('study' as const) : ('none' as const),
+        find: wanted ? [wanted] : [],
+        clip: { said: '', count: null, length: null, funny: false, topic: null, single: false, profile: null },
+        question: null
+      }
+    },
     improveAsk: async ({ ask }) => {
       await sleep(1500)
       return key === null

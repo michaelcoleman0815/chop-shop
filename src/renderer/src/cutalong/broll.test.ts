@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CC0, FAIR_USE, OWN, openverseLicense } from '../../../shared/broll/license'
 import { planFor, type MomentResult } from '../../../shared/broll/route'
 import type { Candidate, Moment, Ranked } from '../../../shared/broll/types'
-import { choiceLabel, choiceParts, offerReply, pickedAside, priceRange, swapWords, type BrollPick, type BrollWebAsk } from './broll'
+import { choiceLabel, choiceParts, keptAside, offerReply, pickedAside, priceRange, swapWords, type BrollPick, type BrollWebAsk } from './broll'
 
 /** How the chat and the editor offer B-roll: generic moments, made-up finds. */
 
@@ -120,6 +120,23 @@ describe('offering B-roll', () => {
       'Only 0:15 to 0:23 of it is used. It is credited in the upload kit: “Example Quest: Launch Trailer” from Steam. Whether that is fair use is your call.'
     )
     expect(pickedAside(asset, cand({ source: 'library', license: OWN }))).toBeNull()
+    // Saved with no edit open, it may be used anywhere: its credit in full, to copy.
+    expect(keptAside(asset, steam)).toBe(
+      'Only 0:15 to 0:23 of it is saved. Its credit, for wherever you use it: “Example Quest: Launch Trailer” from Steam. Whether using it is fair use is your call.'
+    )
+    expect(keptAside(asset, cand({ source: 'library', license: OWN }))).toBeNull()
+  })
+
+  it('says a pick is saved as a file when no edit is open, and carries no edit with it', () => {
+    const loose: Moment = { said: '', search: 'city at night', topic: 'city at night', format: 'long', output: { width: 1920, height: 1080 } }
+    const reply = offerReply({ ...result([ranked(cand({}))]), moment: loose }, { moment: null, where: 'thread', loose: true })
+    expect(reply.text).toBe('Here is B-roll for “city at night” to pick from.')
+    expect(reply.aside).toContain('Nothing is open to put it in, so what you pick is saved as a file, with its credit.')
+    expect(reply.aside).not.toContain('upload kit')
+    const pick = JSON.parse(reply.actions[0].payload ?? '') as BrollPick
+    expect(pick.docId).toBeUndefined()
+    expect(pick.beat).toBeNull()
+    expect(pick.hint).toBe('city at night')
   })
 
   it('looks for other B-roll by what the beat cuts to now, or by what is said there', () => {

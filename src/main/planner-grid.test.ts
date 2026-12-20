@@ -146,7 +146,7 @@ describe('reading a message before its footage (main/triage)', () => {
     // Plain words are Claude's to read: "put these four in a grid with labels" and "show these as video cards".
     expect(TRIAGE_SYSTEM).toContain('- grid: play two to four videos dropped in at once')
     expect(TRIAGE_SYSTEM).toContain('cards (videos to show on screen as YouTube shows them')
-    const read = { reply: '', clip: { count: 0, minSec: 0, maxSec: 0, funny: false, topic: '' }, question: { text: '', options: [] } }
+    const read = { reply: '', find: [], clip: { count: 0, minSec: 0, maxSec: 0, funny: false, topic: '' }, question: { text: '', options: [] } }
     expect(TriageSchema.parse({ ...read, route: 'grid', link: 'none' }).route).toBe('grid')
     expect(TriageSchema.parse({ ...read, route: 'edit', link: 'cards' }).link).toBe('cards')
   })

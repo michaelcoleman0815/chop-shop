@@ -19,6 +19,28 @@ export function outputOf(aspect: string, source: { width: number; height: number
   return { width: even(source.width), height: even(source.height) }
 }
 
+/** Words that say B-roll is for a Short: a tall frame. */
+const TALL = /\b(?:shorts?|reels?|tik ?toks?|vertical|portrait|9:16)\b/i
+
+/**
+ * Moments with no edit to be for: B-roll asked for in words alone ("find
+ * me B-roll of a city at night"), looked for by those words, wide unless
+ * the words say it is for a Short. At most four, as the router's limits
+ * are shared between them.
+ */
+export function looseMoments(searches: string[], ctx: { words?: string; niche?: string } = {}): Moment[] {
+  const tall = TALL.test(ctx.words ?? '')
+  const output = tall ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 }
+  return [...new Set(searches.map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean))].slice(0, 4).map((search) => ({
+    said: '',
+    search,
+    topic: search,
+    format: tall ? ('short' as const) : ('long' as const),
+    ...(ctx.niche ? { niche: ctx.niche } : {}),
+    output
+  }))
+}
+
 /**
  * A moment with no beat (a typed /broll that names no line) is looked for by
  * its words alone; one whose beat is not in the cut is left out.

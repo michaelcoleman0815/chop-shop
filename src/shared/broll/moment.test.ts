@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { commit, createDoc, currentCut, wordsFromTranscript } from '../edit'
-import { momentsFor, outputOf } from './moment'
+import { looseMoments, momentsFor, outputOf } from './moment'
 
 /** The planner's brollWanted, read into moments the router can look for. */
 
@@ -51,5 +51,26 @@ describe('moments from the planner’s brollWanted', () => {
     const [m] = momentsFor(vertical, [{ beat: currentCut(vertical).beats[0].id, search: 'laptop' }])
     expect(m).toMatchObject({ format: 'short', output: { width: 1080, height: 1920 } })
     expect(outputOf('original', { width: 3840, height: 2160 })).toEqual({ width: 1920, height: 1080 })
+  })
+})
+
+describe('moments with no edit open', () => {
+  it('looks for the words alone, wide unless the words say it is for a Short, each once and at most four', () => {
+    const [m, ...rest] = looseMoments([' city at night ', 'city at night', 'rain on a window'], { niche: 'tech' })
+    expect(m).toEqual({
+      said: '',
+      search: 'city at night',
+      topic: 'city at night',
+      format: 'long',
+      niche: 'tech',
+      output: { width: 1920, height: 1080 }
+    })
+    expect(rest.map((x) => x.search)).toEqual(['rain on a window'])
+    expect(m.beat).toBeUndefined()
+    expect(m.seconds).toBeUndefined()
+    const tall = looseMoments(['a', 'b', 'c', 'd', 'e', ''], { words: 'find me b-roll of rain for my next Short' })
+    expect(tall).toHaveLength(4)
+    expect(tall[0]).toMatchObject({ format: 'short', output: { width: 1080, height: 1920 } })
+    expect(looseMoments(['   '])).toEqual([])
   })
 })

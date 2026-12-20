@@ -132,6 +132,8 @@ export function offerReply(
     beats?: string[] | null
     /** The edit these were found for, carried by every choice. */
     docId?: string
+    /** Found with no edit open: a pick is saved as a file, to use anywhere. */
+    loose?: boolean
   }
 ): {
   text: string
@@ -189,7 +191,11 @@ export function offerReply(
     theirs
       ? `${theirs === r.results.length ? (theirs === 1 ? 'It is' : 'They are') : theirs === 1 ? 'One is' : `${theirs} are`} someone else’s: credited, a short stretch at most, and whether that is fair use is your call.`
       : '',
-    outside ? 'Whatever you pick is credited in the upload kit.' : '',
+    ctx.loose
+      ? 'Nothing is open to put it in, so what you pick is saved as a file, with its credit.'
+      : outside
+        ? 'Whatever you pick is credited in the upload kit.'
+        : '',
     web ? `${web.said} It runs only if you tap it.` : '',
     // With nothing to pick, the reason is the reply's news, not a detail.
     found ? '' : notes.join(' ')
@@ -227,6 +233,22 @@ export function pickedAside(asset: Omit<Asset, 'id'>, c: Candidate): string | nu
   ]
     .filter(Boolean)
     .join(' ')
+}
+
+/**
+ * What to say once a pick with no edit open is saved: the stretch used, and
+ * its credit in full, since it may go into an edit made anywhere.
+ */
+export function keptAside(asset: Omit<Asset, 'id'>, c: Candidate): string | null {
+  if (c.source === 'library' || c.source === 'own-uploads') return null
+  const range = asset.origin.range
+  return [
+    range ? `Only ${clock(range.startSec)} to ${clock(range.endSec)} of it is saved.` : '',
+    asset.origin.credit ? `Its credit, for wherever you use it: ${asset.origin.credit}.` : '',
+    c.license.monetized === 'your-call' ? 'Whether using it is fair use is your call.' : ''
+  ]
+    .filter(Boolean)
+    .join(' ') || null
 }
 
 /** Words a camera or a download names a file with, which say nothing about what is in it. */
