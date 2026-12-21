@@ -10,7 +10,8 @@
 
 import { h, icon, api, link, go, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl, confirmBox, backCloses } from './ui.js'
 import { notifyCard } from './notify.js'
-import { viewer, thumb, mosaic, atWords } from './media.js'
+import { folderList } from './folders.js'
+import { viewer, thumb, cover, mosaic, shape, atWords } from './media.js'
 import { recorder } from './voice.js'
 
 // More than this many, and the review is a grid (the server's gridAfter, from /api/me).
@@ -29,42 +30,45 @@ export function answeredMarks({ approved = 0, changes = 0, out = 0 }) {
 }
 
 export async function pastorHome(app) {
-  const { requests } = await api.get('/api/requests')
+  const [{ requests }, { folders }] = await Promise.all([api.get('/api/requests'), app.folders ? api.get('/api/folders') : { folders: [] }])
   const waiting = requests.filter((r) => r.count && (r.mine.waiting > 0 || !r.mine.finished))
   const done = requests.filter((r) => r.count && r.mine.waiting === 0 && r.mine.finished)
   // One thing to do on each, and how far along it is: Start, Continue: 15 of 60, or Finish.
-  const card = (r, open) => {
+  const words = (r) => h('div', null,
+    h('div', { class: 'rq-title' }, r.title || 'Photos and videos'),
+    h('div', { class: 'rq-meta' }, `${r.things} · sent ${ago(r.sentAt)}`))
+  const open = (r) => {
     const answered = Math.max(0, r.count - r.mine.waiting)
-    return link(`/r/${r.id}`, { class: 'rq' },
-      mosaic(r.thumbs),
-      h('div', { class: 'rq-body' },
-        h('div', null,
-          h('div', { class: 'rq-title' }, r.title || 'Photos and videos'),
-          h('div', { class: 'rq-meta' }, `${r.things} · sent ${ago(r.sentAt)}`)
-        ),
-        open
-          ? h('div', { class: 'rq-go' },
-            h('span', { class: 'rq-bar', 'aria-hidden': 'true' }, h('span', { style: { width: `${Math.round((answered / r.count) * 100)}%` } })),
-            h('span', { class: 'rq-cta' },
-              answered === 0 ? 'Start' : answered < r.count ? `Continue: ${answered} of ${r.count}` : 'Finish',
-              icon('chevron', 20)))
-          : h('div', { class: 'marks' }, answeredMarks(r.mine))
-      )
-    )
+    return link(`/r/${r.id}`, { class: 'tile' },
+      cover(r.thumbs),
+      h('div', { class: 'tile-body' },
+        words(r),
+        h('div', { class: 'rq-go' },
+          h('span', { class: 'rq-bar', 'aria-hidden': 'true' }, h('span', { style: { width: `${Math.round((answered / r.count) * 100)}%` } })),
+          h('span', { class: 'rq-cta' },
+            answered === 0 ? 'Start' : answered < r.count ? `Continue: ${answered} of ${r.count}` : 'Finish',
+            icon('right', 18)))))
   }
-  return h('main', { class: 'page stack-lg', id: 'main' },
-    h('div', { class: 'stack' },
+  const finished = (r) => link(`/r/${r.id}`, { class: 'rq' },
+    mosaic(r.thumbs),
+    h('div', { class: 'rq-body' }, words(r), h('div', { class: 'marks' }, answeredMarks(r.mine))))
+  return h('main', { class: 'page wide stack-lg', id: 'main' },
+    h('div', { class: 'hello' },
       h('h1', null, `Hello, ${firstName(app.me.name)}.`),
       h('p', { class: 'lead' }, waiting.length === 0
         ? 'Nothing is waiting for you right now.'
         : waiting.length === 1 ? 'One review is waiting for you.' : `${waiting.length} reviews are waiting for you.`)
     ),
     waiting.length
-      ? h('div', { class: 'list' }, waiting.map((r) => card(r, true)))
+      ? h('div', { class: `tiles${waiting.length === 1 ? ' only' : ''}` }, waiting.map(open))
       : h('div', { class: 'card' }, h('p', null,
         `When ${app.team} sends you photos or videos to look at, they’ll show here, and your phone will let you know.`)),
-    notifyCard(app),
-    done.length ? h('section', { class: 'stack' }, h('h2', null, 'Finished'), h('div', { class: 'list' }, done.map((r) => card(r, false)))) : null
+    folders.length ? h('section', { class: 'stack' },
+      h('h2', null, 'Folders'),
+      folderList(folders.slice(0, 4), { side: true }),
+      folders.length > 4 ? link('/folders', { class: 'btn btn-quiet btn-small', style: { 'justify-self': 'start' } }, `All ${folders.length} folders`) : null) : null,
+    done.length ? h('section', { class: 'stack' }, h('h2', null, 'Finished'), h('div', { class: 'list' }, done.map(finished))) : null,
+    notifyCard(app, { offer: true })
   )
 }
 
@@ -291,7 +295,9 @@ export async function pastorReview(app, id, itemId) {
   const data = await api.get(`/api/requests/${id}`)
   const r = data.request
   const items = data.items
-  const root = h('main', { class: 'page stack', id: 'main' })
+  // Its own bar, then the page under it: `lay(bar, ...what's on it)`.
+  const root = h('main', { class: 'review', id: 'main' })
+  const lay = (bar, ...kids) => fill(root, bar, h('div', { class: `page stack${bulk && bar.dataset.wide ? ' wide' : ''}` }, kids))
   const verdictOf = (item) => item.current.decisions.find((d) => d.by === app.me.id)?.verdict || null
   const setVerdict = (item, verdict) => (item.current.decisions = verdict ? [{ by: app.me.id, verdict }] : [])
   let stopCurrent = () => {}
@@ -303,6 +309,15 @@ export async function pastorReview(app, id, itemId) {
   const unanswered = () => (sent ? 'out' : null)
   const notYet = 'not answered'
   const base = location.pathname.startsWith('/review/') ? `/review/${id}` : `/r/${id}`
+
+  // The bar along the top of a review: the way back, its name, and where you are in it.
+  function topBar(name, under = null, end = null, { wide = false } = {}) {
+    return h('header', { class: 'pbar', dataset: wide ? { wide: '1' } : {} },
+      h('div', { class: 'pbar-row' },
+        link('/', { class: 'btn btn-plain btn-icon', 'aria-label': 'All reviews', title: 'All reviews' }, icon('left', 24)),
+        h('div', { class: 'pbar-words' }, h('h1', null, name), under),
+        end))
+  }
 
   // A newer version went up while this was open: show the review again as it is now.
   let reloading = false
@@ -316,9 +331,7 @@ export async function pastorReview(app, id, itemId) {
   }
 
   if (!data.reviewing || !items.length) {
-    root.append(link('/', { class: 'back' }, icon('left', 20), 'All reviews'),
-      h('h1', null, title),
-      h('p', { class: 'lead' }, data.reviewing ? 'There’s nothing in this review yet.' : 'You weren’t asked to review this one.'))
+    lay(topBar(title), h('p', { class: 'lead' }, data.reviewing ? 'There’s nothing in this review yet.' : 'You weren’t asked to review this one.'))
     return { el: root }
   }
 
@@ -327,8 +340,7 @@ export async function pastorReview(app, id, itemId) {
     for (const item of items) out[verdictOf(item) || 'waiting'] += 1
     return out
   }
-  const backLink = () => link('/', { class: 'back' }, icon('left', 20), 'All reviews')
-  const fromTeam = () => r.note ? h('div', { class: 'callout' }, h('div', { class: 'callout-label' }, `From ${app.team}`), h('p', { class: 'said' }, r.note)) : null
+  const fromTeam = () => r.note ? h('div', { class: 'from-team' }, h('b', null, `From ${app.team}`), h('p', null, r.note)) : null
 
   // Answers and notes still on their way to the server. Sending the answers waits for them, so none of them
   // arrives after the answers are sent.
@@ -384,12 +396,14 @@ export async function pastorReview(app, id, itemId) {
     history.replaceState(null, '', `${base}/${item.id}`)
     let timer = null
     let box = null
-    const view = viewer(item, { onPoint: (p) => box.mark(p), onPin: (p) => box.light(p.id) })
+    const view = viewer(item, { maxHeight: 0.54, onPoint: (p) => box.mark(p), onPin: (p) => box.light(p.id) })
     const answers = h('div')
-    const progress = h('div', { class: 'progress-line' })
+    const progress = h('span', { class: 'count' })
+    const steps = h('div', { class: 'pbar-end' })
     const reflect = () => {
       fill(answers, answerButtons(item, box, { approve, changes }))
-      fill(progress, h('span', { class: 'count' }, `${capital(word)} ${i + 1} of ${items.length}`), dots(i))
+      fill(progress, `${capital(word)} ${i + 1} of ${items.length}`)
+      fill(steps, dots(i))
     }
     box = changeBox(app, item, view, { onChange: reflect, track, onNewer: newer })
     // Set when this item is no longer on screen: a save that comes back late doesn't move anything on.
@@ -423,13 +437,11 @@ export async function pastorReview(app, id, itemId) {
     }
 
     const following = order[at + 1]
-    const next = h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: forward },
+    const next = h('button', { type: 'button', class: `btn ${following === undefined ? 'btn-primary' : 'btn-quiet'} btn-block`, onclick: forward },
       following === undefined ? 'Finish' : `Next ${kindWord(items[following].kind)}`, icon('right', 20))
     const back = at > 0 ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => showItem(order[at - 1], order) }, icon('left', 20), 'Back') : null
 
-    fill(root,
-      backLink(),
-      h('div', { class: 'stack', style: { gap: '10px' } }, h('h1', { class: 'h-small' }, title), progress),
+    lay(topBar(title, progress, steps),
       at === 0 ? fromTeam() : null,
       view.el,
       h('p', { class: 'question' }, item.kind === 'photo' ? 'Does this photo look right?' : item.kind === 'video' ? 'Does this video look right?' : 'Does this look right?'),
@@ -473,10 +485,9 @@ export async function pastorReview(app, id, itemId) {
     const look = h('button', { type: 'button', class: 'btn btn-quiet btn-tall', onclick: () => lookAt(left) },
       t.waiting === 1 ? 'Look at it' : `Look at the ${t.waiting}`)
     const thing = items.every((i) => i.kind === 'photo') ? 'photo' : 'one'
-    fill(root,
-      backLink(),
+    lay(topBar(title),
       h('div', { class: 'summary' },
-        h('h1', null, 'Almost done'),
+        h('h2', { class: 'h-large' }, 'Almost done'),
         tallyLine(t),
         h('p', { class: 'lead' }, t.waiting === 1
           ? `${thing === 'photo' ? 'One photo is' : 'One is'} ${notYet}. If you send now, it won’t go out.`
@@ -518,10 +529,10 @@ export async function pastorReview(app, id, itemId) {
     stopCurrent = () => {}
     history.replaceState(null, '', base)
     const t = tally()
-    fill(root,
+    lay(topBar(title),
       h('div', { class: 'thanks' },
         h('div', { class: 'thanks-mark' }, icon('check', 44)),
-        h('h1', null, `Thank you, ${firstName(app.me.name)}.`),
+        h('h2', { class: 'h-large' }, `Thank you, ${firstName(app.me.name)}.`),
         h('p', { class: 'lead' }, `${app.team} can see your answers now.`),
         h('div', { class: 'marks' }, answeredMarks(t)),
         bulk
@@ -560,7 +571,7 @@ export async function pastorReview(app, id, itemId) {
     const checked = v === 'approved'
     const word = kindWord(item.kind)
     const state = checked ? 'approved' : v === 'changes' ? 'needs changes' : v === 'out' ? 'not approved' : 'not answered'
-    const el = h('div', { class: 'cull-tile', dataset: { v: v || '' } },
+    const el = h('div', { class: 'cull-tile', dataset: { v: v || '' }, style: { '--shape': shape(item.current, item.kind) } },
       h('button', { type: 'button', class: 'cull-open', 'aria-label': `${capital(word)} ${k + 1}, ${state}. See it bigger`, onclick: () => openLarge(k) },
         thumb(item.current, item.kind)),
       item.kind === 'video' && item.current.duration ? h('span', { class: 'tag' }, clock(item.current.duration)) : null,
@@ -606,15 +617,15 @@ export async function pastorReview(app, id, itemId) {
     const t = tally()
     // Check all while any has no answer; once none is left, Uncheck all takes the checks back off.
     const everything = !t.waiting && t.approved > 0
+    // On a phone the button just says Send; its full words are there for anyone listening to the page.
     fill(bar,
-      h('div', { class: 'row-between' },
-        h('span', { class: 'bar-count' }, h('b', null, `${t.approved} of ${items.length}`), ' approved',
-          t.changes ? h('span', { class: 'muted' }, ` · ${t.changes} need${t.changes === 1 ? 's' : ''} changes`) : null),
-        h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: (event) => all(everything ? 'uncheck' : 'check', event.currentTarget) },
-          icon(everything ? 'x' : 'check', 18), everything ? 'Uncheck all' : 'Check all')),
+      h('span', { class: 'bar-count' }, h('b', null, `${t.approved} of ${items.length}`), h('span', null, ' approved'),
+        t.changes ? h('span', { class: 'bar-changes' }, ` · ${t.changes} need${t.changes === 1 ? 's' : ''} changes`) : null),
+      h('button', { type: 'button', class: 'btn btn-quiet', onclick: (event) => all(everything ? 'uncheck' : 'check', event.currentTarget) },
+        everything ? 'Uncheck all' : 'Check all'),
       sent && !t.waiting
-        ? h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: thanks }, icon('check', 20), 'Done')
-        : h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: finish }, icon('send', 20), sent ? 'Send the rest' : 'Send my answers')
+        ? h('button', { type: 'button', class: 'btn btn-primary', onclick: thanks }, icon('check', 20), 'Done')
+        : h('button', { type: 'button', class: 'btn btn-primary', onclick: finish }, icon('send', 20), h('span', null, 'Send', h('span', { class: 'on-wide' }, sent ? ' the rest' : ' my answers')))
     )
   }
 
@@ -624,12 +635,11 @@ export async function pastorReview(app, id, itemId) {
     history.replaceState(null, '', base)
     tiles.clear()
     const photos = items.every((i) => i.kind === 'photo')
-    fill(root,
-      backLink(),
-      h('div', { class: 'stack', style: { gap: '10px' } },
-        h('h1', { class: 'h-small' }, title),
-        h('p', { class: 'lead' }, `${r.things}. Tap the circle on each ${photos ? 'photo' : 'one'} you approve. Tap a ${photos ? 'photo' : 'picture'} to see it bigger.`)),
-      fromTeam(),
+    lay(topBar(title, h('span', null, r.things), null, { wide: true }),
+      h('div', { class: 'cull-intro' },
+        fromTeam(),
+        // How it works, until they've done one.
+        tally().waiting < items.length ? null : h('p', { class: 'muted' }, `Tap the circle on each ${photos ? 'photo' : 'one'} you approve. Tap a ${photos ? 'photo' : 'picture'} to see it bigger.`)),
       h('div', { class: 'cull' }, items.map(tile)),
       bar
     )
@@ -647,7 +657,7 @@ export async function pastorReview(app, id, itemId) {
     let timer = null
     let release = () => {}
     let closed = false
-    const dlg = h('dialog', { class: 'lightbox', 'aria-label': title })
+    const dlg = h('dialog', { class: 'lightbox dark', 'aria-label': title })
     const preload = new Image()
     const current = () => items[list[pos]]
     const answers = h('div')
@@ -657,27 +667,45 @@ export async function pastorReview(app, id, itemId) {
       box?.stop()
       clearTimeout(timer)
       const item = current()
-      view = viewer(item, { maxHeight: 0.56, onPoint: (p) => box.mark(p), onPin: (p) => box.light(p.id) })
+      view = viewer(item, { maxHeight: 'fill', onPoint: (p) => box.mark(p), onPin: (p) => box.light(p.id) })
       box = changeBox(app, item, view, { onChange: () => refresh(item), track, onNewer: newer })
       fill(dlg,
         h('div', { class: 'lb-top' },
-          h('button', { type: 'button', class: 'btn btn-plain lb-close', onclick: () => close() }, icon('grid', 20), 'All photos'),
+          h('button', { type: 'button', class: 'btn btn-plain lb-close', onclick: () => close() }, icon('x', 22), 'All photos'),
           h('span', { class: 'lb-count' }, order ? `${pos + 1} of ${list.length} to look at` : `${pos + 1} of ${list.length}`)),
         h('div', { class: 'lb-stage' },
           view.el,
           pos > 0 ? h('button', { type: 'button', class: 'lb-arrow lb-prev', 'aria-label': 'Previous', onclick: () => step(-1) }, icon('left', 24)) : null,
           pos < list.length - 1 ? h('button', { type: 'button', class: 'lb-arrow lb-next', 'aria-label': 'Next', onclick: () => step(1) }, icon('right', 24)) : null),
+        strip(),
         h('div', { class: 'lb-panel' }, answers, box.composer, box.notes)
       )
       refresh(item)
+      // The one on screen in the middle of the row of small ones, without moving anything else.
+      const row = dlg.querySelector('.lb-strip')
+      const here = row?.querySelector('[data-here]')
+      if (here) row.scrollLeft = here.offsetLeft - (row.clientWidth - here.offsetWidth) / 2
       const next = items[list[pos + 1]]
       if (next?.kind === 'photo') preload.src = fileUrl(next.current.id, next.current.view ? 'view' : 'original')
       dlg.scrollTop = 0
     }
 
+    // The ones around this one, small, to jump to with a finger or the mouse. The arrows, and Previous and Next, do
+    // the same for everyone else, so it's left out of what's read aloud.
+    function strip() {
+      if (list.length < 2) return null
+      const from = Math.max(0, pos - 14)
+      return h('div', { class: 'lb-strip', 'aria-hidden': 'true' }, list.slice(from, pos + 15).map((k, n) => h('button', {
+        type: 'button', tabindex: '-1', dataset: { v: verdictOf(items[k]) || '', k: String(k), ...(from + n === pos ? { here: '1' } : {}) },
+        onclick: () => step(from + n - pos)
+      }, thumb(items[k].current, items[k].kind))))
+    }
+
     function refresh(item) {
       tile(item, items.indexOf(item))
       drawBar()
+      const small = dlg.querySelector(`.lb-strip [data-k="${items.indexOf(item)}"]`)
+      if (small) small.dataset.v = verdictOf(item) || ''
       if (current() === item) fill(answers, answerButtons(item, box, { approve, changes, size: 28 }))
     }
 
@@ -708,7 +736,7 @@ export async function pastorReview(app, id, itemId) {
       try {
         if (box.draft() && !(await box.sendNote())) return
         const to = pos + by
-        if (closed || to < 0 || to >= list.length) return
+        if (closed || !by || to < 0 || to >= list.length) return
         pos = to
         draw()
       } finally {

@@ -230,8 +230,8 @@ route('GET', '/api/manifest', async ({ url }) => {
     start_url: /^\/in\/[\w-]{43}$/.test(start) ? start : '/',
     scope: '/',
     display: 'standalone',
-    background_color: '#f6f4ef',
-    theme_color: '#f6f4ef',
+    background_color: '#f9f9fa',
+    theme_color: '#f9f9fa',
     icons: [
       { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
       { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }
@@ -246,12 +246,15 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
   // How many of their phones have notifications on, and the media team's time zone, in one trip to the database.
   let alerts = 0
   let zone = null
+  let folders = 0
   if (me) {
-    const [[counted], [stored]] = (await db.batch([
+    const [[counted], [stored], [links]] = (await db.batch([
       ['SELECT COUNT(*) AS n FROM push_subs WHERE person_id = ?', me.id],
-      ["SELECT value FROM settings WHERE key = 'time_zone'"]
+      ["SELECT value FROM settings WHERE key = 'time_zone'"],
+      ['SELECT COUNT(*) AS n FROM folders']
     ])).map((r) => r.results || [])
     alerts = counted.n
+    folders = links.n
     zone = stored?.value && zoneOk(stored.value) ? stored.value : config.timeZone
   }
   return json(
@@ -274,6 +277,8 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
       // must before going on.
       push: me ? { key: (await vapidKeys(db)).publicKey } : null,
       alerts,
+      // How many folder links there are: a pastor's page only shows Folders once there's one to open.
+      folders,
       mustNotify: Boolean(config.requireNotifications && me?.role === 'pastor'),
       // The media team's time zone as the page has it, so their browser can correct it.
       timeZone: me?.role === 'team' ? zone : null
@@ -643,6 +648,76 @@ route('POST', '/api/people/:id/signout', async ({ url, db, params, me }) => {
     ['DELETE FROM push_subs WHERE person_id = ?', p.id]
   ])
   return json({ ok: true }, 200, p.id === me.id ? { 'Set-Cookie': sessionCookie(url, '', 0) } : {})
+}, 'team')
+
+// ---------- Folders ----------
+
+// Links to the team's own folders: raw footage, raw photos, the approved and the edited ones. Everyone signed in
+// sees them; the media team keeps them.
+const MOST_FOLDERS = 60
+
+// A pasted link, made safe to open: https only, and a Drive address that names one of the paster's own Google
+// accounts (/drive/u/1/) without it, since on someone else's phone that opens the wrong account.
+export function folderUrl(given) {
+  const bad = () => fail(400, 'not-a-link', 'That doesn’t look like a link. In Google Drive, open the folder, tap Share, then Copy link.')
+  let typed = text(given, 2000)
+  if (!typed || /\s/.test(typed)) bad()
+  if (/^[\w-]+(\.[\w-]+)+([/?#]|$)/.test(typed)) typed = `https://${typed}`
+  let url
+  try {
+    url = new URL(typed)
+  } catch {
+    bad()
+  }
+  if (url.protocol === 'http:') url.protocol = 'https:'
+  if (url.protocol !== 'https:' || !url.hostname.includes('.') || url.username || url.password) bad()
+  if (url.hostname === 'drive.google.com') url.pathname = url.pathname.replace(/^\/drive\/u\/\d+\//, '/drive/')
+  return url.href
+}
+
+function folderName(given) {
+  const name = text(given, 80)
+  if (!name) fail(400, 'no-name', 'Give the folder a name, like Raw photos.')
+  return name
+}
+
+route('GET', '/api/folders', async ({ db }) => {
+  const folders = await db.all('SELECT id, name, url, updated_at FROM folders ORDER BY created_at, rowid')
+  return json({ ok: true, folders: folders.map((f) => ({ id: f.id, name: f.name, url: f.url, updatedAt: f.updated_at })) })
+})
+
+route('POST', '/api/folders', async ({ request, db, me }) => {
+  const data = await body(request)
+  const name = folderName(data.name)
+  const url = folderUrl(data.url)
+  if ((await db.first('SELECT COUNT(*) AS n FROM folders')).n >= MOST_FOLDERS) fail(409, 'too-many', `That’s ${MOST_FOLDERS} folders already. Remove one you don’t need first.`)
+  const fid = id()
+  const at = now()
+  await db.run('INSERT INTO folders (id, name, url, added_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', fid, name, url, me.id, at, at)
+  return json({ ok: true, folder: { id: fid, name, url, updatedAt: at } })
+}, 'team')
+
+async function findFolder(db, fid) {
+  const f = await db.first('SELECT id, name, url FROM folders WHERE id = ?', fid)
+  if (!f) fail(404, 'no-folder', 'That folder isn’t on the list any more.')
+  return f
+}
+
+route('PATCH', '/api/folders/:id', async ({ request, db, params }) => {
+  const f = await findFolder(db, params.id)
+  const data = await body(request)
+  const name = 'name' in data ? folderName(data.name) : f.name
+  const url = 'url' in data ? folderUrl(data.url) : f.url
+  const at = now()
+  await db.run('UPDATE folders SET name = ?, url = ?, updated_at = ? WHERE id = ?', name, url, at, f.id)
+  return json({ ok: true, folder: { id: f.id, name, url, updatedAt: at } })
+}, 'team')
+
+// Takes the link off the page. The folder itself, in Drive, isn't touched.
+route('DELETE', '/api/folders/:id', async ({ db, params }) => {
+  const f = await findFolder(db, params.id)
+  await db.run('DELETE FROM folders WHERE id = ?', f.id)
+  return json({ ok: true })
 }, 'team')
 
 // ---------- Reviews ----------

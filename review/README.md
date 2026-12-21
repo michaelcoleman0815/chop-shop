@@ -23,6 +23,11 @@ out, and approve them.
 - **A handful of things** (a sermon clip, a few graphics; ten or fewer, `gridAfter` in `review.config.mjs`) come one at
   a time instead, with two big answers: **Approve** or **Needs changes**.
 - **For changes** a pastor can type, record a voice note, and tap the photo (or a paused video) to show the spot.
+- **Folders** keeps the links to the team's own folders in one place: raw footage, raw photos, the approved and the
+  edited ones, in Google Drive or anywhere else with a link. Everyone signed in can open them, copy one, or **Send all
+  the links** in one message; the media team adds and changes them. The page keeps only the links. Who can open a folder
+  is still set in Drive (*Share → Anyone with the link*). Link to a folder that stays (the one each Sunday's folder goes
+  inside) and the link never needs sending again.
 - **The media team** sees every answer and note, with pins on the picture where the pastors pointed, and can show just
   the photos that are approved by everyone asked, not approved, need changes, or haven't been answered. **Download these** saves the
   originals of what's showing into a folder (in Chrome or Edge; other browsers download them one by one). A fixed

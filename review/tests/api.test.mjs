@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { d1, r2 } from '../scripts/local.mjs'
-import { handle, parseRange } from '../server/app.js'
+import { handle, parseRange, folderUrl } from '../server/app.js'
 import { fakeDrive, serviceAccount } from './fake-drive.mjs'
 import { fakePush, fakePhone } from './fake-push.mjs'
 import { fakeClaude } from './fake-claude.mjs'
@@ -67,6 +67,49 @@ test('a sign-in link only ever goes somewhere on this site afterwards', async ()
       assert.equal(await goes(browser(env), bad), '/', bad)
     }
     assert.equal(await goes(lead, encodeURIComponent('/r/abc?x=1#top'), 'not-a-real-key'), '/r/abc?x=1#top')
+  } finally {
+    done()
+  }
+})
+
+test('a folder link is made safe to open, and opens the same for everyone', () => {
+  const id = 'exampleFolder1'
+  assert.equal(folderUrl(`https://drive.google.com/drive/folders/${id}?usp=sharing`), `https://drive.google.com/drive/folders/${id}?usp=sharing`)
+  assert.equal(folderUrl(`  drive.google.com/drive/folders/${id} `), `https://drive.google.com/drive/folders/${id}`)
+  assert.equal(folderUrl(`https://drive.google.com/drive/u/1/folders/${id}`), `https://drive.google.com/drive/folders/${id}`, 'not the paster’s own second account')
+  assert.equal(folderUrl('http://www.dropbox.com/sh/abc'), 'https://www.dropbox.com/sh/abc')
+  for (const bad of ['', 'raw photos', 'Raw', 'javascript:alert(1)', 'data:text/html,hi', 'ftp://example.org/x', 'https://localhost/x', 'https://name:word@drive.google.com/x', '//evil', null, 7]) {
+    assert.throws(() => folderUrl(bad), /doesn’t look like a link/, String(bad))
+  }
+})
+
+test('everyone signed in sees the folders; only the media team changes them', async () => {
+  const { env, done } = world()
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })).person
+    const { b: pastor } = await signInWith(env, (await lead.api('POST', `/api/people/${dave.id}/link`, { json: {} })).url)
+    assert.equal((await browser(env).api('GET', '/api/folders')).status, 401)
+    assert.deepEqual((await pastor.api('GET', '/api/folders')).folders, [])
+    assert.equal((await pastor.api('GET', '/api/me')).folders, 0)
+
+    assert.equal((await lead.api('POST', '/api/folders', { json: { name: ' ', url: 'https://drive.google.com/a' } })).error, 'no-name')
+    assert.equal((await lead.api('POST', '/api/folders', { json: { name: 'Raw photos', url: 'nope' } })).error, 'not-a-link')
+    const raw = (await lead.api('POST', '/api/folders', { json: { name: 'Raw photos', url: 'https://drive.google.com/drive/folders/raw' } })).folder
+    await lead.api('POST', '/api/folders', { json: { name: 'Approved photos', url: 'https://drive.google.com/drive/folders/approved' } })
+    assert.deepEqual((await pastor.api('GET', '/api/folders')).folders.map((f) => f.name), ['Raw photos', 'Approved photos'])
+    assert.equal((await pastor.api('GET', '/api/me')).folders, 2)
+
+    for (const [method, path] of [['POST', '/api/folders'], ['PATCH', `/api/folders/${raw.id}`], ['DELETE', `/api/folders/${raw.id}`]]) {
+      assert.equal((await pastor.api(method, path, { json: { name: 'Mine', url: 'https://example.org/x' } })).status, 403, method)
+    }
+    // Changing the name keeps the link, and the other way round.
+    assert.deepEqual((({ name, url }) => ({ name, url }))((await lead.api('PATCH', `/api/folders/${raw.id}`, { json: { name: 'Raw pictures' } })).folder), { name: 'Raw pictures', url: 'https://drive.google.com/drive/folders/raw' })
+    assert.equal((await lead.api('PATCH', `/api/folders/${raw.id}`, { json: { url: 'javascript:alert(1)' } })).status, 400)
+    assert.equal((await lead.api('DELETE', `/api/folders/${raw.id}`)).status, 200)
+    assert.equal((await lead.api('DELETE', `/api/folders/${raw.id}`)).status, 404)
+    assert.deepEqual((await pastor.api('GET', '/api/folders')).folders.map((f) => f.name), ['Approved photos'])
   } finally {
     done()
   }

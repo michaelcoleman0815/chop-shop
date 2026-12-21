@@ -329,7 +329,7 @@ try {
   await dave.getByText('5 of 30').waitFor()
   await dave.waitForTimeout(600)
   assert.equal(await dave.locator('.lb-count').innerText(), '5 of 30', 'one step, not three')
-  await dave.locator('.lightbox').getByRole('button', { name: 'Previous' }).click()
+  await swipe(0.15, 0.8)
   await dave.getByText('4 of 30').waitFor()
   await dave.locator('.lightbox .note').waitFor()
   assert.equal(await dave.locator('.lightbox .note').count(), 1, 'the note was saved once')

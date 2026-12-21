@@ -225,12 +225,13 @@ export const fileUrl = (versionId, which = 'original', download = false) =>
 
 // The less frequent actions, behind one button: `items()` is read each time it opens, so it's always current.
 // Each item is { label, icon, run, danger } , '-' for a rule, or { note } for a line of text. It closes on a
-// choice, Escape, or a tap elsewhere, and the arrow keys move through it.
-export function menu(label, items) {
+// choice, Escape, or a tap elsewhere, and the arrow keys move through it. `face` puts someone's initial on the
+// button instead of the dots.
+export function menu(label, items, { face = '' } = {}) {
   const list = h('div', { class: 'menu-list', role: 'menu', hidden: true })
   const button = h('button', {
-    type: 'button', class: 'btn btn-quiet btn-icon', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': label, title: label
-  }, icon('more', 22))
+    type: 'button', class: `btn ${face ? 'btn-face' : 'btn-plain'} btn-icon`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': label, title: label
+  }, face || icon('more', 22))
   const wrap = h('div', { class: 'menu' }, button, list)
   const entries = () => [...list.querySelectorAll('[role="menuitem"]')]
   const close = (refocus = false) => {
@@ -335,8 +336,13 @@ export function link(href, props, ...kids) {
 let toastRoot = null
 export function toast(message, { bad = false, ms = 3200 } = {}) {
   if (!toastRoot) {
-    toastRoot = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' })
+    toastRoot = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite', popover: 'manual' })
     document.body.append(toastRoot)
+  }
+  // Over an open dialog or a full-screen photo too: opened again, it goes on top of whatever opened since.
+  if (toastRoot.showPopover) {
+    if (toastRoot.matches(':popover-open')) toastRoot.hidePopover()
+    toastRoot.showPopover()
   }
   const el = h('div', { class: `toast${bad ? ' bad' : ''}` }, bad ? null : icon('check', 20), message)
   toastRoot.append(el)

@@ -20,7 +20,8 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
   const fit = () => {
     if (!media) return
     const width = stage.clientWidth || window.innerWidth
-    const most = Math.max(240, Math.min(window.innerHeight * maxHeight, 820))
+    // 'fill' takes all the room its stage has (full screen); a number is a share of the window's height.
+    const most = maxHeight === 'fill' ? Math.max(160, stage.clientHeight) : Math.max(240, Math.min(window.innerHeight * maxHeight, 820))
     const w = Math.min(width, most * aspect)
     frame.style.setProperty('width', `${Math.round(w)}px`)
     frame.style.setProperty('height', `${Math.round(w / aspect)}px`)
@@ -241,6 +242,30 @@ function zoomable(frame, img) {
 export function thumb(version, kind, alt = '') {
   if (version?.thumb) return h('img', { src: fileUrl(version.id, 'thumb'), alt, loading: 'lazy', decoding: 'async' })
   return icon(kind === 'video' ? 'video' : kind === 'photo' ? 'image' : 'file', 32)
+}
+
+// A review's cover in a list: its first photo large, with the next two beside it. The large one shows the
+// screen-sized picture over its thumbnail, so it's sharp on a phone and never blank.
+export function cover(versionIds = []) {
+  const n = Math.min(3, versionIds.length)
+  if (!n) return h('div', { class: 'cover empty-cover', 'aria-hidden': 'true' }, icon('image', 34))
+  const small = (vid) => h('img', { src: fileUrl(vid, 'thumb'), alt: '', loading: 'lazy', decoding: 'async' })
+  const large = h('img', {
+    src: fileUrl(versionIds[0], 'view'), alt: '', loading: 'lazy', decoding: 'async',
+    style: { 'background-image': `url("${fileUrl(versionIds[0], 'thumb')}")` },
+    onerror: () => {
+      large.onerror = null
+      if (!large.src.endsWith('/thumb')) large.src = fileUrl(versionIds[0], 'thumb')
+    }
+  })
+  return h('div', { class: `cover of-${n}`, 'aria-hidden': 'true' }, large, versionIds.slice(1, n).map(small))
+}
+
+// How wide a photo or video is for its height, for rows that show each one whole. Kept within reason, so one
+// panorama doesn't take a row to itself.
+export const shape = (version, kind) => {
+  const ratio = version?.width && version?.height ? version.width / version.height : kind === 'video' ? 16 / 9 : 3 / 2
+  return String(Math.round(Math.min(2.4, Math.max(0.56, ratio)) * 1000) / 1000)
 }
 
 // Up to four thumbnails, for a review in a list.

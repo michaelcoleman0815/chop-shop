@@ -6,16 +6,20 @@
 //   /r/:id/i/:item        the media team on one item
 //   /review/:id           a media team member answering a review they were asked to
 //   /people               the media team's list of people
+//   /folders              links to the team's own folders, for everyone
 
-import { h, icon, api, mark, link, setNavigator, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay } from './ui.js'
+import { h, icon, api, mark, link, menu, initial, setNavigator, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay } from './ui.js'
 import { pastorHome, pastorReview } from './pastor.js'
 import { teamHome, teamRequest, teamItem, peoplePage } from './team.js'
+import { foldersPage } from './folders.js'
 import { signedOut, setup } from './welcome.js'
 import { startWorker, keepPush, turnOff, needsGate, notifyGate } from './notify.js'
 
 const top = h('header', { class: 'top' })
 const body = h('div', { id: 'view' })
 const foot = h('footer', { class: 'foot' })
+// The same places again along the bottom of a phone, in reach of a thumb, on the pages that aren't a review.
+const tabbar = h('nav', { class: 'tabbar', 'aria-label': 'Main' })
 let app = null
 let current = null
 let drawing = 0
@@ -23,14 +27,23 @@ let drawing = 0
 function bar() {
   const here = location.pathname
   const team = app.me?.role === 'team'
+  const gated = !app.me || needsGate(app)
+  const places = gated ? [] : [
+    ['/', 'Reviews', 'image', here === '/' || here.startsWith('/r/') || here.startsWith('/review/')],
+    // A pastor sees Folders once there's one to open.
+    team || app.folders ? ['/folders', 'Folders', 'folder', here === '/folders'] : null,
+    team ? ['/people', 'People', 'people', here === '/people'] : null
+  ].filter(Boolean)
+  const several = places.length > 1
+  // A review takes the whole screen: its own bar has the way back.
+  document.body.dataset.on = gated ? 'gate' : /^\/(r|review)\//.test(here) ? (team && here.startsWith('/r/') ? 'team-review' : 'review') : 'list'
+  document.body.classList.toggle('has-tabbar', several && document.body.dataset.on === 'list')
+  fill(tabbar, places.map(([to, name, shape, on]) => link(to, { 'aria-current': on ? 'page' : null }, icon(shape, 24), h('span', null, name))))
   fill(top, h('div', { class: 'top-row' },
     link('/', { class: 'brand', 'aria-label': `${app.team} review, home` }, mark(28), h('span', { class: 'brand-name' }, app.team), h('span', { class: 'brand-sub' }, 'review')),
-    team ? h('nav', { class: 'nav', 'aria-label': 'Main' },
-      link('/', { 'aria-current': here === '/' || here.startsWith('/r/') ? 'page' : null }, 'Reviews'),
-      link('/people', { 'aria-current': here === '/people' ? 'page' : null }, 'People')) : null,
-    app.me ? h('div', { class: 'who' },
-      h('span', { class: 'who-name muted small' }, app.me.name),
-      h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: signOut, 'aria-label': 'Sign out' }, icon('out', 20))) : null
+    several ? h('nav', { class: 'nav', 'aria-label': 'Main' },
+      places.map(([to, name, , on]) => link(to, { 'aria-current': on ? 'page' : null }, name))) : null,
+    app.me ? menu('You', () => [{ note: app.me.name }, { label: 'Sign out', icon: 'out', run: signOut }], { face: initial(app.me.name) }) : null
   ))
 }
 
@@ -65,6 +78,7 @@ async function view() {
   const team = app.me.role === 'team'
   if (path === '/') return team ? teamHome(app, { archived: query.get('archived') === '1' }) : pastorHome(app)
   if (parts[0] === 'people' && team) return peoplePage(app)
+  if (parts[0] === 'folders') return foldersPage(app)
   if (parts[0] === 'review' && parts[1]) return pastorReview(app, parts[1], parts[2])
   if (parts[0] === 'r' && parts[1]) {
     if (!team) return pastorReview(app, parts[1], parts[2])
@@ -77,7 +91,7 @@ async function view() {
 // No "loading" screens. A list the phone has opened before (the reviews, the people) shows straight away from
 // what it remembers, and is drawn again only if the server says something changed. Anything else keeps the page
 // that's showing until the next one is ready, with a thin line along the top if that takes a moment.
-const QUICK = new Set(['/', '/people'])
+const QUICK = new Set(['/', '/people', '/folders'])
 
 function show(result) {
   current?.stop?.()
@@ -152,7 +166,7 @@ window.addEventListener('popstate', () => backForOverlay() || draw())
 
 function mount() {
   fill(foot, `${app.team} review · on `, h('a', { href: 'https://cutalong.io', rel: 'noopener' }, 'cutalong'))
-  if (top.parentNode !== document.body) fill(document.body, h('a', { class: 'visually-hidden', href: '#main' }, 'Skip to the page'), top, body, foot)
+  if (top.parentNode !== document.body) fill(document.body, h('a', { class: 'visually-hidden', href: '#main' }, 'Skip to the page'), top, body, foot, tabbar)
 }
 
 // Signed in before on this phone: the page draws at once from what it remembers, while the server is asked

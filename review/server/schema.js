@@ -126,6 +126,16 @@ export const SCHEMA = [
     created_at TEXT NOT NULL,
     done_at TEXT
   )`,
+  // Links to the team's own folders (Google Drive and the like), shown to everyone signed in, so nobody has to ask
+  // for them again.
+  `CREATE TABLE IF NOT EXISTS folders (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    added_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
   // Wrong setup codes, so guessing it is slow: five in fifteen minutes and it waits.
   `CREATE TABLE IF NOT EXISTS setup_tries (at TEXT NOT NULL)`,
   // Emails typed at sign-in that aren't on the list, so the list can't be found out by trying them.
