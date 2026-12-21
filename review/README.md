@@ -10,8 +10,10 @@ out, and approve them.
   of the same moment and shows each set with the best one ringed (a RAW file over a JPEG, then the most pixels, then
   the sharpest); **Upload** sends just those, a tap keeps another, and **Keep all** keeps a whole set. Files already in
   the review are left out. For photos already uploaded, **Delete near-identical photos** in the review's **⋯** menu
-  does the same. Only shots where nobody moved count: a head turning, a hand lifting or a mouth opening makes it a
-  different photo (`public/js/dupes.js`, tuned on a real Sunday's 802 RAW files).
+  does the same. With an Anthropic key set up (below), **Claude** looks at the shots and says which are the same
+  moment and which frame of each to keep (eyes open, sharp, a good expression), with a few words on why. Without
+  one, only shots where nobody moved count: a head turning, a hand lifting or a mouth opening makes it a different
+  photo (`public/js/dupes.js`, tuned on a real Sunday's 802 RAW files).
 - **Each pastor** gets a text or email with their own link. They tap it and they're in: no password, no app, no
   account. Their phone stays signed in after that.
 - **A Sunday's photos** come as a grid, and the pastor checks the ones they approve: a tap on a photo puts a check on
@@ -198,6 +200,25 @@ so turn the link off in Drive once they're in. With both set, the service accoun
 
 The Drive API costs nothing.
 
+## Claude for near-identical photos
+
+With an Anthropic key, Claude decides which near-identical photos are repeats. A burst where a hand moved a
+little or a baby wriggled counts as one moment, while people turning to each other or a new expression stay apart.
+Claude also picks the frame to keep. Nothing is deleted until someone on the media team looks at the sets and
+presses **Delete** (or **Upload**).
+
+1. In the [Claude Console](https://platform.claude.com), signed in with the church's account, open *API keys* and
+   create a key. Add some credit under *Billing*.
+2. In the Cloudflare project: *Settings → Variables and Secrets → Add*, name `ANTHROPIC_API_KEY`, type *Secret*,
+   and paste the key. Deploy again.
+
+The key stays on the server: the page never sees it, only the media team can use it, and it's only ever used for
+this, with the model (Claude Opus 5.5) and the instructions fixed in `server/alike.js`. The page sends Claude the
+photos' thumbnails, up to 16 shot one after another at a time, cut where the scene changes. A photo unlike the shots
+on both sides of it isn't sent. That comes to roughly $1 to $4 for a Sunday of 500 to 800 photos (an estimate; the
+Console shows what it really cost). If the key stops working or the credit runs out, the page says so and goes back
+to comparing pixels.
+
 ## Who can see what
 
 - Nobody has a password. A link holds a long random key; the database keeps only a hash of it. Links stop working
@@ -231,7 +252,7 @@ Node 22.5 or later. For Cloudflare's own runtime: `npx wrangler pages dev public
 
 ```bash
 npm test             # the server: setup, links, uploads in parts, Google Drive (against a stand-in), answers, cleaning up;
-                     # and near-identical photos: a burst is one set, a hand lifting is not
+                     # and near-identical photos: a burst is one set, a hand lifting is not; Claude (a stand-in)
 npm run test:e2e     # the whole thing in Chromium: the team on a computer, a pastor on an iPhone (needs ffmpeg)
 node tests/e2e.mjs --shots shots/   # the same, saving a screenshot of each step
 node tests/uploads.mjs  # 44 files on a bad connection: failed parts, lost answers, a dropout, leaving the page

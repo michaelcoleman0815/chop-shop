@@ -10,6 +10,7 @@ import { driveReady, driveInfo, folderId, listFolder, fileInfo, fileBody, pictur
 import { loginReady, sendCode, checkCode } from './login.js'
 import { pushTo, pushEach, pushEndpoint, pushKeys, vapidKeys, savePush } from './push.js'
 import { rawPicture, isRaw, RAW_EXTENSIONS } from './raw.js'
+import { claudeReady, checkPhotos, sameMoments, MOST } from './alike.js'
 import {
   json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, countWords, firstName
 } from './util.js'
@@ -69,12 +70,13 @@ function sameSite(request, url) {
   if (request.headers.get('Sec-Fetch-Site') === 'cross-site') fail(403, 'cross-site', 'Use the review page itself for that.')
 }
 
-async function body(request) {
+async function body(request, max = MAX_JSON) {
   if (!/^application\/json\b/i.test(request.headers.get('Content-Type') || '')) {
     fail(415, 'not-json', 'The page sent something it shouldn’t have. Reload it and try again.')
   }
+  if (Number(request.headers.get('Content-Length')) > max) fail(413, 'too-large', 'That was too long to save.')
   const raw = await request.text()
-  if (raw.length > MAX_JSON) fail(413, 'too-large', 'That was too long to save.')
+  if (raw.length > max) fail(413, 'too-large', 'That was too long to save.')
   try {
     const data = JSON.parse(raw || '{}')
     return data && typeof data === 'object' ? data : {}
@@ -266,6 +268,8 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
       keepDays: config.keepDays,
       // Whether Google Drive folders can be brought in, and the address to share them with.
       drive: me?.role === 'team' ? driveInfo(env) : null,
+      // Whether Claude can say which near-identical photos are the same moment (an Anthropic key is set).
+      claude: me?.role === 'team' ? claudeReady(env) : false,
       // The key a phone needs to turn on notifications, how many of this person's phones have, and whether they
       // must before going on.
       push: me ? { key: (await vapidKeys(db)).publicKey } : null,
@@ -1321,6 +1325,14 @@ route('POST', '/api/requests/:id/remove', async ({ request, env, db, params, me 
   await removeVersions(env, db, `v.item_id IN (${mine})`, r.id, list)
   await db.run('DELETE FROM items WHERE request_id = ? AND id IN (SELECT value FROM json_each(?))', r.id, list)
   return json({ ok: true, removed: found.length })
+}, 'team')
+
+// Which of up to 16 photos shot one after another are the same moment, and the one of each to keep, from Claude.
+// The page sends their small pictures; nothing is kept or changed here.
+route('POST', '/api/requests/:id/alike', async ({ request, env, db, params, me }) => {
+  await findRequest(db, params.id, me)
+  const photos = checkPhotos((await body(request, MOST * 280 * 1024)).photos)
+  return json({ ok: true, ...(await sameMoments(env, photos)) })
 }, 'team')
 
 // ---------- Looking ----------

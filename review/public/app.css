@@ -763,6 +763,7 @@ dialog:has(.dupe-sheet) .dialog-body { max-height: calc(100dvh - 24px); grid-tem
 .dupe-set { display: grid; gap: 8px; }
 .dupe-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
 .dupe-head .btn[aria-pressed='true'] { background: var(--good-soft); color: var(--good-ink); }
+.dupe-why { margin: -2px 0 6px; font-size: 0.875rem; color: var(--color-muted); }
 .dupe-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(82px, 1fr)); gap: 6px; }
 @media (min-width: 48rem) { .dupe-row { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); } }
 .dupe-tile {

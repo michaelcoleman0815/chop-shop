@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { SIDE, NEAR, lookOf, moved, sharpness, findSets, bestOf } from '../public/js/dupes.js'
+import { SIDE, NEAR, LONE, lookOf, moved, sharpness, findSets, bestOf, batches, sameFiles } from '../public/js/dupes.js'
 
 function random(seed) {
   let s = seed >>> 0
@@ -115,4 +115,28 @@ test('a blurred frame measures less sharp than the same frame in focus', () => {
     }
   }
   assert.ok(sharpness(sharp, w, h) > 4 * sharpness(blurred, w, h))
+})
+
+test('for Claude: shots go in batches of 16 at most, a burst kept together, and a lone shot not sent', () => {
+  // Scenes of 3, 1 and 20 shots, the 20 being two bursts of 10 with people moving inside each.
+  const burst = (seed, n, from) => Array.from({ length: n }, (_, k) => photo(`DSC${String(from + k).padStart(5, '0')}.ARW`, scene(seed, { extra: k % 2 ? hand(40) : [], shift: [k % 3, 0] })))
+  const photos = [...burst(10, 3, 1), ...burst(11, 1, 4), ...burst(12, 10, 5), ...burst(13, 10, 15), photo('DSC00025.ARW', null)]
+  for (const [a, b] of [[2, 3], [3, 4], [13, 14]]) assert.ok(moved(photos[a].look, photos[b].look) > LONE, `a new scene between ${a} and ${b}`)
+  const out = batches(photos)
+  assert.ok(out.every((b) => b.length >= 2 && b.length <= 16), out.map((b) => b.length).join(' '))
+  const sent = out.flat().map((p) => p.name)
+  assert.ok(!sent.includes('DSC00004.ARW'), 'the lone shot')
+  assert.ok(!sent.includes('DSC00025.ARW'), 'one that couldn’t be read')
+  assert.equal(sent.length, 23)
+  const where = (name) => out.findIndex((b) => b.some((p) => p.name === name))
+  assert.equal(new Set(photos.slice(4, 14).map((p) => where(p.name))).size, 1, 'the first burst of 10 in one batch')
+  assert.equal(new Set(photos.slice(14, 24).map((p) => where(p.name))).size, 1, 'the second in one batch')
+  assert.deepEqual(batches(photos, 16).map((b) => b.map((p) => p.name)), out.map((b) => b.map((p) => p.name)), 'the same every time')
+})
+
+test('the same file twice is found by name and size', () => {
+  const a = photo('DSC0001.ARW', null, { size: 10 })
+  const b = photo('DSC0001.ARW', null, { size: 10 })
+  const c = photo('DSC0001.ARW', null, { size: 11 })
+  assert.deepEqual(sameFiles([a, b, c]), [[a, b]])
 })

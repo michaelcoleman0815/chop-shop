@@ -10,6 +10,7 @@ import { d1, r2 } from '../scripts/local.mjs'
 import { handle, parseRange } from '../server/app.js'
 import { fakeDrive, serviceAccount } from './fake-drive.mjs'
 import { fakePush, fakePhone } from './fake-push.mjs'
+import { fakeClaude } from './fake-claude.mjs'
 import { execFileSync } from 'node:child_process'
 import { folderId } from '../server/drive.js'
 
@@ -1175,6 +1176,89 @@ test('near-identical photos come out of a review in one request: their files go,
     assert.equal((await b.api('POST', `/api/requests/${sunday.id}/remove`, { json: { items: [left[0].id] } })).status, 403)
     assert.equal((await lead.api('GET', `/api/requests/${sunday.id}`)).items.length, 60)
   } finally {
+    done()
+  }
+})
+
+test('Claude says which shots are the same moment: only for the media team, only with a key, and its answer checked', async () => {
+  const { env, done } = world()
+  // DSC08423-25 one moment, 29-30 another; it also says things that can't be: a photo that isn't there, a set of
+  // one, a kept photo outside its set, and a photo in two sets.
+  const claude = await fakeClaude({
+    key: 'sk-test',
+    answer: () => ({
+      sets: [
+        { photos: [1, 2, 3], keep: 3, why: 'Eyes open' },
+        { photos: [5, 6], keep: 6, why: 'Sharper' },
+        { photos: [7, 9], keep: 9, why: 'Not there' },
+        { photos: [4], keep: 4, why: 'Alone' },
+        { photos: [4, 7], keep: 1, why: 'Kept outside' },
+        { photos: [3, 4], keep: 4, why: 'Taken already' }
+      ]
+    })
+  })
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })).person
+    const sunday = await lead.api('POST', '/api/requests', { json: { title: 'Sunday, December 21' } })
+    const names = ['DSC08423.ARW', 'DSC08424.ARW', 'DSC08425.ARW', 'DSC08428.ARW', 'DSC08429.ARW', 'DSC08430.ARW', 'DSC08796.ARW', 'DSC08797.ARW']
+    const photos = names.map((name) => ({ name, type: 'image/jpeg', data: Buffer.from(`a thumbnail of ${name}`).toString('base64') }))
+    const ask = (b, list = photos) => b.api('POST', `/api/requests/${sunday.id}/alike`, { json: { photos: list } })
+
+    // No key: the page doesn't offer it, and asking says how to set it up.
+    assert.equal((await lead.api('GET', '/api/me')).claude, false)
+    const none = await ask(lead)
+    assert.equal(none.status, 503)
+    assert.equal(none.error, 'no-claude')
+
+    env.ANTHROPIC_API_KEY = 'sk-test'
+    env.CLAUDE_API = claude.url
+    assert.equal((await lead.api('GET', '/api/me')).claude, true)
+    const out = await ask(lead)
+    assert.equal(out.status, 200)
+    assert.deepEqual(out.sets, [
+      { photos: [0, 1, 2], keep: 2, why: 'Eyes open' },
+      { photos: [4, 5], keep: 5, why: 'Sharper' }
+    ], 'counted from 0, and only sets that can be')
+    const sent = claude.calls[0]
+    assert.equal(sent.headers['anthropic-version'], '2026-10-21')
+    assert.equal(sent.request.model, 'claude-opus-5-5')
+    assert.equal(sent.request.output_config.format.type, 'json_schema')
+    assert.equal(sent.images, 8)
+    assert.deepEqual(sent.names, names)
+
+    // What the page may send: 2 to 16 pictures it can read.
+    assert.equal((await ask(lead, photos.slice(0, 1))).status, 400)
+    assert.equal((await ask(lead, Array.from({ length: 17 }, (_, k) => ({ ...photos[0], name: `DSC0${k}.ARW` })))).status, 400)
+    assert.equal((await ask(lead, [photos[0], { ...photos[1], type: 'text/html' }])).status, 400)
+    assert.equal(claude.calls.length, 1, 'none of those reached Claude')
+
+    // Anthropic's answers when something's wrong, in words the team can act on.
+    claude.trouble(529)
+    assert.equal((await ask(lead)).error, 'claude-busy')
+    claude.trouble('credit')
+    const broke = await ask(lead)
+    assert.equal(broke.error, 'claude-credit')
+    assert.match(broke.message, /Billing/)
+    claude.trouble('refusal')
+    const refused = await ask(lead)
+    assert.deepEqual([refused.sets, refused.unsure], [[], true], 'declined: nothing is called a repeat')
+    env.ANTHROPIC_API_KEY = 'sk-wrong'
+    assert.equal((await ask(lead)).error, 'claude-key')
+    env.ANTHROPIC_API_KEY = 'sk-test'
+
+    // Pastors can't use the key.
+    const up = await lead.api('POST', `/api/requests/${sunday.id}/uploads`, { json: { name: 'DSC08423.JPG', type: 'image/jpeg', size: 1, kind: 'photo', position: 1 } })
+    const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1]), headers: { 'Content-Type': 'application/octet-stream' } })
+    await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })
+    const invite = await lead.api('POST', `/api/requests/${sunday.id}/send`, { json: { auto: true } })
+    const { b } = await signInWith(env, invite.results.find((x) => x.person.id === dave.id).url)
+    assert.equal((await b.api('GET', '/api/me')).claude, false)
+    assert.equal((await ask(b)).status, 403)
+    assert.equal(claude.calls.length, 4, 'and nothing they sent reached Claude (a wrong key is turned away before it counts)')
+  } finally {
+    await claude.close()
     done()
   }
 })

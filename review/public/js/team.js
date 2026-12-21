@@ -5,7 +5,7 @@ import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial
 import { notifyCard } from './notify.js'
 import { viewer, thumb, mosaic, atWords } from './media.js'
 import { upload, dropped, usable, keepAwake, patiently, kindOf, RAW, lookAt } from './upload.js'
-import { findSets, bestOf, measure as measurePhoto } from './dupes.js'
+import { findSets, bestOf, sameFiles, batches, measure as measurePhoto } from './dupes.js'
 import { mightMakeCopies, makeCopy, tellNotMade, CantCopy } from './phone.js'
 import { answeredMarks } from './pastor.js'
 
@@ -300,6 +300,68 @@ export async function teamRequest(app, id) {
     return out
   }
 
+  // A picture as base64, as Claude takes it.
+  const base64 = (blob) => new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1])
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(blob)
+  })
+  const pause = (ms, signal) => new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer)
+      resolve()
+    }, { once: true })
+  })
+
+  // Claude's sets: each photo with a look and a small picture (p.small), in the order shot, sent in batches of up
+  // to 16, two batches at a time. Each set comes back with the one Claude would keep (set.keep) and why (set.why).
+  // A batch Claude can't answer is kept whole. A key or account that doesn't work stops it all with that error.
+  async function claudeSets(photos, run) {
+    const files = sameFiles(photos)
+    const extra = new Set(files.flatMap((same) => same.slice(1)))
+    const list = batches(photos.filter((p) => p.small && !extra.has(p)))
+    const sets = files.map((same) => Object.assign(same, { keep: bestOf(same), why: 'The same file, added twice' }))
+    run.done = 0
+    run.total = list.reduce((n, b) => n + b.length, 0)
+    run.asking = true
+    drawLine()
+    let kept = 0
+    let stop = null
+    const one = async (batch) => {
+      const photos = await Promise.all(batch.map(async (p) => ({ name: p.name, type: p.small.type || 'image/jpeg', data: await base64(p.small) })))
+      for (let tries = 0; !run.controller.signal.aborted && !stop; tries++) {
+        try {
+          const answer = await api.post(`/api/requests/${id}/alike`, { photos })
+          for (const s of answer.sets) sets.push(Object.assign(s.photos.map((k) => batch[k]), { keep: batch[s.keep], why: s.why }))
+          if (answer.unsure) kept += batch.length
+          return
+        } catch (error) {
+          if (['no-claude', 'claude-key', 'claude-credit', 'team-only', 'signed-out'].includes(error.code)) stop = error
+          else if (tries >= 4) kept += batch.length
+          // Busy, a dropped connection, or a moment's trouble: wait, longer each time, and ask again.
+          else await pause(10000 * (tries + 1), run.controller.signal)
+          if (stop || tries >= 4) return
+        }
+      }
+    }
+    let next = 0
+    const worker = async () => {
+      while (next < list.length && !run.controller.signal.aborted && !stop) {
+        const batch = list[next++]
+        await one(batch)
+        run.done += batch.length
+        up.page?.drawProgress()
+      }
+    }
+    await Promise.all([worker(), worker()])
+    run.asking = false
+    if (stop) throw stop
+    if (kept && !run.controller.signal.aborted) toast(`Claude couldn’t look at ${plural(kept, 'photo')}, so they’re all kept.`)
+    return sets
+  }
+
   function queueUp(jobs, from) {
     if (!busy() || up.batch.stopped) up.batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [], from }
     for (const job of jobs) {
@@ -345,22 +407,32 @@ export async function teamRequest(app, id) {
     keepAwake(true)
     drawLine()
     let looked
+    let sets = []
+    let by = 'pixels'
     try {
       looked = await pool(photos, 3, run, async (file, k) => {
         const seen = await lookAt(file).catch(() => null)
         return { id: k, file, name: file.name, size: file.size, raw: RAW.test(file.name), ...(seen || {}) }
       })
+      if (!run.controller.signal.aborted && app.claude) {
+        try {
+          sets = await claudeSets(looked, run)
+          by = 'claude'
+        } catch (error) {
+          toast(`${error.message} Only photos where nobody moved are compared.`, { bad: true })
+        }
+      }
     } finally {
       up.scanning = null
       if (!busy() && !up.copying) keepAwake(false)
       up.page?.drawUploading()
     }
     if (run.controller.signal.aborted) return files
-    const sets = findSets(looked)
+    if (by === 'pixels') sets = findSets(looked)
     if (!sets.length) return files
     const urls = looked.filter((p) => p.small).map((p) => (p.url = URL.createObjectURL(p.small)))
     try {
-      const out = await chooseFromSets(sets, { picture: (p) => p.url, total: files.length })
+      const out = await chooseFromSets(sets, { picture: (p) => p.url, total: files.length, by })
       if (!out) {
         toast('Nothing was uploaded.')
         return null
@@ -381,19 +453,24 @@ export async function teamRequest(app, id) {
     up.scanning = run
     drawLine()
     let sets = []
+    let by = 'pixels'
     try {
-      const picture = async (v, which) => {
+      const blob = async (v, which) => {
         const r = await fetch(fileUrl(v.id, which))
         if (!r.ok) throw new Error(`The ${which} didn’t load (${r.status}).`)
-        return createImageBitmap(await r.blob())
+        return r.blob()
       }
+      const picture = async (v, which) => createImageBitmap(await blob(v, which))
       const looked = await pool(photos, 6, run, async (item) => {
         const v = item.current
         const out = { id: item.id, item, name: v.name, size: v.size, raw: RAW.test(v.name), pixels: (v.width || 0) * (v.height || 0) }
         try {
-          const bitmap = await picture(v, 'thumb')
+          // The thumbnail is kept for Claude to look at, when it's set up.
+          const small = await blob(v, 'thumb')
+          const bitmap = await createImageBitmap(small)
           out.look = measurePhoto(bitmap, bitmap.width, bitmap.height).look
           bitmap.close?.()
+          if (app.claude) out.small = small
         } catch {
           // Left as it is.
         }
@@ -401,29 +478,40 @@ export async function teamRequest(app, id) {
       })
       if (run.controller.signal.aborted) return
       if (!looked.some((p) => p.look)) throw new Error('The photos’ small pictures didn’t load, so they couldn’t be compared. Try again.')
-      sets = findSets(looked)
-      // How sharp each is, from its screen-sized picture: a thumbnail is too small to tell.
-      const members = sets.flat()
-      run.done = 0
-      run.total = members.length
-      run.judging = true
-      drawLine()
-      await pool(members, 6, run, async (p) => {
+      if (app.claude) {
         try {
-          const bitmap = await picture(p.item.current, p.item.current.view ? 'view' : 'thumb')
-          p.sharp = measurePhoto(bitmap, bitmap.width, bitmap.height).sharp
-          bitmap.close?.()
-        } catch {
-          p.sharp = 0
+          sets = await claudeSets(looked, run)
+          by = 'claude'
+        } catch (error) {
+          toast(`${error.message} Only photos where nobody moved are compared.`, { bad: true })
         }
-      })
-      if (run.controller.signal.aborted) return
+        if (run.controller.signal.aborted) return
+      }
+      if (by === 'pixels') {
+        sets = findSets(looked)
+        // How sharp each is, from its screen-sized picture: a thumbnail is too small to tell.
+        const members = sets.flat()
+        run.done = 0
+        run.total = members.length
+        run.judging = true
+        drawLine()
+        await pool(members, 6, run, async (p) => {
+          try {
+            const bitmap = await picture(p.item.current, p.item.current.view ? 'view' : 'thumb')
+            p.sharp = measurePhoto(bitmap, bitmap.width, bitmap.height).sharp
+            bitmap.close?.()
+          } catch {
+            p.sharp = 0
+          }
+        })
+        if (run.controller.signal.aborted) return
+      }
     } finally {
       up.scanning = null
       drawLine()
     }
-    if (!sets.length) return toast('No near-identical photos here.')
-    const out = await chooseFromSets(sets, { picture: (p) => fileUrl(p.item.current.id, 'thumb'), deleting: true })
+    if (!sets.length) return toast(by === 'claude' ? 'Claude found no moment shot twice here.' : 'No near-identical photos here.')
+    const out = await chooseFromSets(sets, { picture: (p) => fileUrl(p.item.current.id, 'thumb'), deleting: true, by })
     if (!out?.size) return
     const ids = [...out].map((p) => p.id)
     try {
@@ -437,8 +525,9 @@ export async function teamRequest(app, id) {
 
   // The sets found, each with the one kept ringed. A tap on another photo keeps that one instead, and Keep all keeps
   // the whole set. Resolves with the photos left out, or null when closed without choosing.
-  async function chooseFromSets(sets, { picture, total = 0, deleting = false }) {
-    const kept = new Map(sets.map((s) => [s, new Set([bestOf(s)])]))
+  async function chooseFromSets(sets, { picture, total = 0, deleting = false, by = 'pixels' }) {
+    const first = (s) => s.keep || bestOf(s)
+    const kept = new Map(sets.map((s) => [s, new Set([first(s)])]))
     const leftOut = () => sets.flatMap((s) => s.filter((p) => !kept.get(s).has(p)))
     const sum = h('p', { class: 'dupe-sum' })
     const goLabel = h('span')
@@ -463,7 +552,7 @@ export async function teamRequest(app, id) {
         return { p, tile }
       })
       const all = h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => {
-        kept.set(s, kept.get(s).size === s.length ? new Set([bestOf(s)]) : new Set(s))
+        kept.set(s, kept.get(s).size === s.length ? new Set([first(s)]) : new Set(s))
         paint()
         draw()
       } }, 'Keep all')
@@ -475,12 +564,18 @@ export async function teamRequest(app, id) {
       paint()
       return h('div', { class: 'dupe-set' },
         h('div', { class: 'dupe-head' }, h('span', { class: 'muted' }, `${s.length} alike`), all),
+        s.why ? h('p', { class: 'dupe-why' }, s.why) : null,
         h('div', { class: 'dupe-row' }, tiles.map((t) => t.tile)))
     })
     draw()
     const extra = sets.reduce((n, s) => n + s.length - 1, 0)
-    const choice = await dialog(`${plural(sets.length, 'set')} of near-identical photos`, h('div', { class: 'dupe-sheet' },
-      h('p', { class: 'lead' }, `${plural(extra + sets.length, 'photo')} are the same moment shot more than once, with nobody moving. The best of each is ringed and ${deleting ? 'stays' : 'goes up'}; tap another to keep it instead.`),
+    const goes = deleting ? 'stays' : 'goes up'
+    const lead = by === 'claude'
+      ? `Claude found ${plural(sets.length, 'moment')} shot more than once, ${plural(extra + sets.length, 'photo')} in all. The one it would keep from each is ringed and ${goes}; tap another to keep it instead.`
+      : `${plural(extra + sets.length, 'photo')} are the same moment shot more than once, with nobody moving. The best of each is ringed and ${goes}; tap another to keep it instead.`
+    const title = by === 'claude' ? `${plural(sets.length, 'moment')} shot more than once` : `${plural(sets.length, 'set')} of near-identical photos`
+    const choice = await dialog(title, h('div', { class: 'dupe-sheet' },
+      h('p', { class: 'lead' }, lead),
       sum,
       h('div', { class: 'dupe-list' }, rows)), {
       wide: true,
@@ -592,8 +687,8 @@ export async function teamRequest(app, id) {
     const soon = goes?.soon ? h('span', { class: 'goes-soon' }, `Deletes itself ${goes.words}`) : null
     if (up.scanning) {
       const run = up.scanning
-      return liveLine(run.judging ? 'judging' : 'scanning',
-        `${run.judging ? 'Seeing which is sharpest' : 'Looking for near-identical photos'}: ${run.done} of ${run.total}`, '',
+      const doing = run.asking ? 'Claude is comparing the shots' : run.judging ? 'Seeing which is sharpest' : 'Looking for near-identical photos'
+      return liveLine(run.asking ? 'asking' : run.judging ? 'judging' : 'scanning', `${doing}: ${run.done} of ${run.total}`, '',
         run.total ? run.done / run.total : 0, () => run.controller.abort(), run.skip ? 'Skip' : 'Stop')
     }
     if (busy()) {

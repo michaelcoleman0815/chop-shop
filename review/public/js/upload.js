@@ -398,7 +398,8 @@ export async function lookAt(file) {
     return {
       ...measure(bitmap, bitmap.width, bitmap.height),
       pixels: bitmap.width * bitmap.height,
-      small: await scaled(bitmap, bitmap.width, bitmap.height, 240, 0.7, turn)
+      // As big as a thumbnail, so Claude can see faces when it's asked which shots are repeats.
+      small: await scaled(bitmap, bitmap.width, bitmap.height, 400, 0.76, turn)
     }
   } finally {
     bitmap.close?.()

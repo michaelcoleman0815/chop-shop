@@ -147,6 +147,61 @@ export function findSets(photos, near = NEAR) {
   return sets
 }
 
+// The same file more than once (the same name and size): the groups of them.
+export function sameFiles(photos) {
+  const byFile = new Map()
+  for (const p of photos) {
+    const key = `${p.name}|${p.size}`
+    byFile.set(key, [...(byFile.get(key) || []), p])
+  }
+  return [...byFile.values()].filter((same) => same.length > 1)
+}
+
+// For Claude, the photos in the order they were shot, in batches of at most `most`. A photo unlike the shots on
+// both sides of it (a new scene each way) can't be a repeat and isn't sent; a run longer than a batch is cut where
+// one shot differs most from the next, so a burst stays together; and runs are packed into batches in order.
+// On the card: repeats differed by up to 1.5 from the shot before (a hand or a baby moving), a new scene by 2.4
+// and over.
+export const LONE = 2.5
+export function batches(photos, most = 16) {
+  const runs = []
+  let run = []
+  let last = null
+  for (const p of photos) {
+    if (!p.look) {
+      last = null
+      continue
+    }
+    if (last && moved(last.look, p.look) <= LONE) run.push(p)
+    else {
+      if (run.length > 1) runs.push(run)
+      run = [p]
+    }
+    last = p
+  }
+  if (run.length > 1) runs.push(run)
+  const pieces = []
+  const split = (r) => {
+    if (r.length <= most) return pieces.push(r)
+    let at = 1
+    let widest = -1
+    for (let k = 1; k < r.length; k++) {
+      const gap = moved(r[k - 1].look, r[k].look)
+      if (gap > widest) [widest, at] = [gap, k]
+    }
+    split(r.slice(0, at))
+    split(r.slice(at))
+  }
+  runs.forEach(split)
+  const out = []
+  for (const piece of pieces) {
+    const open = out[out.length - 1]
+    if (open && open.length + piece.length <= most) open.push(...piece)
+    else out.push([...piece])
+  }
+  return out.filter((b) => b.length > 1)
+}
+
 // Which of a set to keep: a RAW file over a JPEG of it, then the most pixels, then the sharpest.
 export function bestOf(set) {
   let best = set[0]
