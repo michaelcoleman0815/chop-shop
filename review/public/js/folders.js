@@ -3,6 +3,7 @@
 // changes and removes them. Only the links live here: what's in the folders, and who can open them, stays in Drive.
 
 import { h, icon, api, toast, problem, dialog, confirmBox, copy, fill, menu } from './ui.js'
+import { filingRow, backFromGoogle } from './filing.js'
 
 const PLACES = [[/(^|\.)google\.com$/, 'Google Drive'], [/(^|\.)dropbox\.com$/, 'Dropbox'], [/(^|\.)icloud\.com$/, 'iCloud'], [/(^|\.)(1drv\.ms|sharepoint\.com|live\.com)$/, 'OneDrive']]
 
@@ -90,6 +91,12 @@ export async function foldersPage(app) {
   const team = app.me.role === 'team'
   const root = h('main', { class: 'page stack-lg', id: 'main' })
   let folders = (await api.get('/api/folders')).folders
+  // Back from connecting Drive: say how it went, once.
+  const word = new URLSearchParams(location.search).get('drive')
+  if (word && team) {
+    history.replaceState(null, '', '/folders')
+    setTimeout(() => backFromGoogle(app, word), 0)
+  }
 
   async function reload() {
     folders = (await api.get('/api/folders')).folders
@@ -134,7 +141,11 @@ export async function foldersPage(app) {
             : `When ${app.team} adds a folder, it shows here.`),
           team ? h('button', { type: 'button', class: 'btn btn-primary', onclick: add }, icon('plus', 20), 'Add a folder') : null),
       // When someone asks for them: every link in one message.
-      folders.length > 1 ? h('button', { type: 'button', class: 'btn btn-quiet folders-send', onclick: () => sendAll(app, folders) }, icon('share', 20), 'Send all the links') : null)
+      folders.length > 1 ? h('button', { type: 'button', class: 'btn btn-quiet folders-send', onclick: () => sendAll(app, folders) }, icon('share', 20), 'Send all the links') : null,
+      team ? filingRow(app, async () => {
+        app.filing = (await api.get('/api/me')).filing
+        render()
+      }) : null)
   }
   render()
   return root

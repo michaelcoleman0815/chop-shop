@@ -37,7 +37,7 @@ const env = {
   SETUP_CODE: process.env.SETUP_CODE || 'local',
   // Google Drive, Twilio, Resend and Claude, if you have keys to try them with (README).
   ...Object.fromEntries([
-    'GOOGLE_SERVICE_ACCOUNT', 'GOOGLE_API_KEY', 'DRIVE_API',
+    'GOOGLE_SERVICE_ACCOUNT', 'GOOGLE_API_KEY', 'DRIVE_API', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_OAUTH', 'GOOGLE_CONSENT',
     'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM', 'PUSH_ALLOW_LOCAL', 'RESEND_API_KEY', 'MAIL_FROM',
     'ANTHROPIC_API_KEY', 'CLAUDE_API'
   ].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),

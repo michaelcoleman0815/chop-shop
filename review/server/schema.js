@@ -136,6 +136,22 @@ export const SCHEMA = [
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
+  // Approved photos and videos on their way to the media team's Google Drive, or there (server/filing.js). upload_url is
+  // where Google takes the rest of one that's part-way; claimed_until keeps two passes off the same file.
+  `CREATE TABLE IF NOT EXISTS drive_saves (
+    version_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    file_id TEXT,
+    upload_url TEXT,
+    claimed_until TEXT,
+    tries INTEGER NOT NULL DEFAULT 0,
+    why TEXT,
+    saved_at TEXT,
+    at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS drive_saves_request ON drive_saves (request_id)`,
+  // Each review's folder in that Drive.
+  `CREATE TABLE IF NOT EXISTS drive_folders (request_id TEXT PRIMARY KEY, folder_id TEXT, url TEXT, at TEXT NOT NULL)`,
   // Wrong setup codes, so guessing it is slow: five in fifteen minutes and it waits.
   `CREATE TABLE IF NOT EXISTS setup_tries (at TEXT NOT NULL)`,
   // Emails typed at sign-in that aren't on the list, so the list can't be found out by trying them.

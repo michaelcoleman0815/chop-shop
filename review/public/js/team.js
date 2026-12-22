@@ -721,6 +721,15 @@ export async function teamRequest(app, id) {
           ' Pastors will see “can’t be shown” for ', failedRaw.length === 1 ? 'it' : 'them', ': delete ', failedRaw.length === 1 ? 'it' : 'them', ' from the review, or send anyway.'),
         h('details', { class: 'line-why' }, h('summary', null, 'Why'), h('p', { class: 'small' }, `${failedRaw[0].name}: ${failedRaw[0].why}`)))
     }
+    if (filing && data.filing.total > data.filing.saved + data.filing.failed) {
+      const { saved, total } = data.filing
+      return liveLine('filing', `Saving to Google Drive: ${saved} of ${total}`, '', saved / total, null)
+    }
+    if (data.filing.failed && app.filing?.on) {
+      return fill(line,
+        h('span', { class: 'line-text line-bad' }, h('b', null, `${plural(data.filing.failed, 'file')} didn’t save to Drive`), `. ${data.filing.why || ''}`),
+        h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: () => fileThem({ again: true }) }, icon('refresh', 18), 'Try again'))
+    }
     if (up.copying) {
       const run = up.copying
       const fraction = Math.min(1, (run.done + run.fraction) / run.total)
@@ -960,14 +969,45 @@ export async function teamRequest(app, id) {
       return { label: waiting.length === 1 ? `Remind ${firstName(waiting[0].name)}` : `Remind the ${waiting.length}`, icon: 'send', quiet: true, run: () => sendTo(waiting.map((p) => p.id), 'Reminders') }
     }
     const cleared = groupsOf().fine
+    // With Drive connected they file themselves: the next step is to open the folder.
+    if (cleared.length && app.filing?.on) {
+      if (data.filing.url) return { label: 'Open in Drive', icon: 'folder', href: data.filing.url }
+      if (!data.filing.total) return { label: `Save ${cleared.length} to Drive`, icon: 'cloud', run: () => fileThem({ include: true }) }
+      return null
+    }
     if (cleared.length) return { label: `Download ${cleared.length} approved`, icon: 'download', run: () => save(cleared) }
     return null
+  }
+
+  // What's approved going to Drive, a few at a time, with how far it's got in the line under the name.
+  let filing = false
+  let left = false
+  async function fileThem(ask = {}) {
+    if (filing) return
+    filing = true
+    let idle = 0
+    try {
+      while (!left && idle < 6) {
+        const step = await api.post(`/api/requests/${id}/filing`, ask)
+        ask = {}
+        data.filing = step.filing
+        drawLine()
+        if (!step.more || data.filing.saved + data.filing.failed >= data.filing.total) break
+        idle = step.did ? 0 : idle + 1
+        if (!step.did) await new Promise((resolve) => setTimeout(resolve, 4000))
+      }
+    } catch (error) {
+      problem(error)
+    } finally {
+      filing = false
+      if (!left) drawLine()
+    }
   }
 
   function renderAction() {
     fill(statusSlot, pill(statusOf()))
     const step = nextStep()
-    const button = () => step ? h('button', {
+    const button = () => step?.href ? h('a', { class: 'btn btn-primary', href: step.href, target: '_blank', rel: 'noopener noreferrer' }, icon(step.icon, 20), step.label) : step ? h('button', {
       type: 'button', class: `btn ${step.quiet ? 'btn-quiet' : 'btn-primary'}`, disabled: Boolean(step.disabled), onclick: step.run
     }, icon(step.icon, 20), step.label) : null
     fill(actionSlot, button())
@@ -1245,6 +1285,8 @@ export async function teamRequest(app, id) {
   // The tabs stick just under the bar, however tall it is.
   const measure = new ResizeObserver(() => root.style.setProperty('--rbar-h', `${bar.offsetHeight}px`))
   measure.observe(bar)
+  // Approved ones still on their way to Drive: this page carries on with them.
+  if (app.filing?.on && data.filing.total > data.filing.saved + data.filing.failed) fileThem()
   // Back from a photo: the grid where it was.
   if (returnTo) {
     requestAnimationFrame(() => {
@@ -1379,6 +1421,7 @@ export async function teamRequest(app, id) {
     el: root,
     // Leaving the page lets uploads in progress finish; the beforeunload warning covers closing the tab.
     stop: () => {
+      left = true
       if (up.page === page) up.page = null
       clearTimeout(reloading)
       for (const [type, run] of Object.entries(dragging)) window.removeEventListener(type, run)

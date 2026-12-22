@@ -1,7 +1,7 @@
 // Which shots in a burst are the same moment, asked of Claude: the page sends the small pictures of up to 16 photos
 // taken one after another, and Claude says which are repeats of one moment and which of each it would keep.
 //
-// Set up in Cloudflare (Settings → Variables and Secrets), as a Secret:
+// Its key comes from the page's Settings (server/keys.js), or from Cloudflare as a Secret:
 //   ANTHROPIC_API_KEY   a key from the Claude Console (platform.claude.com → API keys). It stays on the server: the
 //                       page never sees it, and only the media team can ask.
 // Without it the page finds near-identical photos by their pixels alone, and keeps anything where somebody moved.
@@ -90,14 +90,14 @@ async function refused(response) {
     // An answer that isn't JSON says nothing more.
   }
   const s = response.status
-  if (s === 401 || s === 403) fail(503, 'claude-key', 'Anthropic turned down the key set in Cloudflare (ANTHROPIC_API_KEY). Make a new one in the Claude Console and put it there.')
+  if (s === 401 || s === 403) fail(503, 'claude-key', 'Anthropic turned down the Claude key. Make a new one in the Claude Console and put it in Settings, under your initial.')
   if (/credit balance/i.test(message)) fail(503, 'claude-credit', 'The Anthropic account has no credit left. Add some in the Claude Console, under Billing.')
   if (s === 429 || s === 529 || s >= 500) fail(429, 'claude-busy', 'Claude is busy. Trying again in a moment.')
   fail(502, 'claude-failed', `Claude couldn’t look at these photos (${s}${message ? `: ${message.slice(0, 160)}` : ''}).`)
 }
 
 export async function sameMoments(env, photos) {
-  if (!claudeReady(env)) fail(503, 'no-claude', 'Claude isn’t set up for the review page yet. The README says how.')
+  if (!claudeReady(env)) fail(503, 'no-claude', 'Claude isn’t on yet. Add its key in Settings, under your initial.')
   const content = []
   photos.forEach((p, k) => {
     content.push({ type: 'text', text: `Photo ${k + 1}: ${p.name}` })

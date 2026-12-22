@@ -7,11 +7,14 @@
 //   /review/:id           a media team member answering a review they were asked to
 //   /people               the media team's list of people
 //   /folders              links to the team's own folders, for everyone
+//   /settings             the media team's Claude key
 
-import { h, icon, api, mark, link, menu, initial, setNavigator, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay } from './ui.js'
+import { h, icon, api, mark, link, go, menu, initial, setNavigator, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay } from './ui.js'
 import { pastorHome, pastorReview } from './pastor.js'
 import { teamHome, teamRequest, teamItem, peoplePage } from './team.js'
 import { foldersPage } from './folders.js'
+import { settingsPage } from './settings.js'
+import { keepFiling } from './filing.js'
 import { signedOut, setup } from './welcome.js'
 import { startWorker, keepPush, turnOff, needsGate, notifyGate } from './notify.js'
 
@@ -43,7 +46,11 @@ function bar() {
     link('/', { class: 'brand', 'aria-label': `${app.team} review, home` }, mark(28), h('span', { class: 'brand-name' }, app.team), h('span', { class: 'brand-sub' }, 'review')),
     several ? h('nav', { class: 'nav', 'aria-label': 'Main' },
       places.map(([to, name, , on]) => link(to, { 'aria-current': on ? 'page' : null }, name))) : null,
-    app.me ? menu('You', () => [{ note: app.me.name }, { label: 'Sign out', icon: 'out', run: signOut }], { face: initial(app.me.name) }) : null
+    app.me ? menu('You', () => [
+      { note: app.me.name },
+      team && !gated ? { label: 'Settings', icon: 'sliders', run: () => go('/settings') } : null,
+      { label: 'Sign out', icon: 'out', run: signOut }
+    ].filter(Boolean), { face: initial(app.me.name) }) : null
   ))
 }
 
@@ -79,6 +86,7 @@ async function view() {
   if (path === '/') return team ? teamHome(app, { archived: query.get('archived') === '1' }) : pastorHome(app)
   if (parts[0] === 'people' && team) return peoplePage(app)
   if (parts[0] === 'folders') return foldersPage(app)
+  if (parts[0] === 'settings' && team) return settingsPage(app)
   if (parts[0] === 'review' && parts[1]) return pastorReview(app, parts[1], parts[2])
   if (parts[0] === 'r' && parts[1]) {
     if (!team) return pastorReview(app, parts[1], parts[2])
@@ -91,7 +99,7 @@ async function view() {
 // No "loading" screens. A list the phone has opened before (the reviews, the people) shows straight away from
 // what it remembers, and is drawn again only if the server says something changed. Anything else keeps the page
 // that's showing until the next one is ready, with a thin line along the top if that takes a moment.
-const QUICK = new Set(['/', '/people', '/folders'])
+const QUICK = new Set(['/', '/people', '/folders', '/settings'])
 
 function show(result) {
   current?.stop?.()
@@ -202,6 +210,7 @@ async function boot(to) {
   if (app.me) {
     startWorker()
     keepPush(app)
+    if (app.filingLeft) keepFiling()
     // Reminders go out in the morning where the media team is.
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
     if (app.me.role === 'team' && zone && zone !== app.timeZone) api.post('/api/time-zone', { timeZone: zone }).catch(() => {})

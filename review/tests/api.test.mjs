@@ -1305,3 +1305,62 @@ test('Claude says which shots are the same moment: only for the media team, only
     done()
   }
 })
+
+test('the Claude key goes in on Settings: checked first, only for the media team, and never shown again', async () => {
+  const { env, done } = world()
+  const key = 'sk-ant-api03-aGoodKeyForTests-7Qz9'
+  const claude = await fakeClaude({ key, answer: () => ({ sets: [{ photos: [1, 2], keep: 2, why: 'Sharper' }] }) })
+  env.CLAUDE_API = claude.url
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const put = (k, b = lead) => b.api('POST', '/api/settings/claude', { json: { key: k } })
+    assert.deepEqual((await lead.api('GET', '/api/settings')).claude, { on: false, here: false })
+
+    // Not a key, a key Anthropic doesn't know, and Anthropic not answering: nothing is saved.
+    assert.equal((await put('hello')).error, 'not-a-key')
+    assert.equal((await put('sk-ant-api03-notTheRightOne')).error, 'claude-key')
+    claude.trouble(529)
+    assert.equal((await put(key)).error, 'claude-busy')
+    assert.equal((await lead.api('GET', '/api/me')).claude, false)
+
+    // A good one, pasted with a line break in it.
+    const on = await put(` ${key.slice(0, 20)}\n${key.slice(20)} `)
+    assert.equal(on.status, 200)
+    assert.equal(on.claude.end, '7Qz9')
+    assert.ok(!JSON.stringify([on, await lead.api('GET', '/api/settings'), await lead.api('GET', '/api/me')]).includes(key), 'the page is never told the key')
+    const kept = await env.DB.prepare("SELECT value FROM settings WHERE key = 'claude_key'").first()
+    assert.ok(!kept.value.includes('aGoodKey'), 'and it isn’t readable in the database')
+    assert.equal((await lead.api('GET', '/api/me')).claude, true)
+
+    // It's the one used, ahead of Cloudflare's.
+    env.ANTHROPIC_API_KEY = 'sk-old'
+    const sunday = await lead.api('POST', '/api/requests', { json: { title: 'Sunday' } })
+    const photos = ['DSC01.JPG', 'DSC02.JPG'].map((name) => ({ name, type: 'image/jpeg', data: 'aGk=' }))
+    const ask = () => lead.api('POST', `/api/requests/${sunday.id}/alike`, { json: { photos } })
+    assert.deepEqual((await ask()).sets, [{ photos: [0, 1], keep: 1, why: 'Sharper' }])
+
+    // With another setup code it can't be read, and the page says what to do.
+    env.SETUP_CODE = 'another'
+    const locked = await ask()
+    assert.equal(locked.error, 'claude-key')
+    assert.match(locked.message, /Settings/)
+    env.SETUP_CODE = 'grace-2026'
+
+    // Nobody else: a pastor, or someone signed out.
+    const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })).person
+    const { b } = await signInWith(env, (await lead.api('POST', `/api/people/${dave.id}/link`, { json: {} })).url)
+    assert.equal((await b.api('GET', '/api/settings')).status, 403)
+    assert.equal((await put(key, b)).status, 403)
+    assert.equal((await b.api('DELETE', '/api/settings/claude')).status, 403)
+    assert.equal((await browser(env).api('GET', '/api/settings')).status, 401)
+
+    // Taken out: Cloudflare's is used again, or none.
+    assert.deepEqual((await lead.api('DELETE', '/api/settings/claude')).claude, { on: true, here: false })
+    delete env.ANTHROPIC_API_KEY
+    assert.equal((await lead.api('GET', '/api/me')).claude, false)
+  } finally {
+    await claude.close()
+    done()
+  }
+})

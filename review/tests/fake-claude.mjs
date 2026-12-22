@@ -15,6 +15,12 @@ export async function fakeClaude({ key = 'test-key', answer = () => ({ sets: [] 
       res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': data.length })
       res.end(data)
     }
+    // Listing models is how a key is checked before it's saved.
+    if (req.method === 'GET' && req.url.startsWith('/v1/models')) {
+      const trouble = state.trouble.shift()
+      if (typeof trouble === 'number') return send(trouble, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } })
+      return req.headers['x-api-key'] === key ? send(200, { data: [], has_more: false }) : send(401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } })
+    }
     if (req.method !== 'POST' || req.url !== '/v1/messages') return send(404, { type: 'error', error: { type: 'not_found_error', message: 'Not found' } })
     const chunks = []
     for await (const c of req) chunks.push(c)

@@ -11,6 +11,7 @@
 import { h, icon, api, link, go, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl, confirmBox, backCloses } from './ui.js'
 import { notifyCard } from './notify.js'
 import { folderList } from './folders.js'
+import { keepFiling } from './filing.js'
 import { viewer, thumb, cover, mosaic, shape, atWords } from './media.js'
 import { recorder } from './voice.js'
 
@@ -517,6 +518,8 @@ export async function pastorReview(app, id, itemId) {
       for (const item of items) if (!verdictOf(item)) setVerdict(item, 'out')
       sent = true
       thanks()
+      // If that was the last answer, what's approved goes to the team's Drive: this page helps while it's open.
+      keepFiling()
     } catch (error) {
       problem(error)
       if (button) button.disabled = false

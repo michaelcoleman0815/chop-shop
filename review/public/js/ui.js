@@ -69,7 +69,9 @@ const PATHS = {
   people: ['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', 'M22 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
   eye: ['M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'],
   grid: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M14 14h7v7h-7z', 'M3 14h7v7H3z'],
-  edit: ['M12 20h9', 'M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z']
+  edit: ['M12 20h9', 'M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z'],
+  sliders: ['M4 7h9', 'M17 7h3', 'M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z', 'M4 17h3', 'M11 17h9', 'M9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z'],
+  spark: ['M12 3.5 14 9.6a1 1 0 0 0 .6.6L20.5 12l-5.9 1.8a1 1 0 0 0-.6.6L12 20.5l-2-6.1a1 1 0 0 0-.6-.6L3.5 12l5.9-1.8a1 1 0 0 0 .6-.6z']
 }
 
 export function icon(name, size = 22, cls = '') {
@@ -345,6 +347,8 @@ export function toast(message, { bad = false, ms = 3200 } = {}) {
     toastRoot.showPopover()
   }
   const el = h('div', { class: `toast${bad ? ' bad' : ''}` }, bad ? null : icon('check', 20), message)
+  // Something that worked clears what went wrong before it.
+  if (!bad) toastRoot.querySelectorAll('.bad').forEach((old) => old.remove())
   toastRoot.append(el)
   setTimeout(() => el.remove(), bad ? ms + 2000 : ms)
 }

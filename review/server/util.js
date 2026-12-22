@@ -40,6 +40,9 @@ export const fail = (status, code, message) => {
 
 export const now = () => new Date().toISOString()
 
+// The newest version of an item, where a query has it as `v` and the item as `i`.
+export const CURRENT = 'v.number = (SELECT MAX(v2.number) FROM versions v2 WHERE v2.item_id = i.id)'
+
 const ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789'
 
 // An id for a row: 14 characters with no look-alikes, about 70 bits, plenty for one church's reviews.

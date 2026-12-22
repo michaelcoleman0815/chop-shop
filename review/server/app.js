@@ -10,9 +10,11 @@ import { driveReady, driveInfo, folderId, listFolder, fileInfo, fileBody, pictur
 import { loginReady, sendCode, checkCode } from './login.js'
 import { pushTo, pushEach, pushEndpoint, pushKeys, vapidKeys, savePush } from './push.js'
 import { rawPicture, isRaw, RAW_EXTENSIONS } from './raw.js'
+import { filingReady, filingInfo, connectUrl, connected, disconnect, filePass, standing as filingStanding, tryAgain, WAITING } from './filing.js'
 import { claudeReady, checkPhotos, sameMoments, MOST } from './alike.js'
+import { claudeKeyInfo, saveClaudeKey, dropClaudeKey, withClaudeKey } from './keys.js'
 import {
-  json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, countWords, firstName
+  json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, countWords, firstName, CURRENT
 } from './util.js'
 
 const COOKIE = 'tlc'
@@ -247,14 +249,25 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
   let alerts = 0
   let zone = null
   let folders = 0
+  let filing = null
+  let waiting = false
+  let claude = false
   if (me) {
-    const [[counted], [stored], [links]] = (await db.batch([
+    const [[counted], [stored], [links], drive, [filings]] = (await db.batch([
       ['SELECT COUNT(*) AS n FROM push_subs WHERE person_id = ?', me.id],
       ["SELECT value FROM settings WHERE key = 'time_zone'"],
-      ['SELECT COUNT(*) AS n FROM folders']
+      ['SELECT COUNT(*) AS n FROM folders'],
+      ["SELECT key, value FROM settings WHERE key IN ('filing', 'filing_root', 'claude_key')"],
+      [WAITING]
     ])).map((r) => r.results || [])
     alerts = counted.n
     folders = links.n
+    const saved = Object.fromEntries(drive.map((row) => [row.key, JSON.parse(row.value)]))
+    if (me.role === 'team') {
+      filing = filingInfo(env, saved.filing, saved.filing_root)
+      claude = Boolean(saved.claude_key) || claudeReady(env)
+    }
+    waiting = Boolean(filings.n && saved.filing && !saved.filing.broken && filingReady(env))
     zone = stored?.value && zoneOk(stored.value) ? stored.value : config.timeZone
   }
   return json(
@@ -272,13 +285,17 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
       // Whether Google Drive folders can be brought in, and the address to share them with.
       drive: me?.role === 'team' ? driveInfo(env) : null,
       // Whether Claude can say which near-identical photos are the same moment (an Anthropic key is set).
-      claude: me?.role === 'team' ? claudeReady(env) : false,
+      claude,
       // The key a phone needs to turn on notifications, how many of this person's phones have, and whether they
       // must before going on.
       push: me ? { key: (await vapidKeys(db)).publicKey } : null,
       alerts,
       // How many folder links there are: a pastor's page only shows Folders once there's one to open.
       folders,
+      // Saving approved photos to the team's Drive: how it's set up (for the team), and whether there's some left to do,
+      // which any open page helps along.
+      filing,
+      filingLeft: waiting,
       mustNotify: Boolean(config.requireNotifications && me?.role === 'pastor'),
       // The media team's time zone as the page has it, so their browser can correct it.
       timeZone: me?.role === 'team' ? zone : null
@@ -467,7 +484,7 @@ route('POST', '/api/time-zone', async ({ request, db }) => {
 // media team's time zone, for config.remindDays days after the review went out, and never twice within 20 hours.
 // It runs whenever someone opens the page and whenever the reminder clock knocks (README), but does the work at
 // most once every ten minutes, whoever asks.
-async function remindersDue(env, db, origin) {
+async function remindersDue(env, db, origin, { filing = true } = {}) {
   const claimed = await db.run(
     `INSERT INTO settings (key, value) VALUES ('reminded_at', ?)
      ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE settings.value < ?`,
@@ -478,6 +495,8 @@ async function remindersDue(env, db, origin) {
   try {
     await tidyOld(env, db)
     await pictureRawBacklog(env, db)
+    // Fewer questions for Google than usual: the reminders need some of this request's share.
+    if (filing) await filePass(env, db, env.FILES, { calls: 18, ms: 12000 })
   } catch (error) {
     console.error(`review: background work failed (${error?.stack || error})`)
   }
@@ -536,10 +555,11 @@ async function remindersDue(env, db, origin) {
 }
 
 // For the reminder clock: a Cloudflare Worker that knocks here every hour (README). Safe for anyone to call,
-// since it only sends what's due.
+// since it only sends what's due, and files only what's waiting for Drive. `more` asks the clock to knock again.
 route('POST', '/api/daily', async ({ env, url, db }) => {
-  await remindersDue(env, db, url.origin)
-  return json({ ok: true })
+  await remindersDue(env, db, url.origin, { filing: false })
+  const { more } = await filePass(env, db, env.FILES, { calls: 18 })
+  return json({ ok: true, more })
 }, 'public')
 
 // ---------- People ----------
@@ -720,9 +740,38 @@ route('DELETE', '/api/folders/:id', async ({ db, params }) => {
   return json({ ok: true })
 }, 'team')
 
-// ---------- Reviews ----------
+// ---------- Saving approved photos to Drive ----------
 
-const CURRENT = 'v.number = (SELECT MAX(v2.number) FROM versions v2 WHERE v2.item_id = i.id)'
+// Off to Google to say yes.
+route('POST', '/api/filing/connect', async ({ env, url, db, me }) => json({ ok: true, url: await connectUrl(env, db, me, url.origin) }), 'team')
+
+// And back again, in the person's own browser, so it answers with a page to go to rather than data.
+route('GET', '/api/filing/back', async ({ env, url, db, me }) => {
+  if (me?.role !== 'team') return redirect('/')
+  return redirect(`/folders?drive=${await connected(env, db, me, url.origin, url.searchParams)}`)
+}, 'public')
+
+route('DELETE', '/api/filing', async ({ env, db }) => {
+  await disconnect(env, db)
+  return json({ ok: true })
+}, 'team')
+
+// Any page that's open helps the copying along, a few files at a time. A pastor's too: it says only whether there's more.
+route('POST', '/api/filing/more', async ({ env, db }) => {
+  const { did, more } = await filePass(env, db, files(env))
+  return json({ ok: true, did, more })
+})
+
+// One review's, from its own page: `include` files one finished before Drive was connected, `again` retries.
+route('POST', '/api/requests/:id/filing', async ({ request, env, db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  const data = await body(request)
+  if (data.again) await tryAgain(db, r.id)
+  const { did, more } = await filePass(env, db, files(env), { only: r.id, include: Boolean(data.include) })
+  return json({ ok: true, did, more, filing: await filingStanding(db, r.id) })
+}, 'team')
+
+// ---------- Reviews ----------
 
 // Where each review stands, counted by the database rather than here: a Sunday can be a few hundred photos,
 // and a Function on Cloudflare's free plan has 10 ms of its own time per request.
@@ -915,6 +964,8 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
     reviewing: Boolean(asked),
     // Whether this person has finished: answered the last of a few, or pressed Send my answers on a grid.
     finished: Boolean(asked?.finished_at),
+    // How much of what's approved is in the team's Drive.
+    filing: team ? await filingStanding(db, r.id) : null,
     items: shaped,
     // Uploads left behind (the page closed while they went up), for the team to clear and add again.
     stalled: team ? uploads.filter((u) => Date.parse(u.created_at) < Date.now() - STALLED_MS).map((u) => ({ id: u.id, name: u.name })) : []
@@ -948,6 +999,9 @@ async function removeRequest(env, db, r) {
   await db.batch([
     ['DELETE FROM items WHERE request_id = ?', r.id],
     ['DELETE FROM reviewers WHERE request_id = ?', r.id],
+    // Its folder in Drive stays, with what's in it.
+    ['DELETE FROM drive_saves WHERE request_id = ?', r.id],
+    ['DELETE FROM drive_folders WHERE request_id = ?', r.id],
     ['DELETE FROM requests WHERE id = ?', r.id]
   ])
 }
@@ -1376,6 +1430,7 @@ async function removeVersions(env, db, where, ...args) {
     [`DELETE FROM notes WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
     [`DELETE FROM decisions WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
     [`DELETE FROM phone_copies WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
+    [`DELETE FROM drive_saves WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
     [`DELETE FROM versions WHERE id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args]
   ])
 }
@@ -1407,7 +1462,18 @@ route('POST', '/api/requests/:id/remove', async ({ request, env, db, params, me 
 route('POST', '/api/requests/:id/alike', async ({ request, env, db, params, me }) => {
   await findRequest(db, params.id, me)
   const photos = checkPhotos((await body(request, MOST * 280 * 1024)).photos)
-  return json({ ok: true, ...(await sameMoments(env, photos)) })
+  return json({ ok: true, ...(await sameMoments(await withClaudeKey(env, db), photos)) })
+}, 'team')
+
+// The media team's Settings: the Claude key, put in, changed or taken out. Only its last four characters come back.
+route('GET', '/api/settings', async ({ env, db }) => json({ ok: true, claude: await claudeKeyInfo(env, db) }), 'team')
+route('POST', '/api/settings/claude', async ({ request, env, db }) => {
+  await saveClaudeKey(env, db, (await body(request)).key)
+  return json({ ok: true, claude: await claudeKeyInfo(env, db) })
+}, 'team')
+route('DELETE', '/api/settings/claude', async ({ env, db }) => {
+  await dropClaudeKey(db)
+  return json({ ok: true, claude: await claudeKeyInfo(env, db) })
 }, 'team')
 
 // ---------- Looking ----------
@@ -1556,6 +1622,7 @@ route('PUT', '/api/versions/:id/decision', async ({ request, env, ctx, url, db, 
     await db.run('DELETE FROM decisions WHERE version_id = ? AND person_id = ?', v.id, me.id)
   }
   const finished = await maybeFinished(env, ctx, db, url, v.request_id, me)
+  if (finished) await background(ctx, filePass(env, db, env.FILES, { only: v.request_id }))
   return json({ ok: true, verdict, finished })
 }, 'signed')
 
@@ -1582,6 +1649,7 @@ route('POST', '/api/requests/:id/all', async ({ request, env, ctx, url, db, para
   if (!Object.hasOwn(ALL, data.do)) fail(400, 'unknown', 'Reload the page and try again.')
   const result = await db.run(ALL[data.do], me.id, now(), r.id)
   const finished = await maybeFinished(env, ctx, db, url, r.id, me, { send: data.do === 'send' })
+  if (finished) await background(ctx, filePass(env, db, env.FILES, { only: r.id }))
   return json({ ok: true, changed: result.meta?.changes ?? 0, finished })
 })
 

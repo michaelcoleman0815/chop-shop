@@ -28,6 +28,8 @@ out, and approve them.
   the links** in one message; the media team adds and changes them. The page keeps only the links. Who can open a folder
   is still set in Drive (*Share → Anyone with the link*). Link to a folder that stays (the one each Sunday's folder goes
   inside) and the link never needs sending again.
+- **Approved photos file themselves in Google Drive**, once it's connected (below): when the last pastor sends their
+  answers, the page makes a folder named after the review and copies the originals everyone approved into it.
 - **The media team** sees every answer and note, with pins on the picture where the pastors pointed, and can show just
   the photos that are approved by everyone asked, not approved, need changes, or haven't been answered. **Download these** saves the
   originals of what's showing into a folder (in Chrome or Edge; other browsers download them one by one). A fixed
@@ -205,6 +207,37 @@ so turn the link off in Drive once they're in. With both set, the service accoun
 
 The Drive API costs nothing.
 
+## Saving approved photos to Drive
+
+With this set up, someone on the media team presses **Connect** on the Folders page, once, and from then on each review's
+approved photos and videos go to a folder of their own in that Google account's Drive ("Sunday, December 20 approved"),
+as soon as everyone asked has sent their answers. *Approved* means what the review's **Approved** tab means: everyone
+asked said yes and nobody said no. If someone changes their mind later, the page puts its copy in Drive's trash, where it
+can be got back for 30 days. Deleting a review leaves its Drive folder alone. Reviews finished before Drive was connected
+have a **Save to Drive** button of their own.
+
+The page asks Google for one permission, `drive.file`: it can see and change **only the files it made itself**, never
+anything else in that Drive. It makes one folder, **TLC Media approved**, and puts every review's folder inside it. Move
+that folder into whichever folder the church already shares, and it's shared the same way; the page still finds it.
+
+(This is separate from bringing photos *in*. The service account above can't be used for this: Google gives those
+accounts no storage of their own.)
+
+1. In [console.cloud.google.com](https://console.cloud.google.com), use the project from the section above, or make one
+   and enable the **Google Drive API** in it.
+2. *Google Auth Platform → Get started*: name it `TLC Media review`, choose **External**, and give the church's email.
+3. *Google Auth Platform → Audience → Publish app*. Left in *Testing*, Google ends the connection every seven days.
+   `drive.file` isn't one of the permissions Google has to review an app for.
+4. *Google Auth Platform → Clients → Create client → Web application*. Under **Authorized redirect URIs** add exactly
+   `https://tlcmedia.cutalong.io/api/filing/back`. Create it, and keep the window with its ID and secret open.
+5. In the Cloudflare project: *Settings → Variables and Secrets → Add*, twice, type *Secret*: `GOOGLE_CLIENT_ID` and
+   `GOOGLE_CLIENT_SECRET`. Deploy again.
+6. On the page: **Folders → Connect**, and choose the Google account the photos are kept in.
+
+A few files are copied at a time, by whichever page is open: the last pastor's own phone starts it, and the media team's
+page shows how far it's got. The reminder clock (above) finishes anything left. The files count towards that Google
+account's storage. **Stop saving to Drive**, in the row's **⋯** menu, disconnects it and tells Google to forget the page.
+
 ## Claude for near-identical photos
 
 With an Anthropic key, Claude decides which near-identical photos are repeats. A burst where a hand moved a
@@ -214,10 +247,11 @@ presses **Delete** (or **Upload**).
 
 1. In the [Claude Console](https://platform.claude.com), signed in with the church's account, open *API keys* and
    create a key. Add some credit under *Billing*.
-2. In the Cloudflare project: *Settings → Variables and Secrets → Add*, name `ANTHROPIC_API_KEY`, type *Secret*,
-   and paste the key. Deploy again.
+2. On the review page, open **Settings** (under your initial, top right), press **Add a key** and paste it. The page
+   checks it with Anthropic before saving it. Only the media team sees Settings.
 
-The key stays on the server: the page never sees it, only the media team can use it, and it's only ever used for
+The key stays on the server, locked with the setup code in the database (change `SETUP_CODE` and it needs putting in
+again). `ANTHROPIC_API_KEY`, as a Secret in Cloudflare, works too. The page never sees it again after it's saved, only the media team can use it, and it's only ever used for
 this, with the model (Claude Opus 5.5) and the instructions fixed in `server/alike.js`. The page sends Claude the
 photos' thumbnails, up to 16 shot one after another at a time, cut where the scene changes. A photo unlike the shots
 on both sides of it isn't sent. That comes to roughly $1 to $4 for a Sunday of 500 to 800 photos (an estimate; the
@@ -256,7 +290,7 @@ Node 22.5 or later. For Cloudflare's own runtime: `npx wrangler pages dev public
 ## Tests
 
 ```bash
-npm test             # the server: setup, links, uploads in parts, Google Drive (against a stand-in), answers, cleaning up;
+npm test             # the server: setup, links, uploads in parts, Google Drive in and out (against stand-ins), answers, cleaning up;
                      # and near-identical photos: a burst is one set, a hand lifting is not; Claude (a stand-in)
 npm run test:e2e     # the whole thing in Chromium: the team on a computer, a pastor on an iPhone (needs ffmpeg)
 node tests/e2e.mjs --shots shots/   # the same, saving a screenshot of each step
