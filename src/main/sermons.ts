@@ -130,6 +130,39 @@ export function videoLink(link: string | null): string {
   throw new Refused('That isn’t a link to a YouTube video or to a video in Google Drive.')
 }
 
+/**
+ * Whether a file starts the way a video does: MP4 and MOV, MKV and WebM, AVI, a camera's or a broadcast's transport
+ * stream, MPEG, WMV, MXF or FLV. A list of other files (a playlist) reads as a video too, and would have ffmpeg open
+ * whatever is named in it on this computer, so anything else is turned away before a tool reads it.
+ */
+export function startsLikeVideo(head: Buffer): boolean {
+  const word = (from: number, to: number): string => head.toString('latin1', from, to)
+  const starts = (...bytes: number[]): boolean => head.length >= bytes.length && bytes.every((b, k) => head[k] === b)
+  const packets = (from: number, size: number): boolean => head[from] === 0x47 && head[from + size] === 0x47 && head[from + 2 * size] === 0x47
+  return (
+    ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].includes(word(4, 8)) ||
+    starts(0x1a, 0x45, 0xdf, 0xa3) ||
+    (word(0, 4) === 'RIFF' && word(8, 12) === 'AVI ') ||
+    packets(0, 188) ||
+    packets(4, 192) ||
+    starts(0x00, 0x00, 0x01, 0xba) ||
+    starts(0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11) ||
+    starts(0x06, 0x0e, 0x2b, 0x34) ||
+    word(0, 3) === 'FLV'
+  )
+}
+
+async function readHead(path: string): Promise<Buffer> {
+  const file = await fs.open(path)
+  try {
+    const head = Buffer.alloc(1024)
+    const { bytesRead } = await file.read(head, 0, head.length, 0)
+    return head.subarray(0, bytesRead)
+  } finally {
+    await file.close()
+  }
+}
+
 /** Something a person can act on, for the reasons that come from the computer rather than from a sentence of ours. */
 export function plainReason(err: unknown): string {
   const code = (err as { code?: string } | null)?.code
@@ -262,6 +295,10 @@ export function sermons(tools: SermonTools): {
           video = { path: join(dir, `sermon${/\.\w{2,4}$/.exec(basename(sermon.file.name))?.[0] ?? '.mp4'}`), title: sermon.title }
           await fetchFile(site, sermon, video.path, (f) => say('getting', f))
         } else video = await tools.download(videoLink(sermon.link), dir, (f) => say('getting', f))
+        if (!startsLikeVideo(await readHead(video.path))) {
+          await fs.rm(dir, { recursive: true, force: true })
+          throw new Refused('That file isn’t a video Cutalong can open. Try it as an MP4 or MOV.')
+        }
         await fs.writeFile(at, JSON.stringify(video))
       }
       still()

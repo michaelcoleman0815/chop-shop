@@ -4,11 +4,14 @@ import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { lessonsFrom, verdictOf, type MadeClip } from '../shared/clipping/answers'
 import { readMadeClips, saveAnswers, saveMadeClip } from './clip-answers'
-import { plainReason, sermons, siteLink, videoLink, type Picked, type SermonTools, type Site } from './sermons'
+import { plainReason, sermons, siteLink, startsLikeVideo, videoLink, type Picked, type SermonTools, type Site } from './sermons'
 
 const SITE = 'https://tlcmedia.cutalong.io'
 const CODE = 'c'.repeat(43)
 const LINK = `cutalong://clips?site=${encodeURIComponent(SITE)}&code=${CODE}`
+
+/** How an MP4 begins, for the stand-in files. */
+const MP4 = '\0\0\0\x18ftypmp42'
 
 const pick = (title: string): Picked => ({ title, hook: `${title} hook`, reason: 'Stakes', score: 90, startSec: 10, endSec: 50, words: 'the words', doc: { title } })
 
@@ -89,11 +92,11 @@ function computer(p: ReturnType<typeof page>, over: Partial<SermonTools> = {}) {
     site: { read: () => kept.site, save: (s) => void (kept.site = s) },
     download: async (url, into) => {
       did.push(`download ${url}`)
-      await writeFile(join(into, 'video.mp4'), 'the video')
+      await writeFile(join(into, 'video.mp4'), `${MP4}the video`)
       return { path: join(into, 'video.mp4'), title: 'Faith over fear' }
     },
     find: async (path) => {
-      did.push(`find ${await readFile(path, 'utf8')}`)
+      did.push(`find ${(await readFile(path, 'utf8')).replace(MP4, '')}`)
       return [pick('Fear is a liar'), pick('Walk on the water')]
     },
     render: async (made, into) => {
@@ -147,6 +150,38 @@ describe('the video a sermon is', () => {
     c.worker.stop()
     expect(c.did).toEqual([])
     expect(p.failed).toContain('YouTube')
+  })
+})
+
+describe('the file a sermon comes as', () => {
+  const ts = (size: number, from = 0): Buffer => {
+    const b = Buffer.alloc(1024)
+    for (let at = from; at < b.length; at += size) b[at] = 0x47
+    return b
+  }
+
+  it('is a video by how it starts, whatever it’s called', () => {
+    const good = [
+      Buffer.from(MP4), Buffer.from('\0\0\0\bwide'), Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1]), Buffer.from('RIFF\0\0\0\0AVI LIST'), ts(188), ts(192, 4),
+      Buffer.from([0, 0, 1, 0xba, 0x44]), Buffer.from([0x06, 0x0e, 0x2b, 0x34, 2]), Buffer.from('FLV\x01')
+    ]
+    for (const [k, head] of good.entries()) expect(startsLikeVideo(head), `good ${k}`).toBe(true)
+    const bad = ['', 'G', '#EXTM3U\n#EXTINF:10,\n/Users/someone/Movies/private.mp4', 'ffconcat version 1.0\nfile private.mp4', '<?xml version="1.0"?><MPD/>', 'v=0\no=- 0 0 IN IP4 127.0.0.1', 'RIFF\0\0\0\0WAVE', 'GIF89a']
+    for (const head of bad) expect(startsLikeVideo(Buffer.from(head)), head).toBe(false)
+  })
+
+  it('is never handed to a tool when it’s a list of other files, and isn’t kept', async () => {
+    const p = page()
+    p.file = Buffer.from('#EXTM3U\n#EXTINF:10,\n/Users/someone/Movies/private.mp4\n')
+    p.sermon = { ...fromYouTube, from: 'file', link: null, file: { name: 'Sunday.mp4', size: p.file.length }, needsPicture: true }
+    let looked = 0
+    const c = computer(p, { length: async () => (looked++, 3600), still: async () => (looked++, Buffer.from('jpeg')) })
+    await c.worker.opened(LINK)
+    await c.worker.wake()
+    c.worker.stop()
+    expect([c.did, looked]).toEqual([[], 0])
+    expect(p.failed).toContain('isn’t a video')
+    expect(await readdir(join(dir, 'sermons'))).toEqual([])
   })
 })
 
@@ -205,7 +240,7 @@ describe('a sermon from the page', () => {
 
   it('gets the page’s own file, carrying on where a dropped connection left it', async () => {
     const p = page()
-    p.file = Buffer.from('a whole sermon, as a file')
+    p.file = Buffer.from(`${MP4}a whole sermon, as a file`)
     p.cutOff = 3
     p.sermon = { ...fromYouTube, from: 'file', link: null, file: { name: 'Sunday.MOV', size: p.file.length }, needsPicture: false }
     const c = computer(p)
