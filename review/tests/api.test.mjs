@@ -1700,6 +1700,20 @@ test('nothing is added to a review the pastors already have', async () => {
     await age('clip_jobs', 'seen_at', 11)
     await age('uploads', 'created_at', 11)
     assert.equal((await lead.api('POST', `/api/requests/${requestId}/send`, { json: {} })).ok, true)
+    // Sent at the very moment a clip was finishing: whichever is written first wins, and the other is turned away.
+    const prepare = env.DB.prepare
+    await env.DB.prepare('UPDATE requests SET sent_at = NULL WHERE id = ?').bind(requestId).run()
+    env.DB.prepare = function (sql) {
+      const made = prepare.call(this, sql)
+      if (!sql.startsWith('UPDATE uploads SET created_at')) return made
+      return { bind: (...given) => ({ run: async () => {
+        await prepare.call(this, 'UPDATE requests SET sent_at = ? WHERE id = ?').bind(new Date().toISOString(), requestId).run()
+        return made.bind(...given).run()
+      } }) }
+    }
+    assert.equal((await mac.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [{ n: 1, etag: part.etag }] } })).error, 'sent')
+    env.DB.prepare = prepare
+    assert.equal((await lead.api('GET', `/api/requests/${requestId}`)).items.length, 1)
     // Back again: neither that one nor another gets in.
     assert.equal((await mac.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [{ n: 1, etag: part.etag }] } })).error, 'sent')
     assert.equal((await mac.api('POST', `/api/computer/sermons/${id}/clips`, { json: { name: 'Three.mp4', size: 3 } })).error, 'sent')
@@ -1750,6 +1764,11 @@ test('Cutalong asks Claude with the key in Settings, which never leaves the page
     const big = new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1024 * 1024)); if ((this.n = (this.n || 0) + 1) > 4) c.close() } })
     const huge = await handle(new Request(`${ORIGIN}/api/computer/claude/v1/messages`, { method: 'POST', headers: { 'x-api-key': mac.token, 'Content-Type': 'application/json' }, body: big, duplex: 'half' }), env, {})
     assert.equal(huge.status, 413)
+    let sent = 0
+    const endless = new ReadableStream({ pull(c) { sent++; c.enqueue(new Uint8Array(1024 * 1024)) } })
+    const never = await handle(new Request(`${ORIGIN}/api/computer/claude/v1/messages`, { method: 'POST', headers: { 'x-api-key': mac.token, 'Content-Type': 'application/json' }, body: endless, duplex: 'half' }), env, {})
+    assert.equal(never.status, 413)
+    assert.ok(sent < 10, `${sent} MB were read`)
     assert.equal(asked.length, 2)
     // Nobody else's, and nothing once the sermon is let go.
     assert.equal((await ask('a'.repeat(43))).status, 401)

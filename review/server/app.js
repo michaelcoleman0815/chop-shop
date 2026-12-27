@@ -94,9 +94,25 @@ async function body(request, max = MAX_JSON) {
 async function bytes(request, max) {
   const declared = Number(request.headers.get('Content-Length'))
   if (declared > max) fail(413, 'too-large', 'That part is larger than the page sends.')
-  const buffer = await request.arrayBuffer()
-  if (buffer.byteLength > max) fail(413, 'too-large', 'That part is larger than the page sends.')
-  return buffer
+  // Counted as it arrives, so one that doesn't say its size, or lies about it, is let go at the limit.
+  const chunks = []
+  let size = 0
+  const reader = request.body?.getReader()
+  for (let got = await reader?.read(); got && !got.done; got = await reader.read()) {
+    size += got.value.byteLength
+    if (size > max) {
+      await reader.cancel().catch(() => {})
+      fail(413, 'too-large', 'That part is larger than the page sends.')
+    }
+    chunks.push(got.value)
+  }
+  const all = new Uint8Array(size)
+  let at = 0
+  for (const chunk of chunks) {
+    all.set(chunk, at)
+    at += chunk.byteLength
+  }
+  return all.buffer
 }
 
 function files(env) {
@@ -1069,7 +1085,14 @@ route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, 
     }
   }
   const at = now()
-  if (first) await db.run('UPDATE requests SET sent_at = ? WHERE id = ?', at, r.id)
+  if (first) {
+    // Asked again in the same write: a file that began to finish since the look above goes in first.
+    const going = await db.run(
+      'UPDATE requests SET sent_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM uploads WHERE request_id = ? AND created_at > ?)',
+      at, r.id, r.id, new Date(Date.now() - STALLED_MS).toISOString()
+    )
+    if (!going.meta?.changes) fail(409, 'still-uploading', 'Some files are still uploading. Send once they’ve finished.')
+  }
   const things = counted(items)
   const asked = reviewers.filter((x) => !only || only.has(x.id))
   const notes = new Map(asked.map((p) => [p.id, p.told_at
@@ -1268,6 +1291,12 @@ route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) 
     .filter((p) => Number.isInteger(p.partNumber) && p.etag)
     .sort((a, b) => a.partNumber - b.partNumber)
   if (parts.length !== Math.ceil(u.size / PART)) fail(400, 'parts', 'Some of the file didn’t arrive. Drop it in again.')
+  // Heard from again, which holds the review back from being sent until this one is in. A computer's only goes in
+  // while the review is still unsent, settled in the one write, so the two can't pass each other.
+  const held = await db.run(
+    `UPDATE uploads SET created_at = ? WHERE id = ?${me.role === 'computer' ? ' AND EXISTS (SELECT 1 FROM requests r WHERE r.id = uploads.request_id AND r.sent_at IS NULL)' : ''}`, now(), u.id
+  )
+  if (!held.meta?.changes) fail(409, 'sent', 'Its review was sent before all the clips were in.')
   const multipart = files(env).resumeMultipartUpload(`v/${u.version_id}/original`, u.r2_id)
   const object = await multipart.complete(parts)
   if (object.size !== u.size) {
