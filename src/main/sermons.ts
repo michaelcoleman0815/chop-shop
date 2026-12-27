@@ -57,6 +57,8 @@ export interface SermonTools {
   render: (pick: Picked, into: string, progress: (fraction: number) => void) => Promise<Made>
   /** A JPEG of the picture at a moment, at most `size` on its longer side. */
   still: (path: string, atSec: number, size: number) => Promise<Buffer>
+  /** What each tool that opens videos here takes a file for; an empty name from one that can't open it. */
+  kinds: (path: string) => Promise<string[]>
   length: (path: string) => Promise<number>
   learn: { save: (clip: MadeClip) => Promise<void>; answers: (heard: Heard[]) => Promise<unknown> }
   /** Keeps the computer awake while a sermon is being clipped. */
@@ -133,9 +135,8 @@ export function videoLink(link: string | null): string {
 /**
  * Whether a file starts the way a video does: MP4 and MOV, MKV and WebM, AVI, a camera's or a broadcast's transport
  * stream, MPEG, WMV, MXF or FLV. A list of other files (a playlist) reads as a video too, and would have ffmpeg open
- * whatever is named in it on this computer, so anything else is turned away before a tool reads it. Such a list is
- * text, which never holds a zero byte: the kinds whose marks could be typed into one have to show theirs (an MP4's
- * first box is under 16 MB, so its size starts with one).
+ * whatever is named in it on this computer, so anything else is turned away before a tool reads it. A list can be
+ * written to begin like a video, so what the tools themselves take it for is asked too (`onlyVideo`).
  */
 export function startsLikeVideo(head: Buffer): boolean {
   const word = (from: number, to: number): string => head.toString('latin1', from, to)
@@ -153,6 +154,12 @@ export function startsLikeVideo(head: Buffer): boolean {
     word(0, 3) === 'FLV'
   )
 }
+
+/** The kinds of file that hold their own picture and sound, in ffmpeg's words, and never send it to another file. */
+const VIDEOS = new Set(['mov', 'matroska', 'avi', 'mpegts', 'mpeg', 'asf', 'mxf', 'flv'])
+
+/** Whether each tool that will open a file takes it for a video, from their names for it ("mov,mp4,m4a,3gp,3g2,mj2"). */
+export const onlyVideo = (kinds: string[]): boolean => kinds.length > 0 && kinds.every((k) => VIDEOS.has(k.split(',')[0]))
 
 async function readHead(path: string): Promise<Buffer> {
   const file = await fs.open(path)
@@ -297,7 +304,7 @@ export function sermons(tools: SermonTools): {
           video = { path: join(dir, `sermon${/\.\w{2,4}$/.exec(basename(sermon.file.name))?.[0] ?? '.mp4'}`), title: sermon.title }
           await fetchFile(site, sermon, video.path, (f) => say('getting', f))
         } else video = await tools.download(videoLink(sermon.link), dir, (f) => say('getting', f))
-        if (!startsLikeVideo(await readHead(video.path))) {
+        if (!startsLikeVideo(await readHead(video.path)) || !onlyVideo(await tools.kinds(video.path))) {
           await fs.rm(dir, { recursive: true, force: true })
           throw new Refused('That file isn’t a video Cutalong can open. Try it as an MP4 or MOV.')
         }

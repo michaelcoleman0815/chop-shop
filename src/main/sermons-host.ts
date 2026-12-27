@@ -11,7 +11,7 @@ import { defaultTools, findClips, madeClipsDir } from './clipping'
 import { renderEdit } from './cut-work'
 import { macWork } from './cutalong'
 import { fetchVideo } from './fetch-video'
-import { FFMPEG_PATH, probe } from './ffmpeg'
+import { FFMPEG_PATH, FFPROBE_PATH, probe } from './ffmpeg'
 import { keyFile } from './keychain'
 import { claudeErrorText, MODEL } from './planner'
 import { sermons, type Picked, type SermonTools, type Site } from './sermons'
@@ -52,6 +52,17 @@ const still = (path: string, atSec: number, size: number): Promise<Buffer> =>
     child.on('error', reject)
     child.on('close', (code) => (code === 0 && out.length ? resolve(Buffer.concat(out)) : reject(new Error('No picture could be taken from the video.'))))
   })
+
+/** ffmpeg and ffprobe aren't the same build, and don't know the same kinds of file, so both are asked. */
+export const kinds = (path: string): Promise<string[]> =>
+  Promise.all([
+    new Promise<string>((resolve) =>
+      execFile(FFMPEG_PATH, ['-nostdin', '-hide_banner', '-i', path], { maxBuffer: 16e6 }, (_err, _out, said) => resolve(/^Input #0, (.+), from /m.exec(said)?.[1] ?? ''))
+    ),
+    new Promise<string>((resolve) =>
+      execFile(FFPROBE_PATH, ['-v', 'error', '-show_entries', 'format=format_name', '-of', 'default=nw=1:nk=1', path], (err, out) => resolve(err ? '' : out.trim()))
+    )
+  ])
 
 /**
  * With nobody's sign-in, whatever Settings lends other downloads: whoever pastes the link sees the clips, and a video
@@ -127,6 +138,7 @@ const worker = sermons({
   find,
   render,
   still,
+  kinds,
   length: async (path) => (await probe(path)).durationSec,
   learn: { save: (clip) => saveMadeClip(madeClipsDir(), clip), answers: (heard) => saveAnswers(madeClipsDir(), heard, 'church') },
   awake: (on) => {
