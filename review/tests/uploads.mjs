@@ -91,8 +91,8 @@ try {
   await ctx.setOffline(false)
 
   // The team goes to People and comes back while it carries on.
-  await team.getByRole('link', { name: 'People' }).click()
-  await team.getByRole('heading', { name: 'People' }).waitFor()
+  await team.getByRole('link', { name: 'Settings' }).click()
+  await team.getByRole('heading', { name: 'Settings' }).waitFor()
   await new Promise((r) => setTimeout(r, 1500))
   await team.goBack()
   await team.waitForURL(reviewUrl)

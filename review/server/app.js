@@ -1069,6 +1069,13 @@ route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, 
   if (!reviewers.length) fail(409, 'nobody', 'Choose who should look at this first.')
   const only = Array.isArray(data.only) ? new Set(data.only) : null
   const first = !r.sent_at
+  // The page says who it showed. If that isn't who's here (someone unticked, and the save never arrived), nobody is told.
+  if (first && Array.isArray(data.to)) {
+    const shown = new Set(data.to)
+    if (shown.size !== reviewers.length || reviewers.some((p) => !shown.has(p.id))) {
+      fail(409, 'people-changed', 'Who should look has changed. Check the names, then send.')
+    }
+  }
   // Nothing goes to the pastors half done: not while files are still going up (heard from in the last few minutes:
   // an upload left behind by a closed tab doesn't hold it up), nor while RAW photos are still without pictures,
   // unless the team has seen that some won't get one and sends anyway.

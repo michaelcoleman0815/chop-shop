@@ -5,7 +5,8 @@ out, and approve them.
 
 - **The media team** drags a whole Sunday's folder into a review (hundreds of photos go up three at a time, in the
   order the camera named them), or pastes the link to the photographer's **Google Drive** folder and the page brings
-  it in from Google itself. They pick which pastors should look, and send it.
+  it in from Google itself. Then they pick which pastors should look, and send it: three steps, one at a time, and
+  the photos carry on going up behind the other two.
 - **Near-identical photos** don't take storage. Before a folder goes up, the page looks through its photos for bursts
   of the same moment and shows each set with the best one ringed (a RAW file over a JPEG, then the most pixels, then
   the sharpest); **Upload** sends just those, a tap keeps another, and **Keep all** keeps a whole set. Files already in

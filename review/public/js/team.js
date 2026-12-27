@@ -6,6 +6,8 @@ import { notifyCard } from './notify.js'
 import { viewer, thumb, cover, whole, shape, sameShape, atWords } from './media.js'
 import { upload, dropped, usable, keepAwake, patiently, kindOf, RAW, lookAt } from './upload.js'
 import { findSets, bestOf, sameFiles, batches, measure as measurePhoto } from './dupes.js'
+import { wall as photoWall } from './wall.js'
+import { stepper } from './steps.js'
 import { mightMakeCopies, makeCopy, tellNotMade, CantCopy } from './phone.js'
 import { answeredMarks } from './pastor.js'
 
@@ -194,7 +196,9 @@ function uploadsFor(id) {
     uploadsByReview.set(id, {
       queue: [], running: new Map(), batch: { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [] }, nextPosition: 1, page: null, tried: new Set(),
       // Videos just uploaded from this computer, by version, so their copies for phones are made from the file here.
-      files: new Map(), copyTried: new Set(), copying: null, lastCopy: null
+      files: new Map(), copyTried: new Set(), copying: null, lastCopy: null,
+      // Before it's sent: the step the team is on, the photos on their way in (wall.js), and the bursts to choose from.
+      step: 1, tiles: [], choosing: null
     })
   }
   return uploadsByReview.get(id)
@@ -316,6 +320,9 @@ export async function teamRequest(app, id) {
     run.done = 0
     run.total = list.reduce((n, b) => n + b.length, 0)
     run.asking = true
+    // One unlike the shots either side of it isn't a repeat of anything: it's through already.
+    const asked = new Set(list.flat())
+    for (const p of photos) mark(p, asked.has(p) ? 'seen' : 'ok')
     drawLine()
     let kept = 0
     let stop = null
@@ -340,7 +347,10 @@ export async function teamRequest(app, id) {
     const worker = async () => {
       while (next < list.length && !run.controller.signal.aborted && !stop) {
         const batch = list[next++]
+        for (const p of batch) mark(p, 'ask')
+        up.page?.drawProgress()
         await one(batch)
+        for (const p of batch) mark(p, 'ok')
         run.done += batch.length
         up.page?.drawProgress()
       }
@@ -352,7 +362,18 @@ export async function teamRequest(app, id) {
     return sets
   }
 
+  // A photo on its way in moves along: its tile on the wall says how far it's got.
+  const mark = (thing, state) => {
+    if (thing.tile) thing.tile.state = state
+  }
+
   function queueUp(jobs, from) {
+    for (const job of jobs) {
+      job.tile ||= { state: 'wait', part: 0, picture: null }
+      Object.assign(job.tile, { state: 'wait', part: 0 })
+    }
+    const here = new Set(up.tiles)
+    up.tiles = [...up.tiles, ...jobs.map((j) => j.tile).filter((t) => !here.has(t))]
     if (!busy() || up.batch.stopped) up.batch = { total: 0, bytes: 0, done: 0, doneBytes: 0, failed: [], from }
     for (const job of jobs) {
       queue.push(job)
@@ -383,13 +404,24 @@ export async function teamRequest(app, id) {
     const already = files.length - fresh.length
     if (!fresh.length) return toast(already === 1 ? 'That one is already in this review.' : `All ${already} are already in this review.`)
     if (already) toast(`Left out ${plural(already, 'file')} already in this review.`)
-    const going = await leaveOutNear(fresh)
-    if (going?.length) queueUp(going.map((file) => ({ file, position: up.nextPosition++ })), 'computer')
+    // Every one of them on the wall at once, before any has been looked at.
+    const tiles = new Map(fresh.map((file) => [file, { state: 'new', part: 0, picture: null }]))
+    up.tiles = [...up.tiles, ...tiles.values()]
+    let going = null
+    try {
+      going = await leaveOutNear(fresh, tiles)
+    } finally {
+      const staying = new Set(going || [])
+      const out = new Set(fresh.filter((f) => !staying.has(f)).map((f) => tiles.get(f)))
+      up.tiles = up.tiles.filter((t) => !out.has(t))
+      up.page?.drawUploading()
+    }
+    if (going?.length) queueUp(going.map((file) => ({ file, position: up.nextPosition++, tile: tiles.get(file) })), 'computer')
   }
 
   // Before photos go up: the near-identical ones among them (a burst of the same moment), and only the best of
   // each set sent, so they don't take storage. Skip on the line sends them all without looking.
-  async function leaveOutNear(files) {
+  async function leaveOutNear(files, tiles) {
     const photos = files.filter((f) => kindOf(f) === 'photo').sort(byName)
     if (photos.length < 2) return files
     const run = { done: 0, total: photos.length, controller: new AbortController(), skip: true }
@@ -402,7 +434,9 @@ export async function teamRequest(app, id) {
     try {
       looked = await pool(photos, 3, run, async (file, k) => {
         const seen = await lookAt(file).catch(() => null)
-        return { id: k, file, name: file.name, size: file.size, raw: RAW.test(file.name), ...(seen || {}) }
+        const tile = tiles.get(file)
+        Object.assign(tile, { state: 'seen', picture: seen?.small || null })
+        return { tile, id: k, file, name: file.name, size: file.size, raw: RAW.test(file.name), ...(seen || {}) }
       })
       if (!run.controller.signal.aborted && app.claude) {
         try {
@@ -422,7 +456,7 @@ export async function teamRequest(app, id) {
     if (!sets.length) return files
     const urls = looked.filter((p) => p.small).map((p) => (p.url = URL.createObjectURL(p.small)))
     try {
-      const out = await chooseFromSets(sets, { picture: (p) => p.url, total: files.length, by })
+      const out = await chooseFromSets(sets, { picture: (p) => p.url, total: files.length, by, here: true })
       if (!out) {
         toast('Nothing was uploaded.')
         return null
@@ -514,29 +548,16 @@ export async function teamRequest(app, id) {
   }
 
   // The sets found, each with the one kept ringed. A tap on another photo keeps that one instead, and Keep all keeps
-  // the whole set. Resolves with the photos left out, or null when closed without choosing.
-  async function chooseFromSets(sets, { picture, total = 0, deleting = false, by = 'pixels' }) {
+  // the whole set. `changed` runs after each tap.
+  function setsToPick(sets, { picture, changed }) {
     const first = (s) => s.keep || bestOf(s)
     const kept = new Map(sets.map((s) => [s, new Set([first(s)])]))
-    const leftOut = () => sets.flatMap((s) => s.filter((p) => !kept.get(s).has(p)))
-    const sum = h('p', { class: 'dupe-sum' })
-    const goLabel = h('span')
-    const draw = () => {
-      const out = leftOut()
-      const bytes = out.reduce((n, p) => n + (p.size || 0), 0)
-      const answered = out.filter((p) => p.item?.current.decisions.length || p.item?.current.notes.length).length
-      sum.textContent = out.length
-        ? `${deleting ? 'Deletes' : 'Leaves out'} ${plural(out.length, 'photo')}, ${size(bytes)}.` +
-          (answered ? ` ${answered === 1 ? 'One has' : `${answered} have`} pastors’ answers, which go too.` : '')
-        : 'Every photo is kept.'
-      goLabel.textContent = deleting ? `Delete ${plural(out.length, 'photo')}` : `Upload ${plural(total - out.length, 'file')}`
-    }
-    const rows = sets.map((s) => {
+    const el = h('div', { class: 'dupe-list' }, sets.map((s) => {
       const tiles = s.map((p) => {
         const tile = h('button', { type: 'button', class: 'dupe-tile', title: p.name, 'aria-label': `Keep ${p.name}`, onclick: () => {
           kept.set(s, new Set([p]))
           paint()
-          draw()
+          changed()
         } }, h('img', { src: picture(p), alt: '', loading: 'lazy', decoding: 'async' }), h('span', { class: 'dupe-keep', 'aria-hidden': 'true' }, 'Keep'),
           h('span', { class: 'dupe-name' }, p.name))
         return { p, tile }
@@ -544,7 +565,7 @@ export async function teamRequest(app, id) {
       const all = h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => {
         kept.set(s, kept.get(s).size === s.length ? new Set([first(s)]) : new Set(s))
         paint()
-        draw()
+        changed()
       } }, 'Keep all')
       const paint = () => {
         const keep = kept.get(s)
@@ -552,29 +573,63 @@ export async function teamRequest(app, id) {
         all.setAttribute('aria-pressed', String(keep.size === s.length))
       }
       paint()
-      return h('div', { class: 'dupe-set' },
+      return h('div', { class: 'dupe-set', style: { '--many': String(s.length) } },
         h('div', { class: 'dupe-head' }, h('span', { class: 'muted' }, `${s.length} alike`), all),
         s.why ? h('p', { class: 'dupe-why' }, s.why) : null,
         h('div', { class: 'dupe-row' }, tiles.map((t) => t.tile)))
-    })
+    }))
+    return { el, leftOut: () => sets.flatMap((s) => s.filter((p) => !kept.get(s).has(p))) }
+  }
+
+  // Resolves with the photos left out, or null when closed without choosing. Before a review is sent this is part of its
+  // Photos step (`here`), and it waits there while the team gets on with the others; otherwise it's a box over the page.
+  async function chooseFromSets(sets, { picture, total = 0, deleting = false, by = 'pixels', here = false }) {
+    const title = by === 'claude' ? `${plural(sets.length, 'moment')} shot more than once` : `${plural(sets.length, 'set')} of near-identical photos`
+    const sum = h('p', { class: 'dupe-sum' })
+    const goLabel = h('span')
+    const draw = () => {
+      const out = picking.leftOut()
+      const bytes = out.reduce((n, p) => n + (p.size || 0), 0)
+      const answered = out.filter((p) => p.item?.current.decisions.length || p.item?.current.notes.length).length
+      sum.textContent = out.length
+        ? `${deleting ? 'Deletes' : 'Leaves out'} ${plural(out.length, 'photo')}, ${size(bytes)}.` +
+          (answered ? ` ${answered === 1 ? 'One has' : `${answered} have`} pastors’ answers, which go too.` : '')
+        : 'Every photo is kept.'
+      goLabel.textContent = deleting ? `Delete ${plural(out.length, 'photo')}` : `Upload ${plural(total - out.length, 'file')}`
+      if (up.choosing) up.page?.renderFooter()
+    }
+    const picking = setsToPick(sets, { picture, changed: draw })
     draw()
+    const files = () => new Set(picking.leftOut().map((p) => (deleting ? p : p.file)))
+    if (here && up.page?.inSteps()) {
+      try {
+        return await new Promise((resolve) => {
+          up.choosing = {
+            sum, list: picking.el, title: `Keep the best of ${plural(sets.length, 'moment')}`,
+            label: () => goLabel.textContent, go: () => resolve(files()), all: () => resolve(new Set())
+          }
+          up.page.drawUploading()
+        })
+      } finally {
+        up.choosing = null
+      }
+    }
     const extra = sets.reduce((n, s) => n + s.length - 1, 0)
     const goes = deleting ? 'stays' : 'goes up'
     const lead = by === 'claude'
       ? `Claude found ${plural(sets.length, 'moment')} shot more than once, ${plural(extra + sets.length, 'photo')} in all. The one it would keep from each is ringed and ${goes}; tap another to keep it instead.`
       : `${plural(extra + sets.length, 'photo')} are the same moment shot more than once, with nobody moving. The best of each is ringed and ${goes}; tap another to keep it instead.`
-    const title = by === 'claude' ? `${plural(sets.length, 'moment')} shot more than once` : `${plural(sets.length, 'set')} of near-identical photos`
     const choice = await dialog(title, h('div', { class: 'dupe-sheet' },
       h('p', { class: 'lead' }, lead),
       sum,
-      h('div', { class: 'dupe-list' }, rows)), {
+      picking.el), {
       wide: true,
       actions: deleting
         ? [{ label: 'Cancel', value: null }, { label: goLabel, value: 'chosen', danger: true }]
         : [{ label: `Upload all ${total}`, value: 'all' }, { label: goLabel, value: 'chosen', primary: true }]
     })
     if (choice === 'all') return new Set()
-    if (choice === 'chosen') return new Set(leftOut().map((p) => (deleting ? p : p.file)))
+    if (choice === 'chosen') return files()
     return null
   }
 
@@ -589,13 +644,19 @@ export async function teamRequest(app, id) {
     const key = Math.random().toString(36).slice(2)
     const entry = { size: jobSize(job), file: job.file || null, fraction: 0, controller: new AbortController() }
     running.set(key, entry)
+    mark(job, 'going')
     // From Drive, Google sends the file to the review's storage itself; the page only asks, three at a time.
     const going = job.file
       ? upload(id, job.file, {
         position: job.position,
         signal: entry.controller.signal,
+        // A video, or a photo nothing was compared with, gets its picture on the wall as it's got ready.
+        onPrepared: (info) => {
+          if (info.thumb) job.tile.picture ||= info.thumb
+        },
         onProgress: (fraction) => {
           entry.fraction = fraction
+          job.tile.part = fraction
           up.page?.drawProgress()
         }
       })
@@ -606,9 +667,12 @@ export async function teamRequest(app, id) {
         if (job.file && made?.versionId && kindOf(job.file) === 'video') up.files.set(made.versionId, job.file)
         up.batch.done += 1
         up.batch.doneBytes += jobSize(job)
+        mark(job, 'done')
+        if (!job.tile.picture && made?.versionId) pictureOf(job.tile, made.versionId)
         up.page?.soon()
       })
       .catch((error) => {
+        mark(job, 'bad')
         if (!entry.controller.signal.aborted) up.batch.failed.push({ ...job, message: error.message })
       })
       .finally(() => {
@@ -617,11 +681,26 @@ export async function teamRequest(app, id) {
         up.page?.drawUploading()
         if (!busy()) {
           if (!up.copying) keepAwake(false)
-          up.page?.finished()
+          if (up.page) up.page.finished()
+          else settle()
           if (up.batch.stopped) toast(`Stopped: ${up.batch.done} of ${plural(up.batch.total, 'file')} ${up.batch.from === 'drive' ? 'brought in from Google Drive' : 'uploaded'}.`)
-          else if (!up.batch.failed.length && up.batch.done) toast(`${plural(up.batch.done, 'file')} ${up.batch.from === 'drive' ? 'brought in from Google Drive' : 'uploaded'}.`)
+          // On the review itself the photos have just said so.
+          else if (!up.batch.failed.length && up.batch.done && !up.page?.inSteps()) toast(`${plural(up.batch.done, 'file')} ${up.batch.from === 'drive' ? 'brought in from Google Drive' : 'uploaded'}.`)
         }
       })
+  }
+
+  // One brought in from Drive has its picture once it's here.
+  async function pictureOf(tile, versionId) {
+    const r = await fetch(fileUrl(versionId, 'thumb')).catch(() => null)
+    if (!r?.ok || !r.headers.get('content-type')?.startsWith('image/')) return
+    tile.picture = await r.blob()
+    up.page?.drawProgress()
+  }
+
+  // What went up is in the review now, so it leaves the wall; a lot still being looked through stays.
+  function settle() {
+    up.tiles = up.tiles.filter((t) => ['new', 'seen', 'ask', 'ok'].includes(t.state))
   }
 
   // Nothing more starts, and the files going up stop where they are (the server drops their parts). The line
@@ -646,6 +725,7 @@ export async function teamRequest(app, id) {
   // A file's progress, many times a second: only the words and bar of the line showing it, nothing else.
   const drawProgress = () => {
     if (live && line.contains(live.bar)) drawLine({ progress: true })
+    if (!data.request.sentAt) drawSteps()
   }
 
   // The line while files go up or videos are made smaller. Its words and bar change in place and are never made
@@ -670,25 +750,33 @@ export async function teamRequest(app, id) {
     await Promise.allSettled(left.map((u) => api.del(`/api/uploads/${u.id}`)))
   }
 
+  // How much of what's going up has gone, by size: 0 to 1.
+  function sentSoFar() {
+    const moving = [...running.values()].filter((e) => !e.controller.signal.aborted).reduce((sum, e) => sum + e.fraction * e.size, 0)
+    return { bytes: up.batch.doneBytes + moving, fraction: up.batch.bytes ? Math.min(1, (up.batch.doneBytes + moving) / up.batch.bytes) : 0 }
+  }
+
   function drawLine({ progress = false } = {}) {
-    if (!progress) renderAction()
     const sent = Boolean(data.request.sentAt)
+    if (!progress) {
+      renderAction()
+      if (!sent) drawStage()
+    }
     const goes = goesIn(data.request, app.keepDays)
     const soon = goes?.soon ? h('span', { class: 'goes-soon' }, `Deletes itself ${goes.words}`) : null
     if (up.scanning) {
       const run = up.scanning
-      const doing = run.asking ? 'Claude is comparing the shots' : run.judging ? 'Seeing which is sharpest' : 'Looking for near-identical photos'
+      const doing = run.asking ? 'Claude is comparing' : run.judging ? 'Seeing which is sharpest' : 'Looking for repeats'
       return liveLine(run.asking ? 'asking' : run.judging ? 'judging' : 'scanning', `${doing}: ${run.done} of ${run.total}`, '',
         run.total ? run.done / run.total : 0, () => run.controller.abort(), run.skip ? 'Skip' : 'Stop')
     }
     if (busy()) {
-      const moving = [...running.values()].filter((e) => !e.controller.signal.aborted).reduce((sum, e) => sum + e.fraction * e.size, 0)
-      const fraction = up.batch.bytes ? Math.min(1, (up.batch.doneBytes + moving) / up.batch.bytes) : 0
+      const { bytes, fraction } = sentSoFar()
       if (up.batch.stopped) {
         return liveLine('stopping', `Stopping: ${up.batch.done} of ${up.batch.total} ${up.batch.from === 'drive' ? 'brought in' : 'uploaded'}`, '', fraction, null)
       }
       return liveLine('uploading', `${up.batch.from === 'drive' ? 'Bringing in from Google Drive' : 'Uploading'}: ${up.batch.done} of ${up.batch.total}`,
-        ` · ${size(up.batch.doneBytes + moving)} of ${size(up.batch.bytes)}`, fraction, stopAll)
+        ` · ${size(bytes)} of ${size(up.batch.bytes)}`, fraction, stopAll)
     }
     if (up.batch.failed.length) {
       const names = up.batch.failed.slice(0, 2).map(jobName).join(', ') + (up.batch.failed.length > 2 ? ` and ${up.batch.failed.length - 2} more` : '')
@@ -759,12 +847,8 @@ export async function teamRequest(app, id) {
           drawLine()
         } }, 'Never mind'))
     }
-    if (!sent) {
-      return fill(line, h('span', { class: 'line-text muted' },
-        !data.items.length ? 'Add the photos and videos, choose who should look, then send.'
-          : !data.reviewers.length ? `${data.request.things}. Choose who should look at ${data.items.length === 1 ? 'it' : 'them'}, below.`
-            : `${data.request.things}, ready to send to ${listWords(data.reviewers.map((p) => p.name))}.`), soon)
-    }
+    // Before it's sent the steps say where it stands.
+    if (!sent) return fill(line, soon)
     // Sent: each pastor, how far they've got.
     const total = data.items.length
     return fill(line,
@@ -780,7 +864,7 @@ export async function teamRequest(app, id) {
   }
 
   const warn = (event) => {
-    if (!busy() && !up.copying) return
+    if (!busy() && !up.copying && !up.scanning && !up.choosing) return
     event.preventDefault()
     event.returnValue = ''
   }
@@ -797,15 +881,11 @@ export async function teamRequest(app, id) {
   folder.setAttribute('webkitdirectory', '')
   const canFolder = 'webkitdirectory' in folder
   const drop = h('div', { class: 'drop' },
-    icon('upload'),
-    h('p', { class: 'drop-title' }, canFolder ? 'Drop photos and videos anywhere here, or a whole folder' : 'Add photos and videos'),
-    h('p', { class: 'muted small' }, `Photos, videos and PDFs, up to ${app.maxUploadMB >= 1000 ? `${Math.round(app.maxUploadMB / 1000)} GB` : `${app.maxUploadMB} MB`} each. They stay in the order the camera named them.`),
-    h('div', { class: 'row', style: { 'justify-content': 'center' } },
-      h('label', { class: 'btn btn-quiet', for: 'pick' }, 'Choose files'),
-      canFolder ? h('label', { class: 'btn btn-quiet', for: 'pick-folder' }, 'Choose a folder') : null,
-      h('button', { type: 'button', class: 'btn btn-quiet', onclick: fromDrive }, icon('cloud', 20), 'From Google Drive')),
-    picker,
-    folder
+    h('h2', { class: 'drop-title' }, h('span', { class: 'by-mouse' }, 'Drop your photos and videos here'), h('span', { class: 'by-touch' }, 'Add your photos and videos')),
+    h('div', { class: 'drop-ways' },
+      h('button', { type: 'button', class: 'btn btn-primary btn-tall', onclick: () => picker.click() }, 'Choose files'),
+      canFolder ? h('button', { type: 'button', class: 'btn btn-quiet btn-tall by-mouse', onclick: () => folder.click() }, icon('folder', 20), 'Choose a folder') : null,
+      h('button', { type: 'button', class: 'btn btn-quiet btn-tall', onclick: fromDrive }, icon('cloud', 20), 'Google Drive'))
   )
 
   // Paste the photographer's folder link, see what's in it, bring it in.
@@ -915,8 +995,11 @@ export async function teamRequest(app, id) {
   const heading = h('h1', { class: 'rbar-title' })
   function drawTitle(editing = !data.request.title) {
     if (editing) {
+      // Ready to type in the first time it's drawn, and never again by itself: the page is drawn again every couple of
+      // seconds while photos go up, and the team may be typing the note by then.
+      if (title.isConnected) return
       fill(heading, title)
-      requestAnimationFrame(() => title.focus())
+      requestAnimationFrame(() => title.focus({ preventScroll: true }))
     } else {
       fill(heading, h('button', { type: 'button', class: 'title-button', title: 'Rename it', onclick: () => drawTitle(true) },
         title.value.trim() || data.request.title || 'Untitled review'))
@@ -941,9 +1024,122 @@ export async function teamRequest(app, id) {
   const dock = h('div', { class: 'rbar-dock' })
   const back = link(data.request.archivedAt ? '/?archived=1' : '/', { class: 'btn btn-quiet btn-icon rbar-back', 'aria-label': 'All reviews', title: 'All reviews' }, icon('left', 22))
   const more = menu('More for this review', menuItems)
+  const steps = stepper(['Photos', 'People', 'Send'], goStep)
   const bar = h('header', { class: 'rbar' },
     h('div', { class: 'rbar-row' }, back, heading, statusSlot, actionSlot, more),
+    steps.el,
     line)
+
+  // ---------- Before it's sent: one step at a time ----------
+
+  // Photos, then People, then Send, each with the page to itself and one button at the foot. Photos carry on going up
+  // whichever step is showing, so nobody waits for them to pick who should look.
+  const hasPhotos = () => data.items.length > 0 || up.tiles.length > 0 || busy()
+  const canOpen = (n) => n === 1 || (hasPhotos() && (n === 2 || data.reviewers.length > 0))
+  const stepNow = () => {
+    while (up.step > 1 && !canOpen(up.step)) up.step -= 1
+    return up.step
+  }
+  let shownAt = 0
+  function goStep(n) {
+    if (n === up.step || !canOpen(n)) return
+    up.step = n
+    shownAt = performance.now()
+    drawLine()
+    window.scrollTo(0, 0)
+    // Read out from the top of the step, and the button at the foot keeps its place.
+    body.querySelector('h2')?.focus({ preventScroll: true })
+  }
+
+  // What the page is showing: a step, and for Photos how far along it is.
+  function viewNow() {
+    const at = stepNow()
+    if (at === 2) return 'people'
+    if (at === 3) return 'send'
+    if (up.choosing) return 'pick'
+    if (up.tiles.length) return 'wall'
+    return data.items.length ? 'grid' : 'empty'
+  }
+
+  // The photos on their way in. Before there are any, it's the empty frames they'll land in.
+  let wall = null
+  const wallStage = h('section', { class: 'intake' })
+  const pickStage = h('section', { class: 'step-page pick-page' })
+  const gridHead = h('div', { class: 'grid-head' })
+  const gridStage = h('section', { class: 'step-page' })
+  const sendHead = h('h2', { tabindex: '-1' })
+  const sendPics = h('div', { class: 'send-pics', 'aria-hidden': 'true' })
+  const sendWarn = h('p', { class: 'hint' })
+  let showing = ''
+  function drawStage() {
+    const view = viewNow()
+    root.dataset.view = view
+    if (view === 'empty' || view === 'wall') {
+      if (!wall) {
+        wall = photoWall({ frames: 40 })
+        wallStage.append(wall.el)
+      }
+      wall.show(up.tiles)
+    }
+    if (view !== showing || !body.firstChild) {
+      showing = view
+      if (view === 'empty') fill(body, wallStage)
+      if (view === 'wall') fill(body, wallStage)
+      if (view === 'pick') fill(body, fill(pickStage, h('div', { class: 'pick-head' }, h('div', null, h('h2', { tabindex: '-1' }, up.choosing.title), up.choosing.sum),
+        h('button', { type: 'button', class: 'btn btn-quiet', onclick: up.choosing.all }, 'Keep every photo')), up.choosing.list))
+      if (view === 'grid') fill(body, fill(gridStage, gridHead, items))
+      if (view === 'people') fill(body, who)
+      if (view === 'send') fill(body, sendStage)
+      if (view === 'empty') wallStage.append(drop)
+      else drop.remove()
+      // What's going up says so over the photos themselves; from any other step it's Photos' own bar that fills.
+      if (view === 'wall') wallStage.prepend(line)
+      else bar.append(line)
+      if (view === 'grid') renderItems()
+      if (view === 'people') renderWho()
+    }
+    if (view === 'send') drawSend()
+    drawSteps()
+  }
+
+  function drawSteps() {
+    const at = stepNow()
+    if (at === 1 && up.tiles.length) wall?.show(up.tiles)
+    const going = busy() && !up.scanning
+    const { fraction } = going ? sentSoFar() : { fraction: 0 }
+    const working = busy() || up.scanning || up.choosing || up.tiles.length > 0
+    // Said on the other steps only: on this one the photos are there to see, and Send says it in full.
+    const percent = (part) => `${Math.floor(part * 100)}%`
+    const more = at !== 2 ? '' : up.scanning ? percent(up.scanning.done / (up.scanning.total || 1)) : up.choosing ? 'Pick the best' : going ? percent(fraction) : ''
+    steps.draw(at, [
+      { open: true, done: data.items.length > 0 && !working, part: working ? fraction : data.items.length ? 1 : 0, more, needs: at > 1 && Boolean(up.choosing) },
+      { open: canOpen(2), done: at > 2 && data.reviewers.length > 0 },
+      { open: canOpen(3), done: false }
+    ])
+    // Over the photos, and for anything that went wrong, the line shows; otherwise the steps have said it.
+    line.hidden = !line.firstChild || (at !== 1 && Boolean(line.querySelector('.line-bar')) && !up.fixing && !up.copying)
+    if (at === 3) sendHead.textContent = !working ? data.request.things
+      : up.scanning ? `Comparing the photos: ${up.scanning.done} of ${up.scanning.total}` : up.choosing ? 'Some photos to pick from first'
+        : `Uploading: ${up.batch.done} of ${up.batch.total}`
+  }
+
+  let picsShown = ''
+  function drawSend() {
+    // Four from across the review, as its cover will be.
+    const pics = data.items.map((i) => i.current).filter((v) => v.thumb)
+    const four = pics.length > 4 ? [0, 1, 2, 3].map((k) => pics[Math.floor((k * (pics.length - 1)) / 3)]) : pics
+    if (picsShown !== String(four.map((v) => v.id))) {
+      picsShown = String(four.map((v) => v.id))
+      fill(sendPics, four.map((v) => h('img', { src: fileUrl(v.id, 'thumb'), alt: '', decoding: 'async' })))
+    }
+    const missing = unpictured().filter((v) => up.tried.has(v.id)).length
+    const copying = up.copying ? up.copying.total - up.copying.done : 0
+    sendWarn.textContent = [
+      missing ? `${plural(missing, 'RAW photo')} didn’t get a picture, so pastors will see “can’t be shown” for ${missing === 1 ? 'it' : 'them'}.` : '',
+      copying ? `${copying === 1 ? 'One video is' : `${copying} videos are`} still being made smaller for phones. Keep this page open till it’s done.` : ''
+    ].filter(Boolean).join(' ')
+    sendWarn.hidden = !sendWarn.textContent
+  }
 
   // The same as the list's (server/app.js status()): nothing may go out, changes asked for, then anyone still looking, then ready.
   function statusOf() {
@@ -959,11 +1155,15 @@ export async function teamRequest(app, id) {
   function nextStep() {
     const sent = Boolean(data.request.sentAt)
     if (!sent) {
-      if (!data.items.length) return { label: 'Add photos', icon: 'upload', run: () => picker.click() }
-      const holding = busy() || Boolean(up.fixing) || Boolean(up.scanning) || untried().length > 0
+      const view = viewNow()
+      if (view === 'empty') return null
+      if (view === 'pick') return { label: up.choosing.label(), icon: 'upload', run: up.choosing.go }
+      if (up.step < 3) return { label: 'Next', disabled: !canOpen(up.step + 1), run: () => goStep(up.step + 1) }
+      if (up.choosing) return { label: 'Pick the best photos', run: () => goStep(1) }
+      const holding = Boolean(picked) || busy() || Boolean(up.fixing) || Boolean(up.scanning) || untried().length > 0 || !data.items.length
       return {
-        label: data.reviewers.length ? `Send to ${listWords(data.reviewers.map((p) => p.name))}` : 'Send',
-        icon: 'send', disabled: !data.reviewers.length || holding, run: sendReview
+        label: `Send to ${listWords(data.reviewers.map((p) => p.name))}`,
+        icon: 'send', disabled: holding || sending, run: sendReview
       }
     }
     const waiting = data.reviewers.filter((p) => p.waiting || !hasSent(p))
@@ -1006,30 +1206,44 @@ export async function teamRequest(app, id) {
     }
   }
 
+  // Its button is changed in place while it stays the same kind of button: photos finishing one after another redraw it
+  // many times a minute, and a button made again between pressing and letting go never gets the click.
+  let action = { kind: '', step: null, buttons: [] }
   function renderAction() {
-    fill(statusSlot, pill(statusOf()))
+    const sent = Boolean(data.request.sentAt)
+    if (sent) fill(statusSlot, pill(statusOf()))
     const step = nextStep()
-    const button = () => step?.href ? h('a', { class: 'btn btn-primary', href: step.href, target: '_blank', rel: 'noopener noreferrer' }, icon(step.icon, 20), step.label) : step ? h('button', {
-      type: 'button', class: `btn ${step.quiet ? 'btn-quiet' : 'btn-primary'}`, disabled: Boolean(step.disabled), onclick: step.run
-    }, icon(step.icon, 20), step.label) : null
-    fill(actionSlot, button())
-    fill(dock, button())
+    const kind = step ? [step.icon, step.quiet, step.href].join('|') : ''
+    if (kind !== action.kind || !step) {
+      const make = () => step?.href ? h('a', { class: 'btn btn-primary', href: step.href, target: '_blank', rel: 'noopener noreferrer' }, icon(step.icon, 20), h('span')) : step ? h('button', {
+        type: 'button', class: `btn ${step.quiet ? 'btn-quiet' : 'btn-primary'}`, onclick: () => action.step.run()
+      }, step.icon ? icon(step.icon, 20) : null, h('span')) : null
+      action = { kind, step, buttons: step ? [make(), make()] : [] }
+      fill(actionSlot, action.buttons[0])
+      fill(dock, action.buttons[1])
+    }
+    action.step = step
+    for (const b of action.buttons) {
+      if (b.lastChild.textContent !== step.label) b.lastChild.textContent = step.label
+      if (!step.href) b.disabled = Boolean(step.disabled)
+    }
     dock.hidden = !step
   }
 
+  // The Send step has said what goes and to whom, so Send sends. A second click left over from Next doesn't.
+  let sending = false
   async function sendReview() {
-    const missing = unpictured().length
-    const told = app.can.email || app.can.text
-      ? 'They’ll get a notification on their phone, and a text or an email'
-      : 'They’ll get a notification on their phone, and you’ll get a message to send each of them'
-    const verb = data.items.length === 1 ? 'goes' : 'go'
-    const copying = up.copying ? up.copying.total - up.copying.done : 0
-    const ok = await confirmBox(`Send “${data.request.title || 'this review'}”?`,
-      `${data.request.things} ${verb} to ${listWords(data.reviewers.map((p) => p.name))}. ${told}.` +
-        (missing ? ` ${plural(missing, 'RAW photo')} didn’t get a picture, so pastors will see “can’t be shown” for ${missing === 1 ? 'it' : 'them'}.` : '') +
-        (copying ? ` ${copying === 1 ? 'One video is' : `${copying} videos are`} still being made smaller for phones: until then, pastors play the full-size ${copying === 1 ? 'one' : 'ones'}. Keep this page open till it’s done.` : ''),
-      'Send')
-    if (ok) sendTo(null, 'Sent for review', { anyway: missing > 0 })
+    if (sending || performance.now() - shownAt < 700) return
+    sending = true
+    renderAction()
+    try {
+      await saving
+      if (picked) return
+      await sendTo(null, 'Sent for review', { anyway: unpictured().length > 0, to: data.reviewers.map((p) => p.id) })
+    } finally {
+      sending = false
+      renderAction()
+    }
   }
 
   // The less frequent things, behind ⋯.
@@ -1121,15 +1335,12 @@ export async function teamRequest(app, id) {
 
   // ---------- What's in it ----------
 
-  const who = h('section', { class: 'stack' })
-  const noteSection = h('section', { class: 'stack' },
-    h('label', { class: 'label', for: 'team-note' }, 'A note for the pastors ', h('span', { class: 'muted' }, '(if they need one)')),
-    note)
+  const who = h('section', { class: 'step-page step-narrow' })
+  const sendStage = h('section', { class: 'step-page step-narrow' }, sendPics, sendHead, sendWarn,
+    h('div', { class: 'stack send-note' }, h('label', { class: 'label', for: 'team-note' }, 'A note for the pastors'), note))
   const tabs = h('div', { class: 'tabs-row' })
   const saveStatus = h('span', { class: 'muted small', role: 'status' })
   const items = h('div', { class: 'items' })
-  const count = h('span', { class: 'muted' })
-  const photosHeading = h('h2', null, 'Photos and videos', count)
   const body = h('div', { class: 'stack-lg review-body' })
 
   const groupsOf = () => {
@@ -1183,7 +1394,10 @@ export async function teamRequest(app, id) {
       if (location.pathname === `/r/${id}` && location.search.includes('show=')) history.replaceState(null, '', `/r/${id}`)
     }
     const list = groups[show]
-    fill(count, data.items.length ? ` (${data.request.things})` : '')
+    if (!sent) {
+      fill(gridHead, h('h2', { tabindex: '-1' }, data.request.things),
+        h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => picker.click() }, icon('plus', 20), 'Add more'))
+    }
     // Tabs by answer, once pastors have it: each says how many, and the download follows the tab.
     if (sent && data.items.length > 1) {
       tabs.hidden = false
@@ -1210,7 +1424,6 @@ export async function teamRequest(app, id) {
     items.style.setProperty('--tile', one)
     items.classList.toggle('tall', Boolean(one) && one < 0.8)
     fill(items, list.map((item) => card(item, compact)))
-    drop.classList.toggle('drop-compact', data.items.length > 0)
   }
 
   async function save(list) {
@@ -1224,34 +1437,60 @@ export async function teamRequest(app, id) {
     }
   }
 
-  // Before it's sent: who should look, picked from the people in Settings.
+  // Before it's sent: who should look, picked from the people in Settings, pastors first. A tap shows at once and is
+  // saved behind it, one save after another, so two quick taps both count. Send waits for the last of them, and a
+  // save that fails puts back who the server still has.
+  let picked = null
+  let kept = []
+  let saving = Promise.resolve()
   function renderWho() {
-    const chosen = new Set(data.reviewers.map((p) => p.id))
-    const chips = h('div', { class: 'chips' }, people.map((p) => h('button', {
-      type: 'button', class: 'chip', 'aria-pressed': String(chosen.has(p.id)),
-      onclick: async () => {
-        const next = chosen.has(p.id) ? [...chosen].filter((x) => x !== p.id) : [...chosen, p.id]
+    const chosen = picked || new Set(data.reviewers.map((p) => p.id))
+    const order = [...people].sort((a, b) => (a.role === 'team') - (b.role === 'team'))
+    const tap = (p) => {
+      if (!picked) kept = data.reviewers
+      picked = new Set(chosen)
+      if (!picked.delete(p.id)) picked.add(p.id)
+      const wanted = picked
+      data.reviewers = people.filter((x) => wanted.has(x.id))
+      renderWho()
+      drawLine()
+      saving = saving.then(async () => {
+        if (wanted !== picked) return
         try {
-          await api.patch(`/api/requests/${id}`, { reviewers: next })
-          await reload()
+          await api.patch(`/api/requests/${id}`, { reviewers: [...wanted] })
+          kept = people.filter((x) => wanted.has(x.id))
         } catch (error) {
           problem(error)
         }
-      }
-    }, h('span', { class: 'box' }, chosen.has(p.id) ? icon('check', 14) : null), p.name, p.role === 'team' ? h('span', { class: 'muted small' }, ' (team)') : null)))
+        if (wanted !== picked) return
+        picked = null
+        data.reviewers = kept
+        renderWho()
+        renderAction()
+        await reload().catch(problem)
+      })
+    }
+    const focused = document.activeElement?.dataset?.person
     fill(who,
-      h('h2', null, 'Who should look at this?'),
-      people.length ? chips : null,
-      h('p', { class: 'hint' }, people.length > 1 ? 'Tap a name to add or take someone off. ' : 'Nobody to ask yet. ', link('/settings', null, people.length > 1 ? 'Add someone new' : 'Add your pastors')))
+      h('h2', { tabindex: '-1' }, 'Who should look?'),
+      h('div', { class: 'who' }, order.map((p) => h('button', {
+        type: 'button', class: 'who-one', 'aria-pressed': String(chosen.has(p.id)), dataset: { person: p.id }, onclick: () => tap(p)
+      }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, initial(p.name)),
+        h('span', { class: 'who-name' }, p.name, p.role === 'team' ? h('span', { class: 'muted small' }, 'Team') : null),
+        h('span', { class: 'who-tick', 'aria-hidden': 'true' }, icon('check', 16)))),
+      link('/settings', { class: 'who-one who-add' }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, icon('plus', 20)), h('span', { class: 'who-name' }, people.length > 1 ? 'Someone new' : 'Add your pastors'))))
+    if (focused) who.querySelector(`[data-person="${focused}"]`)?.focus({ preventScroll: true })
   }
 
-  async function sendTo(only, heading, { anyway = false } = {}) {
+  // `to` is who the page says it goes to: the server sends it only if that's still who it has.
+  async function sendTo(only, heading, { anyway = false, to } = {}) {
     try {
-      const result = await api.post(`/api/requests/${id}/send`, { only, auto: app.can.text || app.can.email, anyway })
+      const result = await api.post(`/api/requests/${id}/send`, { only, auto: app.can.text || app.can.email, anyway, to })
       await reload()
       await tellDialog(app, result.results, heading)
     } catch (error) {
       problem(error)
+      if (error.code === 'people-changed') await reload().catch(() => {})
     }
   }
 
@@ -1263,35 +1502,41 @@ export async function teamRequest(app, id) {
     .filter((v) => v && !v.phone && !v.phoneWhy && (all || !up.copyTried.has(v.id)))
   const renderFooter = () => renderAction()
 
-  // A draft: who and the note first, then the photos. Sent: just the photos; the note and adding more are in ⋯ (and
-  // files can still be dropped anywhere).
+  // Sent: just the photos; the note and adding more are in ⋯ (and files can still be dropped anywhere).
   function drawBody() {
-    const sent = Boolean(data.request.sentAt)
-    drop.hidden = sent && data.items.length > 0
-    fill(body,
-      sent ? null : who,
-      sent ? null : noteSection,
-      h('section', { class: 'stack photos' },
-        sent ? h('h2', { class: 'visually-hidden' }, 'Photos and videos') : photosHeading,
-        data.items.length ? null : drop,
-        items,
-        data.items.length ? drop : null))
+    showing = ''
+    wall?.stop()
+    wall = null
+    bar.append(line)
+    line.hidden = false
+    fill(body, h('section', { class: 'stack photos' }, h('h2', { class: 'visually-hidden' }, 'Photos and videos'), data.items.length ? null : drop, items))
   }
 
   function render() {
+    const sent = Boolean(data.request.sentAt)
+    root.classList.toggle('draft', !sent)
+    steps.el.hidden = sent
+    statusSlot.hidden = !sent
     bar.querySelector('.rbar-back').setAttribute('href', data.request.archivedAt ? '/?archived=1' : '/')
     if (document.activeElement !== title) drawTitle()
-    if (!data.request.sentAt) renderWho()
-    drawBody()
-    renderItems()
+    // Someone just tapped, and not saved yet, stays as tapped.
+    if (picked) data.reviewers = people.filter((p) => picked.has(p.id))
+    if (sent) drawBody()
     drawLine()
+    if (sent || showing === 'grid') renderItems()
+    if (!sent) tabs.hidden = true
+    if (!sent && showing === 'people') renderWho()
   }
 
-  root.append(bar, tabs, body, dock, overlay)
+  root.append(bar, tabs, body, dock, overlay, picker, folder)
   render()
   // The tabs stick just under the bar, however tall it is.
-  const measure = new ResizeObserver(() => root.style.setProperty('--rbar-h', `${bar.offsetHeight}px`))
+  const measure = new ResizeObserver(() => {
+    root.style.setProperty('--rbar-h', `${bar.offsetHeight}px`)
+    root.style.setProperty('--dock-h', `${dock.offsetHeight}px`)
+  })
   measure.observe(bar)
+  measure.observe(dock)
   // Approved ones still on their way to Drive: this page carries on with them.
   if (app.filing?.on && data.filing.total > data.filing.saved + data.filing.failed) fileThem()
   // Back from a photo: the grid where it was.
@@ -1310,6 +1555,7 @@ export async function teamRequest(app, id) {
     drawUploading,
     drawCopies,
     drawProgress,
+    inSteps: () => !data.request.sentAt,
     soon,
     renderFooter,
     // After uploads, or pictures made: catch up, make pictures for any RAW photo that came without one, and the
@@ -1317,7 +1563,9 @@ export async function teamRequest(app, id) {
     finished: () => {
       clearTimeout(reloading)
       reloading = null
-      reload().then(() => {
+      reload().catch(problem).then(() => {
+        settle()
+        drawLine()
         makeCopies()
         return fixRawPictures()
       }).catch(problem)
@@ -1433,7 +1681,8 @@ export async function teamRequest(app, id) {
       clearTimeout(reloading)
       for (const [type, run] of Object.entries(dragging)) window.removeEventListener(type, run)
       measure.disconnect()
-      if (!busy() && !up.copying) window.removeEventListener('beforeunload', warn)
+      wall?.stop()
+      if (!busy() && !up.copying && !up.scanning && !up.choosing) window.removeEventListener('beforeunload', warn)
     }
   }
 }

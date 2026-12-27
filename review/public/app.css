@@ -820,15 +820,11 @@ dialog.lightbox::backdrop { background: var(--color-stage); }
 
 /* ---------- The media team's side ---------- */
 
-.drop {
-  display: grid; gap: 12px; justify-items: center; padding: 40px 20px; text-align: center;
-  border: 2px dashed var(--color-rule-mid); border-radius: var(--radius-xl);
-  transition: background-color var(--base) var(--ease), border-color var(--base) var(--ease);
-}
-.drop.over { background: var(--wait-soft); border-color: var(--wait-ink); }
-.drop svg { width: 34px; height: 34px; color: var(--color-muted); }
-.drop .btn svg { width: 20px; height: 20px; color: inherit; }
-.drop-title { font-weight: 700; font-size: 1.1875rem; letter-spacing: -0.015em; }
+.drop { display: grid; gap: 28px; justify-items: center; padding: 40px 20px; text-align: center; }
+.drop-title { max-width: 16ch; font-size: clamp(1.75rem, 1.6vw + 1.25rem, 2.75rem); line-height: 1.08; letter-spacing: -0.035em; text-wrap: balance; }
+.drop-ways { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.by-touch { display: none; }
+@media (pointer: coarse) { .by-touch { display: inline; } .by-mouse { display: none; } }
 
 .items { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--least, 240px)), 1fr)); gap: 24px 16px; }
 .items.tall { --least: 150px; }
@@ -917,10 +913,6 @@ dialog.lightbox::backdrop { background: var(--color-stage); }
 .filters button:focus-visible { outline-offset: -3px; }
 .filters b { font-variant-numeric: tabular-nums; font-weight: 600; opacity: 0.65; }
 @media (hover: hover) and (pointer: fine) { .filters button:hover { color: var(--color-ink); } }
-.drop.drop-compact { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 10px 16px; padding: 14px 18px; text-align: left; }
-.drop.drop-compact > svg { width: 24px; height: 24px; }
-.drop.drop-compact .drop-title { flex: 1 1 220px; font-size: 1rem; }
-.drop.drop-compact > p.muted { display: none; }
 .drop-overlay {
   position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; pointer-events: none;
   background: color-mix(in oklch, var(--color-paper) 88%, transparent);
@@ -1052,6 +1044,133 @@ dialog.wide { width: min(920px, calc(100vw - 24px)); }
   dialog:not(.lightbox) { width: 100vw; max-width: none; margin: auto 0 0; border-radius: var(--radius-2xl) var(--radius-2xl) 0 0; }
   .dialog-body { padding: 24px 20px calc(20px + var(--safe-bottom)); }
   .dialog-actions .btn { flex: 1 1 auto; }
+}
+
+/* ---------- Before it's sent: Photos, People, Send, each with the page to itself ---------- */
+
+/* The name and the steps at the top, one button at the foot, and the step between them, the height of the screen. */
+.review-page.draft {
+  --stage-h: calc(100dvh - var(--bar) - var(--rbar-h, 128px) - var(--dock-h, 89px));
+  flex: 1 0 auto; display: flex; flex-direction: column; padding-bottom: 0;
+}
+.draft .review-body { flex: 1 0 auto; padding-top: 0; }
+.draft .rbar-action { display: none; }
+.draft .rbar-dock:not([hidden]) {
+  display: flex; justify-content: center; position: sticky; bottom: 0; z-index: 40; margin: 0 calc(-1 * var(--gutter));
+  padding: 16px var(--gutter) calc(20px + var(--safe-bottom)); background: var(--color-paper); border: 0;
+}
+.draft:is([data-view='grid'], [data-view='pick']) .rbar-dock::before { content: ''; position: absolute; inset: auto 0 100%; height: 36px; background: linear-gradient(transparent, var(--color-paper)); pointer-events: none; }
+.draft .rbar-dock .btn { width: min(100%, 360px); min-height: 56px; font-size: 1.0625rem; }
+
+.way { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.step {
+  display: grid; gap: 10px; min-height: 48px; padding: 6px 0 4px; border: 0; background: none; color: var(--color-muted);
+  font-weight: 600; font-size: 1rem; text-align: left; cursor: pointer; transition: color var(--base) var(--ease);
+}
+.step:disabled { cursor: default; }
+.step[aria-current], .step[data-done='1'] { color: var(--color-ink); }
+.step-bar { height: 4px; border-radius: var(--radius-pill); background: var(--color-rule); overflow: hidden; transition: background-color var(--base) var(--ease); }
+.step[aria-current] .step-bar { background: var(--color-rule-mid); }
+.step-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--color-ink); transform: scaleX(0); transform-origin: 0 50%; transition: transform 400ms var(--ease); }
+.step-name { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+.step-mark {
+  display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--color-well);
+  font-weight: 700; font-size: 0.8125rem; font-variant-numeric: tabular-nums; transition: background-color var(--base) var(--ease), color var(--base) var(--ease);
+}
+.step-mark svg { stroke-width: 3.2; animation: settle var(--base) var(--ease-enter); }
+.step[aria-current] .step-mark { background: var(--color-ink); color: var(--color-on-ink); }
+.step-more { overflow: hidden; color: var(--color-muted); font-weight: 500; font-variant-numeric: tabular-nums; text-overflow: ellipsis; }
+.step[data-needs='1'] .step-more { color: var(--wait-ink); font-weight: 650; }
+.step[data-needs='1'] .step-more::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: var(--wait); vertical-align: 1px; }
+@media (hover: hover) and (pointer: fine) { .step:hover:not(:disabled) { color: var(--color-ink); } }
+
+.step-page { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 24px; padding: 28px 0 32px; animation: step-in 320ms var(--ease-enter); }
+.step-page h2, .drop-title { outline: none; }
+@keyframes step-in { from { transform: translateY(10px); opacity: 0; } to { transform: none; opacity: 1; } }
+.step-narrow { width: 100%; max-width: 640px; min-height: var(--stage-h); margin: 0 auto; align-content: center; }
+.step-narrow h2, .pick-head h2, .grid-head h2 { font-size: clamp(1.625rem, 1.2vw + 1.25rem, 2.25rem); line-height: 1.12; letter-spacing: -0.032em; font-variant-numeric: tabular-nums; text-wrap: balance; }
+.grid-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+
+/* The photos on their way in: all of them on one screen. */
+.intake { position: relative; display: flex; flex-direction: column; gap: 18px; height: var(--stage-h); min-height: 320px; padding: 22px 0 4px; }
+.intake .line-text { flex: 1 1 0; }
+.intake .rbar-line { flex-wrap: nowrap; min-height: 44px; font-size: clamp(1.125rem, 0.5vw + 1rem, 1.375rem); font-variant-numeric: tabular-nums; }
+.intake .rbar-line b { font-weight: 700; letter-spacing: -0.02em; }
+.intake .line-bar { display: none; }
+.wall { position: relative; flex: 1 1 0; min-height: 0; }
+.wall canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.intake > .drop { position: absolute; inset: 0; align-content: center; }
+.draft[data-view='empty'] .wall { -webkit-mask-image: radial-gradient(ellipse 58% 62% at 50% 50%, transparent 58%, #000 100%); mask-image: radial-gradient(ellipse 58% 62% at 50% 50%, transparent 58%, #000 100%); }
+
+/* Who should look: a card each, with the ones picked ringed and ticked. */
+.who { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 10px; }
+.who-one {
+  display: flex; align-items: center; gap: 14px; min-height: 72px; padding: 12px 18px 12px 14px; border: 0; border-radius: var(--radius-lg);
+  background: var(--color-card); box-shadow: inset 0 0 0 1.5px var(--color-rule); color: inherit; font-weight: 650; font-size: 1.0625rem;
+  text-align: left; text-decoration: none; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none;
+  transition: box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+.who-one:active { transform: scale(0.98); }
+.who-one[aria-pressed='true'] { box-shadow: inset 0 0 0 2.5px var(--color-ink); }
+.who-one .avatar { flex: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+.who-one[aria-pressed='true'] .avatar { background: var(--color-ink); color: var(--color-on-ink); }
+.who-name { display: grid; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.who-tick { flex: none; color: var(--color-ink); opacity: 0; transform: scale(0.6); transition: opacity var(--fast) var(--ease), transform var(--base) var(--ease-enter); }
+.who-tick svg { width: 22px; height: 22px; stroke-width: 3; }
+.who-one[aria-pressed='true'] .who-tick { opacity: 1; transform: none; }
+.who-add { background: none; box-shadow: none; color: var(--color-muted); }
+@media (hover: hover) and (pointer: fine) {
+  .who-one[aria-pressed='false']:hover { box-shadow: inset 0 0 0 1.5px var(--color-rule-strong); }
+  .who-add:hover { color: var(--color-ink); }
+}
+
+/* Send: four of the photos as prints, how many there are, and a note. */
+.send-pics { display: flex; justify-content: center; min-height: 150px; }
+.send-pics img {
+  width: auto; height: 132px; max-width: 240px; object-fit: cover; margin: 8px 0 8px -44px; border: 4px solid var(--color-card); border-radius: 12px;
+  box-shadow: var(--shadow-float); transform: rotate(var(--lean, 0deg));
+}
+.send-pics img:first-child { margin-left: 0; --lean: -7deg; }
+.send-pics img:nth-child(2) { --lean: 3deg; }
+.send-pics img:nth-child(3) { --lean: -2deg; }
+.send-pics img:nth-child(4) { --lean: 6deg; }
+.send-pics img:only-child { --lean: -2deg; }
+.send-pics ~ h2 { text-align: center; }
+.send-pics ~ .hint { text-align: center; text-wrap: pretty; }
+.send-note { margin-top: 12px; }
+
+/* The bursts, side by side across the page, with the one kept from each bright. */
+.pick-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px 24px; }
+.pick-head > div { display: grid; gap: 4px; }
+.pick-page .dupe-sum { color: var(--color-muted); font-weight: 500; }
+.pick-page .dupe-list { display: flex; flex-wrap: wrap; gap: 32px 40px; overflow: visible; padding: 0; }
+.pick-page .dupe-set { flex: 0 1 calc(var(--many) * 218px); align-content: start; }
+.pick-page .dupe-row { grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 8px; }
+.pick-page .dupe-why { order: 1; margin: 0; }
+.pick-page .dupe-head { min-height: 36px; font-weight: 600; }
+.pick-page .dupe-head .btn { min-height: 36px; padding: 0 10px; margin-right: -10px; background: none; color: var(--color-muted); font-size: 0.9375rem; }
+.pick-page .dupe-head .btn[aria-pressed='true'] { color: var(--good-ink); }
+.pick-page .dupe-name { display: none; }
+@media (hover: hover) and (pointer: fine) { .pick-page .dupe-head .btn:hover { color: var(--color-ink); } .pick-page .dupe-tile:hover .dupe-name { display: block; } }
+
+@media (max-width: 47.99rem) {
+  /* A review has the whole phone: there's no bar over it. */
+  .review-page.draft { --bar: 0px; }
+  .draft .rbar { gap: 10px; }
+  .draft .rbar-dock:not([hidden]) { left: auto; right: auto; padding-top: 10px; padding-bottom: calc(12px + var(--safe-bottom)); }
+  .step { gap: 7px; font-size: 0.9375rem; }
+  .step-mark { display: none; }
+  .step[data-needs='1'] .step-more { font-size: 0; }
+  .step-page { gap: 18px; padding: 18px 0 20px; }
+  .step-narrow { align-content: start; }
+  .intake { gap: 10px; padding-top: 12px; }
+  .intake .rbar-line .muted { display: none; }
+  body:has(.review-page.draft):not(:has(dialog[open])) .toasts { bottom: calc(92px + var(--safe-bottom)); }
+  .who-one { min-height: 64px; }
+  .send-pics { min-height: 118px; }
+  .send-pics img { height: 92px; max-width: 29vw; margin-left: -7vw; }
+  .pick-page .dupe-set { flex: 1 1 100%; }
+  .pick-page .dupe-row { grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); gap: 6px; }
 }
 
 /* Near-identical photos: a row per set, the one kept ringed in green, the rest dimmed. A tap keeps another

@@ -885,12 +885,19 @@ test('a review isn’t sent half done: not while files upload, nor while RAW pho
     assert.equal((await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })).ok, true)
 
     // Reminders aren't held up; and a review can go with a RAW photo that won't give a picture, on purpose.
+    // And it goes only to who the page said it would: someone unticked in a save that never arrived isn't told.
     const r2 = await lead.api('POST', '/api/requests', { json: { title: 'Sunday' } })
     const up2 = await lead.api('POST', `/api/requests/${r2.id}/uploads`, { json: { name: 'DSC1.NEF', type: 'application/octet-stream', size: 2, kind: 'photo' } })
     const part2 = await lead.api('PUT', `/api/uploads/${up2.id}/part/1`, { body: new Uint8Array([1, 2]), headers: { 'Content-Type': 'application/octet-stream' } })
     await lead.api('POST', `/api/uploads/${up2.id}/done`, { json: { parts: [part2] } })
     assert.equal((await lead.api('POST', `/api/requests/${r2.id}/send`, { json: {} })).error, 'still-processing')
-    assert.equal((await lead.api('POST', `/api/requests/${r2.id}/send`, { json: { anyway: true } })).ok, true)
+    const asked = (await lead.api('GET', `/api/requests/${r2.id}`)).reviewers.map((p) => p.id)
+    for (const to of [[], ['someone-else'], [...asked, 'someone-else']]) {
+      const refused = await lead.api('POST', `/api/requests/${r2.id}/send`, { json: { anyway: true, to } })
+      assert.deepEqual([refused.status, refused.error], [409, 'people-changed'])
+    }
+    assert.equal((await lead.api('GET', `/api/requests/${r2.id}`)).request.sentAt, null)
+    assert.equal((await lead.api('POST', `/api/requests/${r2.id}/send`, { json: { anyway: true, to: asked } })).ok, true)
     assert.equal((await lead.api('POST', `/api/requests/${r2.id}/send`, { json: {} })).ok, true)
   } finally {
     done()
