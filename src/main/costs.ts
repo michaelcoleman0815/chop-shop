@@ -16,6 +16,7 @@ import {
 } from '../shared/costs'
 import type { Project } from '../shared/types'
 import { setUsageSink } from './usage'
+import { claudeVia } from './claude-via'
 
 /**
  * The ledger of what each chat has cost (shared/costs), in userData as
@@ -127,6 +128,8 @@ export async function costSummary(recent: { id: string; path: string }[]): Promi
 /** Starts taking tickets from every paid call (main/usage) and answers the window's questions about cost. */
 export function registerCosts(recent: () => Promise<{ id: string; path: string }[]>): void {
   setUsageSink((purpose) => {
+    // Asked with somebody else's key: nothing this person pays for, or any chat of theirs (main/claude-via).
+    if (claudeVia()) return () => undefined
     const to = open
     return (model, usage) => {
       const entry = entryFor(purpose, model ?? '', usage, new Date())

@@ -113,7 +113,7 @@ export const MODEL = 'claude-opus-5-5'
  */
 export function claude(
   apiKey: string,
-  options: { timeout?: number; maxRetries?: number; fetch?: typeof fetch } = {}
+  options: { timeout?: number; maxRetries?: number; fetch?: typeof fetch; baseURL?: string; authToken?: null } = {}
 ): Anthropic {
   const host = platform()
   return host.kind === 'phone'

@@ -1,0 +1,435 @@
+import { createWriteStream, promises as fs } from 'fs'
+import { basename, join } from 'path'
+import { Readable, Transform } from 'stream'
+import { pipeline } from 'stream/promises'
+import type { MadeClip } from '../shared/clipping/answers'
+import type { Heard } from './clip-answers'
+
+/**
+ * Sermons for a church's own page (tlcmedia.cutalong.io, the review/ site): somebody pastes a link there and presses
+ * Make clips, and this computer makes them. The page opens Cutalong with a link that connects the two by itself;
+ * from then on, while Cutalong is open, it asks the page for work, gets the video, clips it with /clipping
+ * (main/clipping, the church profile), and sends each clip back as it's made. The page's own Claude key picks the
+ * moments and never comes here (main/claude-via). What the pastors answer comes back too, so the next sermon is
+ * picked better (shared/clipping/answers).
+ *
+ * This file is the conversation with the page and the order of the work. What does the work is handed in
+ * (main/sermons-host), so all of it can be tested with no page, no video and no Electron.
+ */
+
+export interface Site {
+  origin: string
+  token: string
+}
+
+/** A moment picked, as it's kept until its clip has been sent: picking again would cost the church again. */
+export interface Picked {
+  title: string
+  hook: string
+  reason: string
+  score: number
+  startSec: number
+  endSec: number
+  words: string
+  /** The edit, for whoever renders it. */
+  doc: unknown
+}
+
+export interface Made {
+  path: string
+  width: number
+  height: number
+  durationSec: number
+}
+
+export interface SermonTools {
+  fetch: typeof fetch
+  version: string
+  /** What this computer is called, for the page's Settings. */
+  name: () => Promise<string>
+  /** Where a sermon's files are kept while it's being clipped. */
+  dir: string
+  site: { read: () => Site | null; save: (site: Site | null) => void }
+  /** A YouTube or Drive video, into a folder. */
+  download: (url: string, into: string, progress: (fraction: number) => void) => Promise<{ path: string; title: string }>
+  /** The moments, picked by Claude through the page. Throws a sentence when it can't. */
+  find: (path: string, site: Site, progress: (stage: 'listening' | 'finding', fraction: number) => void) => Promise<Picked[]>
+  render: (pick: Picked, into: string, progress: (fraction: number) => void) => Promise<Made>
+  /** A JPEG of the picture at a moment, at most `size` on its longer side. */
+  still: (path: string, atSec: number, size: number) => Promise<Buffer>
+  length: (path: string) => Promise<number>
+  learn: { save: (clip: MadeClip) => Promise<void>; answers: (heard: Heard[]) => Promise<unknown> }
+  /** Keeps the computer awake while a sermon is being clipped. */
+  awake?: (on: boolean) => void
+  wait: (ms: number) => Promise<void>
+  log: (...said: unknown[]) => void
+}
+
+interface Sermon {
+  id: string
+  title: string
+  from: 'youtube' | 'drive' | 'file'
+  link: string | null
+  ask: string
+  file: { name: string; size: number } | null
+  needsPicture: boolean
+}
+
+type Stage = 'getting' | 'listening' | 'finding' | 'making'
+
+/** The page stopped this sermon, or gave it to another computer. */
+class LetGo extends Error {}
+/** The page doesn't know this computer any more. */
+class Disconnected extends Error {}
+/** The page said no, in words of its own. */
+class Refused extends Error {}
+/** The page couldn't be reached. */
+class Offline extends Error {}
+
+const SECOND = 1000
+const MINUTE = 60 * SECOND
+/** The page counts a computer as gone after ten minutes; until a little before that, a dropped connection is waited out. */
+const WAIT_OUT_MS = 8 * MINUTE
+/** The page counts a sermon as quiet after three. */
+const HEARTBEAT_MS = 45 * SECOND
+const SAY_EVERY_MS = 4 * SECOND
+const LEARN_EVERY_MS = 6 * 60 * MINUTE
+/** A sermon that didn't work out keeps its files here this long, for another try. */
+const KEEP_MS = 3 * 24 * 60 * MINUTE
+
+/** Each stage's share of the bar. Hearing an hour of words is most of the wait; the clips are most of the rest. */
+const SHARE: Record<Stage, [number, number]> = { getting: [0, 0.12], listening: [0.12, 0.5], finding: [0.5, 0.58], making: [0.58, 1] }
+
+/** The churches' pages Cutalong connects to. A link can be put anywhere by anyone, so each one is named here. */
+const PAGES = ['tlcmedia.cutalong.io']
+
+/**
+ * The page and code in a link that opened Cutalong; null for any other link. Only the pages above are ever
+ * connected to, whatever a link says; `local` lets a copy being worked on use this computer.
+ */
+export function siteLink(link: string, local = false): { origin: string; code: string } | null {
+  try {
+    const url = new URL(link)
+    if (url.protocol !== 'cutalong:' || url.hostname !== 'clips') return null
+    const site = new URL(url.searchParams.get('site') ?? '')
+    const ours = site.protocol === 'https:' && !site.port && PAGES.includes(site.hostname)
+    const here = local && site.protocol === 'http:' && site.hostname === 'localhost'
+    const code = url.searchParams.get('code') ?? ''
+    return (ours || here) && /^[\w-]{20,100}$/.test(code) ? { origin: site.origin, code } : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A sermon's link, if it's a YouTube video or a file in Google Drive written the way the page writes them. The page
+ * checks too; this is the computer that would open whatever it was handed.
+ */
+export function videoLink(link: string | null): string {
+  if (link && /^https:\/\/(www\.youtube\.com\/watch\?v=[\w-]{11}|drive\.google\.com\/file\/d\/[\w-]{10,100}\/view)$/.test(link)) return link
+  throw new Refused('That isn’t a link to a YouTube video or to a video in Google Drive.')
+}
+
+/** Something a person can act on, for the reasons that come from the computer rather than from a sentence of ours. */
+export function plainReason(err: unknown): string {
+  const code = (err as { code?: string } | null)?.code
+  const said = err instanceof Error ? err.message : ''
+  if (code === 'ENOSPC' || /no space left|ENOSPC/i.test(said)) return 'The computer Cutalong is on has run out of space.'
+  // A sentence of ours is passed on; what a tool or the system printed (a path, a code) means nothing on a church's page.
+  const ours = !code && said.trim() && !/[\\/][\w.-]+[\\/]|\b(spawn|exited with|E[A-Z]{4,})\b/.test(said)
+  return ours ? said.trim().slice(0, 280) : 'Something went wrong on the computer Cutalong is on.'
+}
+
+export function sermons(tools: SermonTools): {
+  /** A link that opened Cutalong: connects to its page if it's one, and asks it for work at once. */
+  opened: (link: string, local?: boolean) => Promise<boolean>
+  /** Asks for work now, and from here on. */
+  wake: () => Promise<void>
+  stop: () => void
+} {
+  let every = 30 * SECOND
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let running: Promise<void> | null = null
+  let stopped = false
+  let learnedAt = 0
+
+  // ---------- The page ----------
+
+  async function call<T>(site: Site | { origin: string }, method: string, path: string, given: { json?: unknown; body?: Buffer; type?: string; once?: boolean } = {}): Promise<T & { ok: true }> {
+    const began = Date.now()
+    for (let tries = 1; ; tries++) {
+      let res: Response | null = null
+      let answer: { ok?: boolean; error?: string; message?: string } | null = null
+      try {
+        res = await tools.fetch(site.origin + path, {
+          method,
+          headers: {
+            ...('token' in site ? { Authorization: `Bearer ${site.token}` } : {}),
+            ...(given.json !== undefined ? { 'Content-Type': 'application/json' } : given.type ? { 'Content-Type': given.type } : {})
+          },
+          body: given.json !== undefined ? JSON.stringify(given.json) : given.body ? new Uint8Array(given.body) : undefined,
+          signal: AbortSignal.timeout(5 * MINUTE)
+        })
+        answer = await res.json()
+      } catch {
+        // No answer, or half of one.
+      }
+      if (res && answer?.ok) return answer as T & { ok: true }
+      if (res?.status === 401) throw new Disconnected(answer?.message)
+      if (res?.status === 410) throw new LetGo(answer?.message)
+      if (res && answer?.message && res.status < 500 && res.status !== 429) throw new Refused(answer.message)
+      const wait = Math.min(30, 2 ** tries) * SECOND
+      if (given.once || Date.now() - began + wait > WAIT_OUT_MS) throw new Offline('The page couldn’t be reached.')
+      await tools.wait(wait)
+    }
+  }
+
+  /** The sermon's own file, picked up where it stopped if the connection drops. */
+  async function fetchFile(site: Site, sermon: Sermon, path: string, progress: (fraction: number) => void): Promise<void> {
+    const size = (sermon.file as { size: number }).size
+    const began = Date.now()
+    let last = -1
+    let idle = 0
+    for (;;) {
+      let had = await fs.stat(path).then((s) => s.size, () => 0)
+      if (had === size) return
+      if (had > size) {
+        await fs.rm(path, { force: true })
+        had = 0
+      }
+      idle = had > last ? 0 : idle + 1
+      last = had
+      if (idle > 12) throw new Offline(`The page couldn’t be reached for ${Math.round((Date.now() - began) / MINUTE)} minutes.`)
+      if (idle) await tools.wait(Math.min(30, 2 ** idle) * SECOND)
+      const res = await tools
+        .fetch(`${site.origin}/api/computer/sermons/${sermon.id}/file`, { headers: { Authorization: `Bearer ${site.token}`, Range: `bytes=${had}-` } })
+        .catch(() => null)
+      if (res?.status === 401) throw new Disconnected()
+      if (res?.status === 410) throw new LetGo()
+      if (!res?.ok || !res.body) continue
+      // Not the part asked for: the whole of it again.
+      if (res.status !== 206) had = 0
+      const count = new Transform({
+        transform(chunk: Buffer, _enc, done) {
+          had += chunk.length
+          progress(had / size)
+          done(null, chunk)
+        }
+      })
+      try {
+        await pipeline(Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]), count, createWriteStream(path, { flags: res.status === 206 ? 'a' : 'w' }))
+      } catch (err) {
+        if ((err as { code?: string }).code === 'ENOSPC') throw err
+      }
+    }
+  }
+
+  // ---------- One sermon ----------
+
+  async function clip(site: Site, sermon: Sermon): Promise<void> {
+    const dir = join(tools.dir, sermon.id.replace(/[^\w-]/g, ''))
+    await fs.mkdir(dir, { recursive: true })
+    const base = `/api/computer/sermons/${sermon.id}`
+
+    // How it's going, said when it changes and at least every so often, so the page knows it's still being made.
+    let now: { stage: Stage; n?: number; of?: number; percent: number; title?: string } = { stage: 'getting', percent: 0 }
+    let saidAt = 0
+    let gone: Error | null = null
+    const send = (): void => {
+      saidAt = Date.now()
+      call(site, 'POST', `${base}/progress`, { json: now, once: true }).catch((err) => {
+        if (err instanceof LetGo || err instanceof Disconnected) gone = err
+      })
+    }
+    const say = (stage: Stage, fraction: number, more: { n?: number; of?: number; title?: string } = {}): void => {
+      const [from, to] = SHARE[stage]
+      const turned = stage !== now.stage || more.n !== now.n
+      now = { ...now, n: undefined, of: undefined, stage, percent: Math.max(now.percent, from + (to - from) * Math.min(1, Math.max(0, fraction))), ...more }
+      if (turned || Date.now() - saidAt > SAY_EVERY_MS) send()
+    }
+    const still = (): void => {
+      if (gone) throw gone
+    }
+    const heart = setInterval(send, HEARTBEAT_MS)
+    tools.awake?.(true)
+    try {
+      // The video.
+      const at = join(dir, 'video.json')
+      let video = await fs.readFile(at, 'utf8').then((s) => JSON.parse(s) as { path: string; title: string }, () => null)
+      if (!video || !(await fs.stat(video.path).catch(() => null))) {
+        send()
+        if (sermon.file) {
+          video = { path: join(dir, `sermon${/\.\w{2,4}$/.exec(basename(sermon.file.name))?.[0] ?? '.mp4'}`), title: sermon.title }
+          await fetchFile(site, sermon, video.path, (f) => say('getting', f))
+        } else video = await tools.download(videoLink(sermon.link), dir, (f) => say('getting', f))
+        await fs.writeFile(at, JSON.stringify(video))
+      }
+      still()
+      const { path, title } = video
+      const lengthSec = await tools.length(path)
+      say('listening', 0, { title })
+      if (sermon.needsPicture) {
+        // A third of the way in is somebody preaching more often than the start is.
+        const picture = await tools.still(path, lengthSec / 3, 640).catch(() => null)
+        if (picture) await call(site, 'PUT', `${base}/thumb`, { body: picture, type: 'image/jpeg' })
+      }
+
+      // The moments, once: a second try, or Cutalong closed and opened again, makes the ones already picked.
+      const kept = join(dir, 'picks.json')
+      let picks = await fs.readFile(kept, 'utf8').then((s) => JSON.parse(s) as Picked[], () => null)
+      if (!picks) {
+        await learn(site).catch(() => undefined)
+        picks = await tools.find(path, site, (stage, f) => say(stage, f))
+        if (!picks.length) throw new Refused('No moment in it stood on its own as a clip.')
+        await fs.writeFile(`${kept}.tmp`, JSON.stringify(picks))
+        await fs.rename(`${kept}.tmp`, kept)
+      }
+
+      // Each clip, sent as soon as it's made.
+      const of = picks.length
+      for (const [k, pick] of picks.entries()) {
+        still()
+        const step = (f: number): void => say('making', (k + f) / of, { n: k + 1, of })
+        step(0)
+        const file = join(dir, `clip-${k + 1}.json`)
+        let made = await fs.readFile(file, 'utf8').then((s) => JSON.parse(s) as Made, () => null)
+        if (!made || !(await fs.stat(made.path).catch(() => null))) {
+          made = await tools.render(pick, join(dir, `clip-${k + 1}`), (f) => step(f * 0.8))
+          await fs.writeFile(file, JSON.stringify(made))
+        }
+        still()
+        const item = await sendClip(site, base, `${pick.title}.mp4`, k + 1, made, (f) => step(0.8 + f * 0.2))
+        const { doc: _doc, title: named, ...why } = pick
+        await tools.learn
+          .save({
+            v: 1, item, profile: 'church', recording: title, title: named, durationSec: made.durationSec,
+            pick: { ...why, version: tools.version }, madeAt: new Date().toISOString(), answer: null
+          })
+          .catch((err) => tools.log('could not keep a pick to learn from:', err))
+      }
+      await call(site, 'POST', `${base}/done`, { json: {} })
+      await fs.rm(dir, { recursive: true, force: true })
+    } catch (err) {
+      const why = gone ?? err
+      if (why instanceof LetGo) {
+        await fs.rm(dir, { recursive: true, force: true })
+        return
+      }
+      if (why instanceof Disconnected || why instanceof Offline) throw why
+      tools.log('a sermon did not work out:', why)
+      await call(site, 'POST', `${base}/failed`, { json: { why: plainReason(why) } }).catch((e) => {
+        if (!(e instanceof LetGo)) throw e
+      })
+    } finally {
+      clearInterval(heart)
+      tools.awake?.(false)
+    }
+  }
+
+  async function sendClip(site: Site, base: string, name: string, position: number, made: Made, progress: (f: number) => void): Promise<string> {
+    const { size } = await fs.stat(made.path)
+    const up = await call<{ id: string; partSize: number; parts: number }>(site, 'POST', `${base}/clips`, { json: { name, size, position } })
+    // A second in: past anything that fades up, with the first words on screen.
+    const at = Math.min(1, made.durationSec / 3)
+    await call(site, 'PUT', `/api/uploads/${up.id}/view`, { body: await tools.still(made.path, at, 1800), type: 'image/jpeg' })
+    await call(site, 'PUT', `/api/uploads/${up.id}/thumb`, { body: await tools.still(made.path, at, 400), type: 'image/jpeg' })
+    const parts: { n: number; etag: string }[] = []
+    const file = await fs.open(made.path)
+    try {
+      for (let n = 1; n <= up.parts; n++) {
+        const part = Buffer.alloc(Math.min(up.partSize, size - (n - 1) * up.partSize))
+        await file.read(part, 0, part.length, (n - 1) * up.partSize)
+        const { etag } = await call<{ etag: string }>(site, 'PUT', `/api/uploads/${up.id}/part/${n}`, { body: part })
+        parts.push({ n, etag })
+        progress(n / up.parts)
+      }
+    } finally {
+      await file.close()
+    }
+    const done = await call<{ itemId: string }>(site, 'POST', `/api/uploads/${up.id}/done`, {
+      json: { parts, width: made.width, height: made.height, duration: made.durationSec }
+    })
+    return done.itemId
+  }
+
+  // ---------- What came back ----------
+
+  async function learn(site: Site): Promise<void> {
+    learnedAt = Date.now()
+    const { clips } = await call<{ clips: Heard[] }>(site, 'GET', '/api/computer/answers', { once: true })
+    await tools.learn.answers(clips)
+  }
+
+  /** Files of sermons nobody tried again. */
+  async function tidy(): Promise<void> {
+    for (const name of await fs.readdir(tools.dir).catch(() => [] as string[])) {
+      const path = join(tools.dir, name)
+      const stat = await fs.stat(path).catch(() => null)
+      if (stat && Date.now() - stat.mtimeMs > KEEP_MS) await fs.rm(path, { recursive: true, force: true })
+    }
+  }
+
+  // ---------- Asking ----------
+
+  async function work(): Promise<void> {
+    for (;;) {
+      const site = tools.site.read()
+      if (!site || stopped) return
+      try {
+        const next = await call<{ sermon: Sermon | null; every: number }>(site, 'POST', '/api/computer/next', {
+          json: { version: tools.version, name: await tools.name() }, once: true
+        })
+        every = Math.max(10, next.every || 30) * SECOND
+        if (next.sermon) {
+          await clip(site, next.sermon)
+          continue
+        }
+        if (Date.now() - learnedAt > LEARN_EVERY_MS) {
+          await learn(site)
+          await tidy()
+        }
+      } catch (err) {
+        // Let go of from the page's Settings: it's connected again the next time the page opens Cutalong.
+        if (err instanceof Disconnected) tools.site.save(null)
+        else if (!(err instanceof Offline)) tools.log('asking for a sermon failed:', err)
+      }
+      return
+    }
+  }
+
+  function wake(): Promise<void> {
+    if (timer) clearTimeout(timer)
+    timer = null
+    running ??= work().finally(() => {
+      running = null
+      if (!stopped && tools.site.read()) timer = setTimeout(() => void wake(), every)
+    })
+    return running
+  }
+
+  async function opened(link: string, local = false): Promise<boolean> {
+    const to = siteLink(link, local)
+    if (!to) return false
+    const site = tools.site.read()
+    // Connected already: the code is left to run out.
+    const known = site?.origin === to.origin && (await call(site, 'GET', '/api/computer/answers', { once: true }).then(() => true, (err) => !(err instanceof Disconnected)))
+    if (!known) {
+      const { token } = await call<{ token: string }>({ origin: to.origin }, 'POST', '/api/computer/connect', {
+        json: { code: to.code, name: await tools.name(), version: tools.version }
+      })
+      tools.site.save({ origin: to.origin, token })
+    }
+    await running?.catch(() => undefined)
+    void wake()
+    return true
+  }
+
+  return {
+    opened,
+    wake,
+    stop: () => {
+      stopped = true
+      if (timer) clearTimeout(timer)
+    }
+  }
+}

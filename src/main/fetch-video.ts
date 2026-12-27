@@ -33,14 +33,16 @@ export async function fetchVideo(
    */
   range?: { startSec: number; endSec: number },
   /** A browser whose sign-in yt-dlp may use, for videos that need one. */
-  signInFrom?: string | null
+  signInFrom?: string | null,
+  /** A folder to put it in, instead of the person's own downloads. */
+  into?: string
 ): Promise<FetchedVideo> {
   const bin = YTDLP_PATH()
   if (!existsSync(bin)) {
     throw new Error(`yt-dlp is missing from this build. Run ${helperScript('fetch-ytdlp')}.`)
   }
 
-  const dir = join(app.getPath('videos'), 'Cutalong', 'Downloads')
+  const dir = into ?? join(app.getPath('videos'), 'Cutalong', 'Downloads')
   await fs.mkdir(dir, { recursive: true })
 
   return new Promise<FetchedVideo>((resolve, reject) => {
@@ -81,6 +83,8 @@ export async function fetchVideo(
       'before_dl:CHANNEL %(uploader_id)s',
       '-o',
       join(dir, '%(title).120B [%(id)s].%(ext)s'),
+      // A link is never read as an option, whatever it starts with.
+      '--',
       url
     ]
     const child = spawn(bin, args, { env: YTDLP_ENV })

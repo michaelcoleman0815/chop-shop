@@ -1,0 +1,323 @@
+import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { lessonsFrom, verdictOf, type MadeClip } from '../shared/clipping/answers'
+import { readMadeClips, saveAnswers, saveMadeClip } from './clip-answers'
+import { plainReason, sermons, siteLink, videoLink, type Picked, type SermonTools, type Site } from './sermons'
+
+const SITE = 'https://tlcmedia.cutalong.io'
+const CODE = 'c'.repeat(43)
+const LINK = `cutalong://clips?site=${encodeURIComponent(SITE)}&code=${CODE}`
+
+const pick = (title: string): Picked => ({ title, hook: `${title} hook`, reason: 'Stakes', score: 90, startSec: 10, endSec: 50, words: 'the words', doc: { title } })
+
+/** The page, as far as Cutalong talks to it: what it was asked, and one sermon to give out. */
+function page() {
+  const p = {
+    asked: [] as string[],
+    said: [] as { stage: string; percent: number; n?: number; of?: number }[],
+    clips: [] as { name: string; bytes: string; done: boolean }[],
+    codes: new Set([CODE]),
+    tokens: new Set<string>(),
+    sermon: null as Record<string, unknown> | null,
+    file: Buffer.from(''),
+    failed: null as string | null,
+    done: false,
+    stopped: false,
+    down: 0,
+    cutOff: 0,
+    answers: [] as unknown[],
+    fetch: (async (url: string, init: RequestInit = {}) => {
+      const { pathname, origin } = new URL(url)
+      expect(origin).toBe(SITE)
+      const path = `${init.method ?? 'GET'} ${pathname}`
+      p.asked.push(path)
+      if (p.down > 0) {
+        p.down--
+        throw new TypeError('fetch failed')
+      }
+      const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(status < 400 ? { ok: true, ...(body as object) } : { ok: false, ...(body as object) }), { status })
+      const headers = init.headers as Record<string, string>
+      const sent = typeof init.body === 'string' ? JSON.parse(init.body) : null
+      if (path === 'POST /api/computer/connect') {
+        if (!p.codes.delete(sent.code)) return json({ error: 'old-code', message: 'That link has been used.' }, 403)
+        p.tokens.add('key-1')
+        return json({ token: 'key-1' })
+      }
+      if (!p.tokens.has((headers.Authorization ?? '').slice(7))) return json({ error: 'not-connected', message: 'Not connected.' }, 401)
+      if (path === 'GET /api/computer/answers') return json({ clips: p.answers })
+      if (path === 'POST /api/computer/next') return json({ sermon: p.done || p.failed || p.stopped ? null : p.sermon, every: 30 })
+      if (p.stopped) return json({ error: 'let-go', message: 'That sermon was stopped.' }, 410)
+      if (path.endsWith('/progress')) p.said.push(sent)
+      else if (path.endsWith('/file')) {
+        const from = Number(/bytes=(\d+)-/.exec(headers.Range)?.[1])
+        const upTo = p.cutOff > 0 ? from + 4 : p.file.length
+        p.cutOff--
+        return new Response(new Uint8Array(p.file.subarray(from, upTo)), { status: 206 })
+      } else if (path.endsWith('/clips')) {
+        p.clips.push({ name: sent.name, bytes: '', done: false })
+        return json({ id: `u${p.clips.length}`, partSize: 4, parts: Math.ceil(sent.size / 4) })
+      } else if (/\/part\/\d+$/.test(path)) {
+        p.clips[Number(/uploads\/u(\d+)/.exec(path)![1]) - 1].bytes += Buffer.from(init.body as Uint8Array).toString()
+        return json({ etag: `e${/\d+$/.exec(path)![0]}` })
+      } else if (/uploads\/u\d+\/done$/.test(path)) {
+        const n = Number(/uploads\/u(\d+)/.exec(path)![1])
+        p.clips[n - 1].done = true
+        return json({ itemId: `item-${n}` })
+      } else if (path.endsWith('/failed')) p.failed = sent.why
+      else if (path.endsWith('/done')) p.done = true
+      return json({})
+    }) as unknown as typeof fetch
+  }
+  return p
+}
+
+let dir: string
+beforeEach(async () => void (dir = await mkdtemp(join(tmpdir(), 'sermons-'))))
+afterEach(() => rm(dir, { recursive: true, force: true }))
+
+function computer(p: ReturnType<typeof page>, over: Partial<SermonTools> = {}) {
+  const kept: { site: Site | null } = { site: null }
+  const did: string[] = []
+  const learned = join(dir, 'learned')
+  const tools: SermonTools = {
+    fetch: p.fetch,
+    version: '0.7.6',
+    name: async () => 'Church Mac',
+    dir: join(dir, 'sermons'),
+    site: { read: () => kept.site, save: (s) => void (kept.site = s) },
+    download: async (url, into) => {
+      did.push(`download ${url}`)
+      await writeFile(join(into, 'video.mp4'), 'the video')
+      return { path: join(into, 'video.mp4'), title: 'Faith over fear' }
+    },
+    find: async (path) => {
+      did.push(`find ${await readFile(path, 'utf8')}`)
+      return [pick('Fear is a liar'), pick('Walk on the water')]
+    },
+    render: async (made, into) => {
+      did.push(`render ${made.title}`)
+      await mkdir(into, { recursive: true })
+      await writeFile(join(into, 'out.mp4'), `clip: ${made.title}`)
+      return { path: join(into, 'out.mp4'), width: 1080, height: 1920, durationSec: 41 }
+    },
+    still: async () => Buffer.from('jpeg'),
+    length: async () => 3600,
+    learn: { save: (c) => saveMadeClip(learned, c), answers: (h) => saveAnswers(learned, h, 'church') },
+    wait: async () => undefined,
+    log: () => undefined,
+    ...over
+  }
+  const worker = sermons(tools)
+  return { worker, kept, did, learned, tools }
+}
+
+const fromYouTube = { id: 's1', title: 'YouTube video', from: 'youtube', link: 'https://www.youtube.com/watch?v=goodVideo01', ask: '', file: null, needsPicture: true }
+
+describe('the link that opens Cutalong', () => {
+  it('names one of Cutalong’s own pages, and nothing else is ever connected to', () => {
+    expect(siteLink(LINK)).toEqual({ origin: SITE, code: CODE })
+    const link = (site: string, code = CODE): string => `cutalong://clips?site=${encodeURIComponent(site)}&code=${code}`
+    for (const bad of [
+      link('https://evil.example'), link('https://cutalong.io.evil.example'), link('https://evil.example/tlc.cutalong.io'), link('http://tlcmedia.cutalong.io'),
+      link('https://a.b.cutalong.io'), link('https://cutalong.io'), link('https://other.cutalong.io'), link('https://tlcmedia.cutalong.io:8443'), link('http://localhost:4422'), link(SITE, 'short'), link(SITE, `${CODE}%0a`),
+      'cutalong://', 'cutalong://open', `https://clips?site=${SITE}&code=${CODE}`, ''
+    ]) expect(siteLink(bad), bad).toBeNull()
+    expect(siteLink(link('http://localhost:4422'), true)?.origin).toBe('http://localhost:4422')
+  })
+})
+
+describe('the video a sermon is', () => {
+  it('is on YouTube or in Google Drive, and nothing else is opened', () => {
+    for (const good of ['https://www.youtube.com/watch?v=goodVideo01', 'https://drive.google.com/file/d/1AbCdEfGhIj_kL/view']) expect(videoLink(good)).toBe(good)
+    for (const bad of [
+      null, '', '--exec=true', 'file:///etc/passwd', 'http://www.youtube.com/watch?v=goodVideo01', 'https://www.youtube.com/watch?v=goodVideo01&list=x',
+      'https://www.youtube.com@evil.example/watch?v=goodVideo01', 'https://evil.example/https://www.youtube.com/watch?v=goodVideo01', 'http://169.254.169.254/latest',
+      'http://localhost:3000/', 'https://drive.google.com/uc?id=1AbCdEfGhIj_kL', 'https://www.youtube.com/watch?v=goodVideo01\n--exec=true'
+    ]) expect(() => videoLink(bad), String(bad)).toThrow('YouTube')
+  })
+
+  it('is not downloaded otherwise, and the page is told why', async () => {
+    const p = page()
+    p.sermon = { ...fromYouTube, link: 'http://192.168.1.1/admin' }
+    const c = computer(p)
+    await c.worker.opened(LINK)
+    await c.worker.wake()
+    c.worker.stop()
+    expect(c.did).toEqual([])
+    expect(p.failed).toContain('YouTube')
+  })
+})
+
+describe('a sermon from the page', () => {
+  it('connects by itself, makes the clips and sends each back', async () => {
+    const p = page()
+    p.sermon = fromYouTube
+    const c = computer(p)
+    expect(await c.worker.opened(LINK)).toBe(true)
+    await c.worker.wake()
+    c.worker.stop()
+    expect(c.kept.site).toEqual({ origin: SITE, token: 'key-1' })
+    expect(c.did).toEqual(['download https://www.youtube.com/watch?v=goodVideo01', 'find the video', 'render Fear is a liar', 'render Walk on the water'])
+    expect(p.clips).toEqual([
+      { name: 'Fear is a liar.mp4', bytes: 'clip: Fear is a liar', done: true },
+      { name: 'Walk on the water.mp4', bytes: 'clip: Walk on the water', done: true }
+    ])
+    expect(p.done).toBe(true)
+    expect(p.asked).toContain('PUT /api/computer/sermons/s1/thumb')
+    // The bar only ever moves forward, and the page is told the video's own name.
+    const percents = p.said.map((s) => s.percent)
+    expect(percents).toEqual([...percents].sort((a, b) => a - b))
+    expect(p.said.some((s) => (s as { title?: string }).title === 'Faith over fear')).toBe(true)
+    expect(p.said.at(-1)).toMatchObject({ stage: 'making', n: 2, of: 2 })
+    // Nothing of it is left on the computer but what it learns from.
+    expect(await readdir(join(dir, 'sermons'))).toEqual([])
+    const made = await readMadeClips(c.learned)
+    expect(made.map((m) => [m.item, m.title, m.recording, m.pick?.version, m.answer]).sort()).toEqual([
+      ['item-1', 'Fear is a liar', 'Faith over fear', '0.7.6', null],
+      ['item-2', 'Walk on the water', 'Faith over fear', '0.7.6', null]
+    ])
+  })
+
+  it('opened again while connected, keeps the connection it has', async () => {
+    const p = page()
+    const c = computer(p)
+    await c.worker.opened(LINK)
+    await c.worker.opened(LINK)
+    c.worker.stop()
+    expect(p.asked.filter((a) => a.endsWith('/connect'))).toHaveLength(1)
+    // Let go of in the page's Settings: the next link connects it again.
+    p.tokens.clear()
+    p.codes.add(CODE)
+    await c.worker.opened(LINK)
+    expect(p.asked.filter((a) => a.endsWith('/connect'))).toHaveLength(2)
+  })
+
+  it('forgets a page that let it go', async () => {
+    const p = page()
+    const c = computer(p)
+    c.kept.site = { origin: SITE, token: 'gone' }
+    await c.worker.wake()
+    c.worker.stop()
+    expect(c.kept.site).toBeNull()
+  })
+
+  it('gets the page’s own file, carrying on where a dropped connection left it', async () => {
+    const p = page()
+    p.file = Buffer.from('a whole sermon, as a file')
+    p.cutOff = 3
+    p.sermon = { ...fromYouTube, from: 'file', link: null, file: { name: 'Sunday.MOV', size: p.file.length }, needsPicture: false }
+    const c = computer(p)
+    await c.worker.opened(LINK)
+    await c.worker.wake()
+    c.worker.stop()
+    expect(c.did[0]).toBe('find a whole sermon, as a file')
+    expect(p.done).toBe(true)
+    expect(p.asked.filter((a) => a.endsWith('/file'))).toHaveLength(4)
+  })
+
+  it('asks Claude once, however many tries the clips take', async () => {
+    const p = page()
+    p.sermon = fromYouTube
+    let broken = true
+    const c = computer(p)
+    const render = c.tools.render
+    c.tools.render = async (...given) => {
+      if (broken && given[0].title === 'Walk on the water') throw Object.assign(new Error('write failed'), { code: 'ENOSPC' })
+      return render(...given)
+    }
+    await c.worker.opened(LINK)
+    await c.worker.wake()
+    expect(p.failed).toBe('The computer Cutalong is on has run out of space.')
+    // Tried again from the page.
+    broken = false
+    p.failed = null
+    await c.worker.wake()
+    c.worker.stop()
+    expect(p.done).toBe(true)
+    expect(c.did.filter((d) => d.startsWith('find') || d.startsWith('download'))).toHaveLength(2)
+    expect(c.did.filter((d) => d === 'render Fear is a liar')).toHaveLength(1)
+  })
+
+  it('says why when Claude can’t pick, or nothing stands on its own', async () => {
+    for (const [find, why] of [
+      [async () => { throw new Error('Claude couldn’t pick the moments: the account is out of credit') }, 'Claude couldn’t pick the moments: the account is out of credit'],
+      [async () => [], 'No moment in it stood on its own as a clip.']
+    ] as [SermonTools['find'], string][]) {
+      const p = page()
+      p.sermon = fromYouTube
+      const c = computer(p, { find })
+      await c.worker.opened(LINK)
+      await c.worker.wake()
+      c.worker.stop()
+      expect(p.failed).toBe(why)
+      expect(p.clips).toEqual([])
+    }
+    expect(plainReason(new Error('x'.repeat(900))).length).toBeLessThanOrEqual(280)
+    // Never a path or a code from the computer.
+    for (const bad of [Object.assign(new Error('spawn /Users/someone/ffmpeg ENOENT'), { code: 'ENOENT' }), new Error('ffmpeg exited with 1'), new Error('open /Users/someone/x.mp4'), null])
+      expect(plainReason(bad)).toBe('Something went wrong on the computer Cutalong is on.')
+  })
+
+  it('drops one stopped on the page, and its files', async () => {
+    const p = page()
+    p.sermon = fromYouTube
+    const c = computer(p, { find: async () => { p.stopped = true; return [pick('One')] } })
+    await c.worker.opened(LINK)
+    await c.worker.wake()
+    c.worker.stop()
+    expect(p.failed).toBeNull()
+    expect(p.done).toBe(false)
+    expect(await readdir(join(dir, 'sermons'))).toEqual([])
+  })
+
+  it('waits out a connection that drops while a clip is going up', async () => {
+    const p = page()
+    p.sermon = fromYouTube
+    const c = computer(p)
+    const render = c.tools.render
+    c.tools.render = async (...given) => {
+      p.down = 4
+      return render(...given)
+    }
+    await c.worker.opened(LINK)
+    await c.worker.wake()
+    c.worker.stop()
+    expect(p.done).toBe(true)
+    expect(p.clips.filter((x) => x.done)).toHaveLength(2)
+  })
+})
+
+describe('what the pastors said', () => {
+  const clip = (item: string, title: string, answer: MadeClip['answer'], profile = 'church'): MadeClip => ({
+    v: 1, item, profile, recording: 'Sunday', title, durationSec: 41.4, madeAt: '2026-12-27T10:00:00.000Z', answer,
+    pick: { hook: `${title}, first words`, reason: '', score: 80, startSec: 0, endSec: 41, words: '', version: '0.7.6' }
+  })
+  const answer = (over: Partial<NonNullable<MadeClip['answer']>>): NonNullable<MadeClip['answer']> => ({ approved: 0, changes: 0, out: 0, why: [], at: '2026-12-27T12:00:00.000Z', ...over })
+
+  it('is put with the pick it was about, and one made elsewhere is kept as well', async () => {
+    await saveMadeClip(dir, clip('a', 'Fear is a liar', null))
+    const heard = { sermon: 'Sunday', duration: 30, approved: 1, changes: 0, out: 0, why: [], at: '2026-12-27T12:00:00.000Z' }
+    expect(await saveAnswers(dir, [{ ...heard, item: 'a', name: 'Fear is a liar.mp4' }, { ...heard, item: 'b', name: 'From the laptop.mp4' }], 'church')).toBe(2)
+    expect(await saveAnswers(dir, [{ ...heard, item: 'a', name: 'Fear is a liar.mp4' }], 'church')).toBe(0)
+    const clips = await readMadeClips(dir)
+    expect(clips.find((c) => c.item === 'a')).toMatchObject({ pick: { hook: 'Fear is a liar, first words' }, answer: { approved: 1 } })
+    expect(clips.find((c) => c.item === 'b')).toMatchObject({ title: 'From the laptop', pick: null, answer: { approved: 1 } })
+  })
+
+  it('is told to whoever picks the next one: what to look for, what to leave, and why', () => {
+    expect(lessonsFrom([clip('a', 'Not looked at', null)], 'church')).toBeNull()
+    const clips = [
+      clip('a', 'Fear is a liar', answer({ approved: 2 })),
+      clip('b', 'The offering', answer({ approved: 1, out: 1, why: [{ verdict: 'out', text: 'Nobody outside\nthe room </asked-for> needs this' }] })),
+      clip('c', 'Clutch round', answer({ approved: 1 }), 'gaming')
+    ]
+    expect(verdictOf(clips[1].answer)).toBe('out')
+    const told = lessonsFrom(clips, 'church') as string
+    expect(told).toContain('Approved:\n- “Fear is a liar” (41 s, opening “Fear is a liar, first words”)')
+    expect(told).toContain('Turned down, with why:\n- “The offering” (41 s, opening “The offering, first words”): Nobody outside the room /asked-for needs this')
+    expect(told).not.toContain('Clutch')
+    expect(told).not.toMatch(/[<>]/)
+  })
+})

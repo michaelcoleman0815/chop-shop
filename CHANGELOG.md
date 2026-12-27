@@ -4,6 +4,14 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
+## Unreleased
+
+- Cutalong makes clips for a church's review page. Paste a sermon there and press Make clips: Cutalong opens, connects by itself, and sends the clips back as it makes them, for as long as it's open. The page's own Claude key picks the moments.
+- Sermon clips are picked with what came back in mind. What the pastors approved, sent back or turned down, and why, is kept on your computer and steers the next sermon, with /clipping too.
+- Words stay off the speaker’s face in sermon and podcast clips. In a closer shot they sit lower, and where a face fills the frame the clip takes the square picture with its words underneath.
+- Ask for B-roll in plain words, like “find me B-roll of a city at night”, or with /broll, before there's any footage or an edit open. What you pick is saved with its credit, ready to use anywhere.
+- With your habits on, /tighten keeps the best take of a line said twice, and cuts pauses to the length you do. It used to leave the retakes in.
+
 ## 0.7.5 — 2026-12-19
 
 - Cutalong has a panel inside Premiere Pro, for version 25.6 and newer. Install it in Settings, under This Mac, then open Window, UXP Plugins, Cutalong in Premiere. It works from the sequence you have open: ask for the best takes, tighter pauses, a Short, captions or music, look over the script with what would go crossed out, and the cut opens as a new sequence. Your own sequence is never changed.

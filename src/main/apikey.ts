@@ -1,5 +1,6 @@
 import { app, safeStorage } from 'electron'
 import { detectProvider, type Provider } from '../shared/keys'
+import { claudeVia } from './claude-via'
 import { keyFile } from './keychain'
 
 /**
@@ -22,6 +23,9 @@ export function clearApiKey(): void {
 }
 
 export function readApiKey(): string | null {
+  // Work going through somebody else's key uses that, and never the one saved here (main/claude-via).
+  const through = claudeVia()
+  if (through) return through.apiKey
   // An explicit environment key wins, which keeps CI and scripted runs simple.
   if (process.env.ANTHROPIC_API_KEY) return process.env.ANTHROPIC_API_KEY
   return anthropic.read()

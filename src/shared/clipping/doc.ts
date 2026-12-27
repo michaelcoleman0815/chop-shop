@@ -12,6 +12,7 @@ import {
   type Source
 } from '../edit/schema'
 import { describePlan } from '../presets/plan'
+import { captionStyleFor } from '../subtitles'
 import type { ClipLook, ClipProfile } from './profile'
 import { restartsIn } from './restarts'
 import type { TimedWord } from './sentences'
@@ -54,6 +55,11 @@ export interface ClipDocInput {
   music?: { path: string; durationSec?: number; lufs?: number | null; mood?: string }
   /** Its place in the set, which picks its turn among the looks its kind takes (ClipProfile.looks). */
   variant?: number
+  /**
+   * How far down the recording's picture the speaker's chin is, as a share of its height, so a look whose words
+   * would land on their face in a close shot gives way to one that keeps off it. Null where no face was found.
+   */
+  chin?: number | null
   /** The line that hooks a stranger, for a look that puts one on screen. */
   hook?: string
   /**
@@ -135,10 +141,39 @@ function clipBeats(input: ClipDocInput, words: ReturnType<typeof wordsFromTransc
   return out
 }
 
-/** A clip's turn among the looks its kind takes, by its place in the set; null for a kind with one look. */
-function turnOf(input: Pick<ClipDocInput, 'profile' | 'variant'>): ClipLook | null {
+/** Whether a look's words, in a vertical frame, start below a chin this far down the recording's picture. */
+function keepsOff(look: ClipLook, chin: number): boolean {
+  const zoom = Math.max(1, look.zoom ?? 1)
+  const inPicture = (chin - (look.zoomAt ?? 0.5) * (1 - 1 / zoom)) * zoom
+  const framed = look.box ? look.box.top + (inPicture * (1080 / look.box.aspect)) / 1920 : inPicture
+  const spec = { ...DEFAULT_CAPTIONS, ...look.captions }
+  const style = captionStyleFor(spec, 1080, null, 1920)
+  const lines = Math.ceil(spec.wordsPerScreen / 3)
+  const top = style.positionFrac - (lines * style.fontSizePx * (style.keyScale ?? 1) * 1.25) / 1920
+  // Under a box the words are off the picture altogether.
+  const under = look.box ? look.box.top + 1080 / look.box.aspect / 1920 : 1
+  return top >= Math.min(framed, under - 0.02)
+}
+
+/**
+ * A clip's turn among the looks its kind takes, by its place in the set; null for a kind with one look. A look
+ * whose words would cover the speaker's face sets them on the chest where that clears it, and otherwise the next
+ * look that keeps off it takes the turn: a close shot fills the frame down to where the big single words go.
+ */
+function turnOf(input: Pick<ClipDocInput, 'profile' | 'variant' | 'chin'>): ClipLook | null {
   const looks = input.profile.looks ?? []
-  return looks.length > 0 ? looks[(((input.variant ?? 0) % looks.length) + looks.length) % looks.length] : null
+  if (looks.length === 0) return null
+  const at = (k: number): ClipLook => looks[((k % looks.length) + looks.length) % looks.length]
+  const own = at(input.variant ?? 0)
+  const chin = input.chin
+  if (chin === null || chin === undefined) return own
+  for (let k = 0; k < looks.length; k++) {
+    const look = at((input.variant ?? 0) + k)
+    const lower: ClipLook = { ...look, captions: { ...look.captions, position: 'chest' } }
+    if (keepsOff(look, chin)) return look
+    if (look.captions.position === 'middle' && keepsOff(lower, chin)) return lower
+  }
+  return own
 }
 
 /** How each caption look reads, in plain words. */

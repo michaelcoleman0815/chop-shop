@@ -1,0 +1,157 @@
+import { execFile, spawn } from 'child_process'
+import { app, powerSaveBlocker, safeStorage } from 'electron'
+import { hostname } from 'os'
+import { join } from 'path'
+import { currentCut } from '../shared/edit/doc'
+import { resolveCut } from '../shared/edit/resolve'
+import { explain } from './assets'
+import { withClaudeVia } from './claude-via'
+import { saveAnswers, saveMadeClip } from './clip-answers'
+import { defaultTools, findClips, madeClipsDir } from './clipping'
+import { renderEdit } from './cut-work'
+import { macWork } from './cutalong'
+import { fetchVideo } from './fetch-video'
+import { FFMPEG_PATH, probe } from './ffmpeg'
+import { keyFile } from './keychain'
+import { claudeErrorText, MODEL } from './planner'
+import { sermons, type Picked, type SermonTools, type Site } from './sermons'
+
+/** Sermons for a church's page (main/sermons), done with this computer's own tools. */
+
+const JOB = 'Clips from this sermon.'
+
+const kept = keyFile('clips-site.key', { dir: () => app.getPath('userData'), sealer: () => safeStorage })
+
+const site = {
+  read: (): Site | null => {
+    try {
+      const s = JSON.parse(kept.read() ?? 'null') as Site | null
+      return s?.origin && s.token ? s : null
+    } catch {
+      return null
+    }
+  },
+  save: (s: Site | null): void => (s ? kept.set(JSON.stringify(s)) : kept.clear())
+}
+
+/** What the person calls this computer. */
+const computerName = (): Promise<string> =>
+  new Promise((resolve) => {
+    const plain = hostname().replace(/\.(local|lan|home)$/i, '').replace(/-/g, ' ')
+    if (process.platform !== 'darwin') return resolve(plain)
+    execFile('/usr/sbin/scutil', ['--get', 'ComputerName'], (err, out) => resolve((!err && out.trim()) || plain))
+  })
+
+const still = (path: string, atSec: number, size: number): Promise<Buffer> =>
+  new Promise((resolve, reject) => {
+    const fit = `scale='min(${size},iw)':'min(${size},ih)':force_original_aspect_ratio=decrease`
+    const child = spawn(FFMPEG_PATH, ['-nostdin', '-v', 'error', '-ss', Math.max(0, atSec).toFixed(2), '-i', path, '-frames:v', '1', '-vf', fit, '-pix_fmt', 'yuvj420p', '-q:v', '3', '-f', 'mjpeg', '-'])
+    const out: Buffer[] = []
+    child.stdout.on('data', (d: Buffer) => out.push(d))
+    child.stderr.on('data', () => undefined)
+    child.on('error', reject)
+    child.on('close', (code) => (code === 0 && out.length ? resolve(Buffer.concat(out)) : reject(new Error('No picture could be taken from the video.'))))
+  })
+
+/**
+ * With nobody's sign-in, whatever Settings lends other downloads: whoever pastes the link sees the clips, and a video
+ * only this computer's owner can open isn't theirs to hand over.
+ */
+async function download(url: string, into: string, progress: (fraction: number) => void): Promise<{ path: string; title: string }> {
+  try {
+    const { path, title } = await fetchVideo(url, (p) => progress(p / 100), undefined, null, into)
+    return { path, title }
+  } catch (err) {
+    const said = err instanceof Error ? err.message : String(err)
+    if (/drive\.google\.com/.test(url) && /access|permission|sign ?in|login|cookies|not available|unable to extract|HTTP Error 40[134]/i.test(said))
+      throw new Error('Google Drive won’t open that video. Set its sharing to “Anyone with the link”, then try again.')
+    if (/quota|too many users/i.test(said)) throw new Error('Google Drive has stopped downloads of that video for today. Choose the file itself instead.')
+    if (/sign in to confirm|not a bot|login required|cookies/i.test(said)) throw new Error('YouTube won’t hand that video over without signing in. Choose the file itself instead.')
+    throw new Error(explain(said) ?? said)
+  }
+}
+
+/** /clipping on the sermon, with the page's own key; what Claude picks, or why it couldn't, and never a guess instead. */
+async function find(path: string, at: Site, progress: (stage: 'listening' | 'finding', fraction: number) => void): Promise<Picked[]> {
+  const tools = defaultTools()
+  let why: string | null = null
+  const found = await withClaudeVia({ apiKey: at.token, baseURL: `${at.origin}/api/computer/claude` }, () =>
+    findClips(
+      { paths: [path], ask: JOB },
+      {
+        ...tools,
+        engine: async () => ({ by: 'claude', model: MODEL }),
+        suggest: async (...given) => {
+          try {
+            return await tools.suggest(...given)
+          } catch (err) {
+            why = claudeErrorText(err)
+            throw err
+          }
+        }
+      },
+      ({ stage, percent }) => {
+        if (/^(Transcribing|Listening to|Watching)/.test(stage)) progress('listening', (percent ?? 0) / 95)
+        else progress('finding', percent === null ? 0.1 : (percent - 90) / 10)
+      }
+    )
+  )
+  if (why) throw new Error(`Claude couldn’t pick the moments: ${why}`)
+  if (!found.ok) throw new Error(found.message)
+  if (found.recordings[0]?.none === 'short') throw new Error('It’s too short to make clips from.')
+  return found.clips.map((c) => {
+    const cut = currentCut(c.doc)
+    return {
+      title: c.title, hook: c.hook, reason: c.reason, score: c.score, startSec: c.startSec, endSec: c.endSec, doc: c.doc,
+      words: resolveCut(cut, c.doc.words, c.doc.sources).words.map((w) => w.text).join(' ').slice(0, 3000)
+    }
+  })
+}
+
+const render: SermonTools['render'] = async (pick, into, progress) => {
+  const host = { ...macWork, outputDir: () => into, claudeWritesUpload: () => false, apiKey: async () => null }
+  const r = await renderEdit(host, { doc: pick.doc, quality: 'final', name: pick.title }, (_stage, percent) => progress(percent / 100), (p) => p)
+  if (!r.ok) throw new Error(r.message)
+  return { path: r.outputPath, width: r.width, height: r.height, durationSec: r.durationSec }
+}
+
+let blocker: number | null = null
+
+const worker = sermons({
+  fetch: (...given) => fetch(...given),
+  version: app.getVersion(),
+  name: computerName,
+  dir: join(app.getPath('userData'), 'sermons'),
+  site,
+  download,
+  find,
+  render,
+  still,
+  length: async (path) => (await probe(path)).durationSec,
+  learn: { save: (clip) => saveMadeClip(madeClipsDir(), clip), answers: (heard) => saveAnswers(madeClipsDir(), heard, 'church') },
+  awake: (on) => {
+    if (on) blocker ??= powerSaveBlocker.start('prevent-app-suspension')
+    else if (blocker !== null) {
+      powerSaveBlocker.stop(blocker)
+      blocker = null
+    }
+  },
+  wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  log: (...said) => console.error('[sermons]', ...said)
+})
+
+let started = false
+const before: string[] = []
+
+/** A link that opened Cutalong; one that came before the app was ready waits for it. */
+export function openedByLink(link: string | undefined): void {
+  if (!link?.startsWith('cutalong:')) return
+  if (started) void worker.opened(link, !app.isPackaged).catch((err) => console.error('[sermons] could not connect:', err))
+  else before.push(link)
+}
+
+export function startSermons(): void {
+  started = true
+  for (const link of before.splice(0)) openedByLink(link)
+  void worker.wake()
+}

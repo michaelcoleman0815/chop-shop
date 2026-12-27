@@ -15,6 +15,7 @@ import { brandInSentence, stampMade } from '../shared/brands'
 import { neverFinishNote, stripDoc, type NeverItem } from '../shared/never'
 import { neverForBrand } from './memory'
 import { readApiKey } from './apikey'
+import { readMadeClips } from './clip-answers'
 import { suggestClips } from './clips'
 import { localHost } from './local-server'
 import { isLocalUp, localModels } from './local-llm'
@@ -54,7 +55,8 @@ import {
   type Picker,
   type RecordingFacts,
   type RecordingPlan,
-  type SoundStretch
+  type SoundStretch,
+  lessonsFrom
 } from '../shared/clipping'
 import { CLOSE_PROMPT, cutsOnPauses, heardClosely } from '../shared/clipping/restarts'
 import type { SuggestedClip, Transcript, TranscriptWord } from '../shared/types'
@@ -155,6 +157,8 @@ export interface ClippingTools {
   /** Who picks the moments. */
   engine: () => Promise<{ by: Picker; model: string | null }>
   suggest: typeof suggestClips
+  /** What came back about clips of this kind made before (shared/clipping/answers), as a picker is told it. */
+  lessons?: (profile: string) => Promise<string | null>
   brand: () => Promise<Brand>
   /** Where what was heard and measured is kept, by file. */
   cacheDir: string
@@ -304,6 +308,9 @@ export function frozenStretches(
   })
 }
 
+/** Where clips made for somebody are kept, with what they said (main/clip-answers). */
+export const madeClipsDir = (): string => join(app.getPath('userData'), 'learn', 'clips')
+
 /** The tools of this computer: ffmpeg, whisper, the Mac's face finder, and whoever picks. */
 export function defaultTools(): ClippingTools {
   return {
@@ -366,6 +373,7 @@ export function defaultTools(): ClippingTools {
     },
     engine: chooseEngine,
     suggest: suggestClips,
+    lessons: async (profile) => lessonsFrom(await readMadeClips(madeClipsDir()), profile),
     brand: readBrand,
     cacheDir: join(app.getPath('userData'), 'clipping'),
     pad: (n, mood) => sermonPad(join(app.getPath('userData'), 'pads'), n, FFMPEG_PATH, mood),
@@ -448,9 +456,10 @@ async function pickWithModel(
   const music = plan.regions
     .filter((r) => r.kind === 'worship')
     .map((r) => ({ startSec: r.startSec, endSec: r.endSec }))
-  // Asked for more than were found already: the model is told what is taken.
+  // Asked for more than were found already: the model is told what is taken; and what came back about ones before.
   const steer = [
     ask.said,
+    (await tools.lessons?.(plan.profile.id).catch(() => null)) ?? '',
     avoid.length
       ? `Leave out the moments already clipped: ${avoid.map((a) => `${Math.round(a.startSec)} to ${Math.round(a.endSec)} s`).join(', ')}.`
       : ''
@@ -601,23 +610,37 @@ async function speakerIn(
   startSec: number,
   endSec: number,
   words: TranscriptWord[] = []
-): Promise<{ subject: Subject | null; crowd: number }> {
-  if (!tools.faces) return { subject: null, crowd: 0 }
+): Promise<{ subject: Subject | null; crowd: number; chin: number | null }> {
+  if (!tools.faces) return { subject: null, crowd: 0, chin: null }
   const from = Math.max(0, startSec - 0.5)
   const length = endSec - from + 0.5
   try {
     const samples = await tools.faces(path, from, length)
     const crowd = crowdShare(samples)
-    if (!samples.some((s) => s.faces.length > 0)) return { subject: null, crowd }
+    const chin = chinIn(samples)
+    if (!samples.some((s) => s.faces.length > 0)) return { subject: null, crowd, chin }
     const cuts = (await tools.shots(path, from, length)).map((t) => Math.round((from + t) * 1000) / 1000)
     const subject = (await followTalk(tools, path, samples, from, length, words)) ?? subjectFrom(samples, length, FACE_HZ, from)
     const all = [...new Set([...(subject.cuts ?? []), ...cuts])].sort((a, b) => a - b)
     // The camera's cuts kept apart from the turns to another speaker, which only move a crop.
     const shots = cuts.length > 0 ? { shots: cuts } : {}
-    return { subject: all.length > 0 ? { ...subject, cuts: all, ...shots } : subject, crowd }
+    return { subject: all.length > 0 ? { ...subject, cuts: all, ...shots } : subject, crowd, chin }
   } catch {
-    return { subject: null, crowd: 0 }
+    return { subject: null, crowd: 0, chin: null }
   }
+}
+
+/**
+ * How far down the picture the speaker's chin is for four fifths of a clip or more, for its words to keep off
+ * (shared/clipping/doc): the biggest face's in each look at it. Null where a face is hardly ever found.
+ */
+export function chinIn(samples: VisionSample[]): number | null {
+  const chins = samples
+    .filter((s) => s.faces.length > 0)
+    .map((s) => s.faces.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a)))
+    .map((f) => f.y + f.h)
+    .sort((a, b) => a - b)
+  return chins.length >= Math.max(1, samples.length / 5) ? chins[Math.floor((chins.length - 1) * 0.8)] : null
 }
 
 /**
@@ -879,7 +902,7 @@ export async function findClips(
 
   // Where the speaker is in each, and how much of it is filmed through the crowd: the count each recording
   // wants, from the front first, best first; a moment filmed through the crowd only where there are not enough.
-  const looked: { pick: Pick; subject: Subject | null; crowd: number }[] = []
+  const looked: { pick: Pick; subject: Subject | null; crowd: number; chin: number | null }[] = []
   if (picks.length > 0 && tools.faces) progress({ stage: 'Looking at each moment', percent: 95 })
   const wordsOf = new Map(read.map((r) => [r.facts.path, r.facts.words]))
   for (const p of picks)
@@ -1031,6 +1054,7 @@ export async function findClips(
       ...(music ? { music } : {}),
       // Its turn among the looks, and its hook: Claude's, or its title where there was no Claude to ask.
       variant: k,
+      chin: chosen.find((c) => c.pick === p)?.chin ?? null,
       hook: stack ? streamLine(marks?.hooks[k] || p.title, words) : marks?.hooks[k] || p.title,
       ...(stack ? { stack } : {}),
       tailSec: Math.max(0, p.endSec - (inside[inside.length - 1]?.endSec ?? p.endSec))

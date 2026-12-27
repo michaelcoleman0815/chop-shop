@@ -57,6 +57,7 @@ vi.mock('@anthropic-ai/sdk', () => ({
 }))
 
 import {
+  chinIn,
   chooseEngine,
   clippingModel,
   clipsInBrand,
@@ -602,6 +603,24 @@ describe('the clips Claude picks', () => {
     (fake.requests[fake.requests.length - 1] as { messages: { content: string }[] }).messages[0].content
   const claude = (): ClippingTools => tools({ engine: async () => ({ by: 'claude', model: MODEL }) })
 
+  it('tells Claude what came back about the clips before, beside what was asked, and goes on without it', async () => {
+    fake.key = 'sk-ant-test'
+    fake.parse = () => ({ stop_reason: 'end_turn', parsed_output: { clips: [] } })
+    const asked: string[] = []
+    const lessons = async (profile: string): Promise<string | null> => {
+      asked.push(profile)
+      return profile === 'church' ? 'Turned down: “too long before the point”.' : null
+    }
+    const said = (k: number): string => (fake.requests[k] as { messages: { content: string }[] }).messages[0].content
+    await findClips({ paths: ['/rec/Sunday service.mp4'], ask: 'the stories' }, tools({ engine: chooseEngine, lessons }), quiet)
+    expect(asked).toEqual(['church'])
+    expect(said(0)).toMatch(/<asked-for>\nthe stories\nTurned down: “too long before the point”\.\n<\/asked-for>/)
+    const sent = fake.requests.length
+    const broken = async (): Promise<string | null> => Promise.reject(new Error('no folder'))
+    await findClips({ paths: ['/rec/Sunday service.mp4'], ask: 'the stories' }, tools({ engine: chooseEngine, lessons: broken }), quiet)
+    expect(said(sent)).toMatch(/<asked-for>\nthe stories\n<\/asked-for>/)
+  })
+
   it('keeps a podcast answer Claude picked past 90 seconds whole, up to the three minutes a Short runs', async () => {
     const pick = longAnswer()
     const r = await findClips({ paths: ['/rec/Long Table 41.mp4'], ask: 'podcast clips' }, claude(), quiet)
@@ -785,5 +804,16 @@ describe('the model a recording is heard with for its clips', () => {
     expect(clippingModel('medium.en', hour, false)).toBe('medium.en')
     expect(clippingModel('base.en', hour, true)).toBe('base.en')
     expect(clippingModel('small.en', hour, true)).toBe('small.en')
+  })
+})
+
+describe('how low the speaker’s chin is', () => {
+  const face = (y: number, h: number) => ({ x: 0.4, y, w: h * 0.6, h })
+  it('goes by the biggest face, for most of the clip, and says nothing where one is hardly seen', () => {
+    const steady = Array.from({ length: 10 }, (_, t) => ({ t, faces: [face(0.6, 0.05), face(0.1, 0.2)] }))
+    expect(chinIn(steady)).toBeCloseTo(0.3)
+    expect(chinIn(steady.map((s, k) => (k === 0 ? { ...s, faces: [face(0.3, 0.6)] } : s)))).toBeCloseTo(0.3)
+    expect(chinIn(steady.map((s, k) => (k > 0 ? { ...s, faces: [] } : s)))).toBeNull()
+    expect(chinIn([])).toBeNull()
   })
 })

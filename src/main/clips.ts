@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
 import { z } from 'zod'
 import { readApiKey } from './apikey'
+import { claudeAt } from './claude-via'
 import type { SuggestedClip, Transcript } from '../shared/types'
 import { normaliseClips, transcriptLines } from './clip-shape'
 import { selectLocally } from './local-llm'
@@ -249,7 +250,7 @@ export async function suggestClips(
     return normaliseClips(raw, transcript.words, durationSec)
   }
 
-  const client = new Anthropic({ apiKey: apiKey as string })
+  const client = new Anthropic({ apiKey: apiKey as string, ...claudeAt() })
   const bill = usageTicket('clips')
 
   const response = await client.messages.parse({

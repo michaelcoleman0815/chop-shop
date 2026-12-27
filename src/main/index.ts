@@ -56,6 +56,7 @@ import { registerFxIpc } from './fx-ipc'
 import { registerRotoIpc } from './roto-ipc'
 import { selfCheck } from './self-check'
 import { registerAgentSkillIpc, startCli } from './cli-host'
+import { openedByLink, startSermons } from './sermons-host'
 import { patchRenames } from './windows-rename'
 import { thisComputer } from '../shared/platform'
 import type {
@@ -1199,9 +1200,17 @@ if (selfCheckReport) {
 } else if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
+  // On a Mac a link comes as an event, before the app is ready when it was the link that opened it.
+  app.on('open-url', (e, link) => {
+    e.preventDefault()
+    openedByLink(link)
+  })
+  openedByLink(process.argv.find((a) => a.startsWith('cutalong:')))
   app.on('second-instance', (_e, argv) => {
     // A second start by the `cutalong` command (two at once) changes nothing on screen.
     if (argv.includes('--from-cli')) return
+    // A page that opened Cutalong, on Windows (main/sermons).
+    openedByLink(argv.find((a) => a.startsWith('cutalong:')))
     if (mainWindow) {
       mainWindow.show()
       mainWindow.focus()
@@ -1232,6 +1241,7 @@ if (selfCheckReport) {
     // Claude Code's way in: the skill's switch in Settings, and the `cutalong` command (main/cli-host).
     registerAgentSkillIpc()
     startCli(() => mainWindow)
+    startSermons()
     // Windows' own buttons follow the page into the night and back.
     if (process.platform === 'win32') {
       nativeTheme.on('updated', () => {

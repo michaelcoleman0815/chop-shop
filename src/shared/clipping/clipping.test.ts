@@ -788,3 +788,38 @@ describe('a clip’s opening', () => {
     expect(startsClause(words, 5)).toBe(false)
   })
 })
+
+describe('a clip’s words and the speaker’s face', () => {
+  const words = 'He never let me go and he will never let you go either'
+    .split(' ')
+    .map((text, i) => ({ text, startSec: 10 + i * 0.4, endSec: 10.3 + i * 0.4 }))
+  const looksAt = (chin: number | null): string[] =>
+    (CLIP_PROFILES.church.looks ?? []).map((_, variant) => {
+      const { captions } = currentCut(
+        clipDoc({
+          id: 'c',
+          title: 'Never let go',
+          source: { path: '/rec/a.mp4', durationSec: 60, width: 1920, height: 1080, fps: 30, audio: null },
+          words,
+          profile: CLIP_PROFILES.church,
+          variant,
+          chin
+        })
+      )
+      return `${captions.preset} ${captions.position}`
+    })
+
+  it('keeps every look its turn for someone filmed on a stage, or where no face was found', () => {
+    expect(looksAt(0.28)).toEqual(looksAt(null))
+    expect(new Set(looksAt(null)).size).toBe(12)
+  })
+
+  it('sets the words on the chest in a closer shot', () => {
+    expect(looksAt(0.37).filter((l) => l.endsWith('middle'))).toEqual([])
+    expect(looksAt(0.37)[1]).toBe('film-word chest')
+  })
+
+  it('takes the square picture, the words under it, where a face fills the frame', () => {
+    expect(new Set(looksAt(0.57))).toEqual(new Set(['sermon-box bottom']))
+  })
+})

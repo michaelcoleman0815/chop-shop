@@ -1,6 +1,7 @@
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
 import { z } from 'zod'
 import { readApiKey } from './apikey'
+import { claudeAt } from './claude-via'
 import { BED_MOODS, type BedMood } from './pads'
 import { claude, MODEL } from './planner'
 import { usageTicket } from './usage'
@@ -122,7 +123,7 @@ export async function keyWordsFor(clips: string[][], kinds: ClipKind[] = []): Pr
   if (!apiKey || clips.length === 0) return none
   const bill = usageTicket('key-words')
   try {
-    const response = await claude(apiKey).beta.messages.parse({
+    const response = await claude(apiKey, claudeAt()).beta.messages.parse({
       model: MODEL,
       max_tokens: 8000,
       betas: ['server-side-fallback-2026-07-01'],
