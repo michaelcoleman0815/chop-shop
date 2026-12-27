@@ -18,7 +18,7 @@ export function recorder({ max = 180, onChange = () => {} } = {}) {
 
   function idle(message = '') {
     show(
-      h('button', { type: 'button', class: 'btn btn-quiet btn-block', onclick: start }, icon('mic'), 'Record a voice note'),
+      h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: start }, icon('mic', 20), 'Voice note'),
       message ? h('p', { class: 'hint', role: 'alert' }, message) : null
     )
   }

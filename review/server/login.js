@@ -1,6 +1,6 @@
 // Signing in with an email address and a 6-digit code sent to it. The code is made here and kept only as a hash.
-// It works for 15 minutes and for five tries, and it's used up once it works. Codes only go to emails on the
-// People page, at most five to one person an hour. Sending uses Resend (RESEND_API_KEY; see send.js), which
+// It works for 15 minutes and for five tries, and it's used up once it works. Codes only go to emails in
+// Settings, at most five to one person an hour. Sending uses Resend (RESEND_API_KEY; see send.js), which
 // is free for up to 3,000 emails a month.
 
 import config from '../review.config.mjs'

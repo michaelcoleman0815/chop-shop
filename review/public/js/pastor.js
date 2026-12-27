@@ -35,19 +35,22 @@ export async function pastorHome(app) {
   const waiting = requests.filter((r) => r.count && (r.mine.waiting > 0 || !r.mine.finished))
   const done = requests.filter((r) => r.count && r.mine.waiting === 0 && r.mine.finished)
   // One thing to do on each, and how far along it is: Start, Continue: 15 of 60, or Finish.
-  const words = (r) => h('div', null,
+  const words = (r, answered = 0) => h('div', null,
     h('div', { class: 'rq-title' }, r.title || 'Photos and videos'),
-    h('div', { class: 'rq-meta' }, `${r.things} · sent ${ago(r.sentAt)}`))
-  const open = (r) => {
+    h('div', { class: 'rq-meta' }, `${r.things} · `,
+      h('span', { class: 'not-phone' }, `sent ${ago(r.sentAt)}`),
+      h('span', { class: 'phone-only' }, answered ? `${answered} done` : ago(r.sentAt))))
+  // On a phone only the first has its big picture and its button; the ones after it are a quiet list.
+  const open = (r, k) => {
     const answered = Math.max(0, r.count - r.mine.waiting)
-    return link(`/r/${r.id}`, { class: 'tile' },
-      cover(r.thumbs),
+    return link(`/r/${r.id}`, { class: `tile${k === 0 ? ' first' : ''}` },
+      cover(r.thumbs, r.tall),
       h('div', { class: 'tile-body' },
-        words(r),
+        words(r, answered),
         h('div', { class: 'rq-go' },
           h('span', { class: 'rq-bar', 'aria-hidden': 'true' }, h('span', { style: { width: `${Math.round((answered / r.count) * 100)}%` } })),
           h('span', { class: 'rq-cta' },
-            answered === 0 ? 'Start' : answered < r.count ? `Continue: ${answered} of ${r.count}` : 'Finish',
+            answered === 0 ? 'Start' : answered < r.count ? ['Continue', h('span', { class: 'not-phone' }, `: ${answered} of ${r.count}`)] : 'Finish',
             icon('right', 18)))))
   }
   const finished = (r) => link(`/r/${r.id}`, { class: 'rq' },
@@ -73,20 +76,37 @@ export async function pastorHome(app) {
   )
 }
 
-// What should change on one item, opened by Needs changes: typed words or a voice note (Save note waits for one
-// of them), and the spot, if it helps, through Show the spot. Cancel puts everything back as it was. Below it,
+// What someone has to say about one item, opened by Needs changes (what should change) or Disapprove (why it shouldn't
+// go out): typed words or a voice note (Save note waits for one of them), and the spot, if it helps, through Show the
+// spot. Cancel puts everything back as it was. Below it,
 // the notes already saved. The single view and the full-screen one both use it.
 // A newer version of this one went up while it was open: answers to the old one are refused.
 const newerVersion = (error) => error?.code === 'old-version'
 
+const ASKS = {
+  changes: {
+    title: 'What should change?', need: 'Type what should change, or record a voice note.', first: 'Say what should change first, or tap Cancel.',
+    when: 'Pause the video where it needs changing, and your note will say the time.',
+    video: 'For example: the music is too loud at the start', photo: 'For example: please crop out the person on the left'
+  },
+  out: {
+    title: 'Why shouldn’t this go out?', need: 'Type why, or record a voice note.', first: 'Say why first, or tap Cancel.',
+    when: 'Pause the video at the part you mean, and your note will say the time.',
+    video: 'For example: this needs the rest of the message to make sense', photo: 'For example: the family asked us not to share this one'
+  }
+}
+
 function changeBox(app, item, view, { onChange = () => {}, track = (p) => p, onNewer = null } = {}) {
   const word = kindWord(item.kind)
   let spot = null
-  const NEED = 'Type what should change, or record a voice note.'
-  const need = h('p', { class: 'hint', id: `need-${item.id}` }, NEED)
+  // Which of the two it's asking for.
+  let kind = 'changes'
+  // Shown only once someone tries to go on without saying anything.
+  const need = h('p', { class: 'hint', id: `need-${item.id}`, hidden: true })
+  const title = h('label', { class: 'label', for: `what-${item.id}` })
+  const when = item.kind === 'video' ? h('p', { class: 'hint not-phone' }) : null
   const words = h('textarea', {
     class: 'textarea', id: `what-${item.id}`, rows: 3,
-    placeholder: item.kind === 'video' ? 'For example: the music is too loud at the start' : 'For example: please crop out the person on the left',
     oninput: () => ready()
   })
   const voice = recorder({ max: app.maxVoiceSeconds, onChange: () => ready() })
@@ -99,12 +119,12 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p, onN
     close()
     onChange()
   } }, 'Cancel')
-  const composer = h('section', { class: 'composer', 'aria-label': `What should change in this ${word}?`, hidden: true },
-    h('label', { class: 'label', for: words.id }, 'What should change?'),
+  const composer = h('section', { class: 'composer', hidden: true },
+    title,
     words,
-    voice.el,
-    pointer || item.kind === 'video' ? h('div', { class: 'spot-row' }, pointer, where) : null,
-    item.kind === 'video' ? h('p', { class: 'hint' }, 'Pause the video where it needs changing, and your note will say the time.') : null,
+    h('div', { class: 'composer-tools' }, voice.el, pointer),
+    where,
+    when,
     need,
     h('div', { class: 'composer-actions' }, cancel, done)
   )
@@ -118,23 +138,38 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p, onN
 
   function ready() {
     done.disabled = !has()
-    need.hidden = has()
     if (has()) {
-      need.textContent = NEED
+      need.hidden = true
+      need.textContent = ASKS[kind].need
       need.classList.remove('need-now')
       need.removeAttribute('role')
     }
   }
 
-  // Needs changes pressed and nothing said yet: stay here, and say what's missing and how to back out.
+  // Needs changes or Disapprove pressed and nothing said yet: stay here, and say what's missing and how to back out.
   function nudge() {
-    need.textContent = 'Say what should change first, or tap Cancel.'
+    need.textContent = ASKS[kind].first
+    need.hidden = false
     need.classList.add('need-now')
     need.setAttribute('role', 'alert')
     composer.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }
 
-  function open() {
+  // Going from one to the other keeps what's typed.
+  function ask(what) {
+    kind = what
+    title.textContent = ASKS[kind].title
+    composer.setAttribute('aria-label', ASKS[kind].title)
+    words.placeholder = ASKS[kind][item.kind === 'video' ? 'video' : 'photo']
+    if (when) when.textContent = ASKS[kind].when
+    need.textContent = ASKS[kind].need
+    need.hidden = true
+    need.classList.remove('need-now')
+    need.removeAttribute('role')
+  }
+
+  function open(what = item.current.decisions[0]?.verdict === 'out' ? 'out' : 'changes') {
+    ask(what)
     composer.hidden = false
     more.hidden = true
     ready()
@@ -194,7 +229,7 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p, onN
     }
     const form = new FormData()
     form.set('text', said)
-    form.set('changes', '1')
+    form.set('answer', kind)
     if (take) {
       form.set('voice', take.blob, 'voice')
       form.set('seconds', String(take.seconds))
@@ -210,7 +245,7 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p, onN
     try {
       const result = await api.form(`/api/versions/${item.current.id}/notes`, form)
       item.current.notes.push(result.note)
-      item.current.decisions = [{ by: app.me.id, verdict: result.verdict || 'changes' }]
+      item.current.decisions = [{ by: app.me.id, verdict: result.verdict || kind }]
       close()
       drawNotes()
       onChange()
@@ -245,7 +280,7 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p, onN
   }
 
   async function removeNote(n) {
-    const last = item.current.notes.length === 1 && item.current.decisions[0]?.verdict === 'changes'
+    const last = item.current.notes.length === 1 && ['changes', 'out'].includes(item.current.decisions[0]?.verdict)
     if (!(await confirmBox('Delete this note?', last
       ? `It’s the only note on this ${word}, so it goes back to having no answer.`
       : 'This can’t be undone.', 'Delete it', { danger: true }))) return
@@ -262,6 +297,7 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p, onN
   }
 
   drawNotes()
+  ask(kind)
   ready()
   // Words typed and not saved yet: leaving or reloading the page asks first.
   const unsaved = (event) => {
@@ -278,8 +314,9 @@ function changeBox(app, item, view, { onChange = () => {}, track = (p) => p, onN
     open,
     close,
     sendNote,
-    isOpen: () => !composer.hidden,
-    // Needs changes pressed with nothing said: moving on would quietly drop it.
+    // What it's asking for while it's open: 'changes' or 'out'.
+    asking: () => (composer.hidden ? null : kind),
+    // Needs changes or Disapprove pressed with nothing said: moving on would quietly drop it.
     pending: () => !composer.hidden && !has(),
     nudge,
     // Something typed or recorded that hasn't gone yet. A spot on its own isn't a note.
@@ -298,7 +335,7 @@ export async function pastorReview(app, id, itemId) {
   const items = data.items
   // Its own bar, then the page under it: `lay(bar, ...what's on it)`.
   const root = h('main', { class: 'review', id: 'main' })
-  const lay = (bar, ...kids) => fill(root, bar, h('div', { class: `page stack${bulk && bar.dataset.wide ? ' wide' : ''}` }, kids))
+  const lay = (bar, ...kids) => fill(root, bar, h('div', { class: `page stack${bulk && bar.dataset.wide ? ' wide' : ''}${bar.dataset.duo ? ` duo ${bar.dataset.duo}` : ''}` }, kids))
   const verdictOf = (item) => item.current.decisions.find((d) => d.by === app.me.id)?.verdict || null
   const setVerdict = (item, verdict) => (item.current.decisions = verdict ? [{ by: app.me.id, verdict }] : [])
   let stopCurrent = () => {}
@@ -312,8 +349,8 @@ export async function pastorReview(app, id, itemId) {
   const base = location.pathname.startsWith('/review/') ? `/review/${id}` : `/r/${id}`
 
   // The bar along the top of a review: the way back, its name, and where you are in it.
-  function topBar(name, under = null, end = null, { wide = false } = {}) {
-    return h('header', { class: 'pbar', dataset: wide ? { wide: '1' } : {} },
+  function topBar(name, under = null, end = null, { wide = false, duo = '' } = {}) {
+    return h('header', { class: 'pbar', dataset: { ...(wide ? { wide: '1' } : {}), ...(duo ? { duo } : {}) } },
       h('div', { class: 'pbar-row' },
         link('/', { class: 'btn btn-plain btn-icon', 'aria-label': 'All reviews', title: 'All reviews' }, icon('left', 24)),
         h('div', { class: 'pbar-words' }, h('h1', null, name), under),
@@ -370,18 +407,21 @@ export async function pastorReview(app, id, itemId) {
     }
   }
 
-  // The two answers. Needs changes shows pressed while its note is being written.
-  function answerButtons(item, box, { approve, changes, size = 30 }) {
-    const v = verdictOf(item)
-    const open = box.isOpen()
+  // The three answers. Needs changes and Disapprove show pressed while their note is being written.
+  function answerButtons(item, box, { approve, say, size = 28 }) {
+    const v = box.asking() || verdictOf(item)
     return h('div', { class: 'answers' },
-      h('button', { type: 'button', class: 'answer answer-good', 'aria-pressed': String(v === 'approved' && !open), onclick: approve },
-        icon('check', size, 'tick'), v === 'approved' && !open ? 'Approved' : 'Approve'),
-      h('button', { type: 'button', class: 'answer answer-change', 'aria-pressed': String(v === 'changes' || open), onclick: changes },
-        icon('pencil', size), 'Needs changes'))
+      h('button', { type: 'button', class: 'answer answer-good', 'aria-pressed': String(v === 'approved'), onclick: approve },
+        icon('check', size, 'tick'), v === 'approved' ? 'Approved' : 'Approve'),
+      h('button', { type: 'button', class: 'answer answer-change', 'aria-pressed': String(v === 'changes'), onclick: () => say('changes') },
+        icon('pencil', size), 'Needs changes'),
+      h('button', { type: 'button', class: 'answer answer-out', 'aria-pressed': String(v === 'out'), onclick: () => say('out') },
+        icon('x', size), v === 'out' && !box.asking() ? 'Not approved' : 'Disapprove'))
   }
 
   // ---------- A few things: one at a time ----------
+
+  const roomy = window.matchMedia('(min-width: 62rem)')
 
   const dots = (here) => h('div', { class: 'dots', 'aria-hidden': 'true' }, items.map((item, k) => {
     const v = verdictOf(item)
@@ -397,12 +437,12 @@ export async function pastorReview(app, id, itemId) {
     history.replaceState(null, '', `${base}/${item.id}`)
     let timer = null
     let box = null
-    const view = viewer(item, { maxHeight: 0.54, onPoint: (p) => box.mark(p), onPin: (p) => box.light(p.id) })
+    const view = viewer(item, { maxHeight: () => (roomy.matches ? 0.82 : 0.54), onPoint: (p) => box.mark(p), onPin: (p) => box.light(p.id) })
     const answers = h('div')
     const progress = h('span', { class: 'count' })
     const steps = h('div', { class: 'pbar-end' })
     const reflect = () => {
-      fill(answers, answerButtons(item, box, { approve, changes }))
+      fill(answers, answerButtons(item, box, { approve, say }))
       fill(progress, `${capital(word)} ${i + 1} of ${items.length}`)
       fill(steps, dots(i))
     }
@@ -416,9 +456,9 @@ export async function pastorReview(app, id, itemId) {
       box.close()
       if ((await decide(item, 'approved', reflect)) && !gone) timer = setTimeout(forward, 700)
     }
-    function changes() {
+    function say(what) {
       clearTimeout(timer)
-      box.open()
+      box.open(what)
       reflect()
     }
     async function forward() {
@@ -442,14 +482,16 @@ export async function pastorReview(app, id, itemId) {
       following === undefined ? 'Finish' : `Next ${kindWord(items[following].kind)}`, icon('right', 20))
     const back = at > 0 ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => showItem(order[at - 1], order) }, icon('left', 20), 'Back') : null
 
-    lay(topBar(title, progress, steps),
-      at === 0 ? fromTeam() : null,
+    // On a computer the answers sit beside it, so it can be as tall as the window; on a phone they're underneath.
+    lay(topBar(title, progress, steps, { duo: shape(item.current, item.kind) < 0.8 ? 'duo-tall' : 'duo-wide' }),
       view.el,
-      h('p', { class: 'question' }, item.kind === 'photo' ? 'Does this photo look right?' : item.kind === 'video' ? 'Does this video look right?' : 'Does this look right?'),
-      answers,
-      box.composer,
-      box.notes,
-      h('div', { class: back ? 'step-nav' : '' }, back, next)
+      h('div', { class: 'duo-side' },
+        at === 0 ? fromTeam() : null,
+        h('p', { class: 'question' }, item.kind === 'photo' ? 'Does this photo look right?' : item.kind === 'video' ? 'Does this video look right?' : 'Does this look right?'),
+        answers,
+        box.composer,
+        box.notes,
+        h('div', { class: `step-nav${back ? '' : ' one'}` }, back, next))
     )
     reflect()
     window.scrollTo({ top: 0 })
@@ -650,7 +692,7 @@ export async function pastorReview(app, id, itemId) {
     window.scrollTo({ top: 0 })
   }
 
-  // Full screen: the photo as large as the phone allows, swipe or the arrows for the next, and the two answers.
+  // Full screen: the photo as large as the phone allows, swipe or the arrows for the next, and the three answers.
   // `order` steps through just those (the ones not checked yet), and finishing them goes on to Send my answers.
   function openLarge(start, order = null) {
     const list = order || everyIndex()
@@ -709,7 +751,7 @@ export async function pastorReview(app, id, itemId) {
       drawBar()
       const small = dlg.querySelector(`.lb-strip [data-k="${items.indexOf(item)}"]`)
       if (small) small.dataset.v = verdictOf(item) || ''
-      if (current() === item) fill(answers, answerButtons(item, box, { approve, changes, size: 28 }))
+      if (current() === item) fill(answers, answerButtons(item, box, { approve, say, size: 26 }))
     }
 
     async function approve() {
@@ -724,9 +766,9 @@ export async function pastorReview(app, id, itemId) {
       }
     }
 
-    function changes() {
+    function say(what) {
       clearTimeout(timer)
-      box.open()
+      box.open(what)
       refresh(current())
     }
 

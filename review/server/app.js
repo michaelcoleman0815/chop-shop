@@ -13,6 +13,7 @@ import { rawPicture, isRaw, RAW_EXTENSIONS } from './raw.js'
 import { filingReady, filingInfo, connectUrl, connected, disconnect, filePass, standing as filingStanding, tryAgain, WAITING } from './filing.js'
 import { claudeReady, checkPhotos, sameMoments, MOST } from './alike.js'
 import { claudeKeyInfo, saveClaudeKey, dropClaudeKey, withClaudeKey } from './keys.js'
+import { clipRoutes, clipsComing, computerIn, computersNow, tidyClips } from './clips.js'
 import {
   json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, countWords, firstName, CURRENT
 } from './util.js'
@@ -33,6 +34,8 @@ const INLINE = /^(image\/(jpeg|png|gif|webp|avif|heic|heif)|video\/(mp4|quicktim
 // Camera RAW files, by name (the page makes their pictures from the JPEG inside; see public/js/upload.js).
 const RAW_NAME = RAW_EXTENSIONS.map((ext) => `lower(v.name) LIKE '%.${ext}'`).join(' OR ')
 
+// Who may ask: anyone ('public'), anyone signed in, the media team, a computer connected on the Clips page
+// ('computer', server/clips.js), or either of those last two for sending files up ('sender').
 const routes = []
 function route(method, path, run, who = 'signed') {
   const re = new RegExp(`^${path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}/?$`)
@@ -50,9 +53,10 @@ export async function handle(request, env = {}, ctx = {}) {
       if (r.method !== request.method && !(r.method === 'GET' && request.method === 'HEAD')) continue
       if (request.method !== 'GET' && request.method !== 'HEAD') sameSite(request, url)
       const db = await database(env)
-      const me = await signedIn(request, db)
+      const me = (r.who !== 'computer' && (await signedIn(request, db))) || (['computer', 'sender'].includes(r.who) && (await computerIn(request, db))) || null
+      if (r.who === 'computer' && !me) fail(401, 'not-connected', 'This computer isn’t connected any more. Press Open Cutalong on the Clips page to connect it again.')
       if (r.who !== 'public' && !me) fail(401, 'signed-out', 'You’re signed out. Sign in with your email.')
-      if (r.who === 'team' && me.role !== 'team') fail(403, 'team-only', 'Only the media team can do that.')
+      if ((r.who === 'team' && me.role !== 'team') || (r.who === 'sender' && me.role === 'pastor')) fail(403, 'team-only', 'Only the media team can do that.')
       const params = Object.fromEntries(Object.entries(m.groups || {}).map(([k, v]) => [k, decodeURIComponent(v)]))
       return await r.run({ request, env, ctx, url, params, db, me })
     }
@@ -404,7 +408,7 @@ route('POST', '/api/recover', async ({ request, env, url, db }) => {
     ? (p.email || '').toLowerCase() === given.toLowerCase()
     : digits.length >= 7 && (p.phone || '').replace(/\D/g, '').endsWith(digits.slice(-10))))
   const who = match || (team.length === 1 ? team[0] : null)
-  if (!who) fail(400, 'which', 'More than one person is on the media team. Type your mobile number or email the way it is on the People page.')
+  if (!who) fail(400, 'which', 'More than one person is on the media team. Type your mobile number or email the way it is in Settings.')
   const token = await startSession(db, who.id, request)
   return json({ ok: true, me: person(who) }, 200, { 'Set-Cookie': sessionCookie(url, token) })
 }, 'public')
@@ -494,6 +498,7 @@ async function remindersDue(env, db, origin, { filing = true } = {}) {
   // Old reviews go first, whatever the hour, so nobody is reminded about one that's about to go.
   try {
     await tidyOld(env, db)
+    await tidyClips(env, db, files)
     await pictureRawBacklog(env, db)
     // Fewer questions for Google than usual: the reminders need some of this request's share.
     if (filing) await filePass(env, db, env.FILES, { calls: 18, ms: 12000 })
@@ -778,12 +783,16 @@ route('POST', '/api/requests/:id/filing', async ({ request, env, db, params, me 
 async function readSummaries(db, scope, args) {
   const [requests, counts, thumbs, reviewers, notes] = await db.batch([
     [`SELECT r.* FROM requests r WHERE ${scope} ORDER BY COALESCE(r.sent_at, r.created_at) DESC LIMIT 200`, ...args],
-    [`SELECT i.request_id, COUNT(*) AS n, SUM(i.kind = 'photo') AS photos, SUM(i.kind = 'video') AS videos
+    [`SELECT i.request_id, COUNT(*) AS n, SUM(i.kind = 'photo') AS photos, SUM(i.kind = 'video') AS videos,
+        SUM(EXISTS (SELECT 1 FROM versions v JOIN decisions d ON d.version_id = v.id AND d.verdict = 'out'
+          WHERE v.item_id = i.id AND ${CURRENT})) AS out
       FROM requests r JOIN items i ON i.request_id = r.id WHERE ${scope} GROUP BY i.request_id`, ...args],
-    [`SELECT request_id, version_id FROM (
-        SELECT i.request_id, v.id AS version_id, ROW_NUMBER() OVER (PARTITION BY i.request_id ORDER BY i.position) AS k
+    // Four pictures from across the review, not its first four: those are often one moment shot four times.
+    [`SELECT request_id, version_id, tall FROM (
+        SELECT i.request_id, v.id AS version_id, v.height > v.width * 1.3 AS tall, ROW_NUMBER() OVER (PARTITION BY i.request_id ORDER BY i.position) AS k,
+          COUNT(*) OVER (PARTITION BY i.request_id) AS n
         FROM requests r JOIN items i ON i.request_id = r.id JOIN versions v ON v.item_id = i.id AND ${CURRENT} AND v.has_thumb = 1
-        WHERE ${scope}) WHERE k <= 4`, ...args],
+        WHERE ${scope}) WHERE n <= 4 OR k IN (1, 1 + n / 4, 1 + n / 2, 1 + n * 3 / 4) ORDER BY request_id, k`, ...args],
     [`SELECT rv.request_id, rv.told_at, rv.finished_at, p.id, p.name, p.role,
         COALESCE(SUM(d.verdict = 'approved'), 0) AS approved, COALESCE(SUM(d.verdict = 'changes'), 0) AS changes,
         COALESCE(SUM(d.verdict = 'out'), 0) AS out
@@ -806,7 +815,7 @@ async function readSummaries(db, scope, args) {
   const reviewersOf = by(reviewers)
   const notesOf = by(notes)
   return requests.map((r) => {
-    const c = countOf.get(r.id)?.[0] || { n: 0, photos: 0, videos: 0 }
+    const c = countOf.get(r.id)?.[0] || { n: 0, photos: 0, videos: 0, out: 0 }
     const list = (reviewersOf.get(r.id) || [])
       .map((p) => ({
         id: p.id, name: p.name, role: p.role, toldAt: p.told_at, finished: Boolean(p.finished_at),
@@ -823,17 +832,20 @@ async function readSummaries(db, scope, args) {
       things: countWords(c.n, c.photos, c.videos),
       count: c.n,
       thumbs: (thumbsOf.get(r.id) || []).map((t) => t.version_id),
+      tall: (thumbsOf.get(r.id) || []).every((t) => t.tall),
       reviewers: list,
       openNotes: notesOf.get(r.id)?.[0]?.open || 0,
-      status: status(r, c.n, list)
+      status: status(r, c, list)
     }
   })
 }
 
-// Not sent yet; someone asked for changes; everyone has answered (a photo left out is an answer); or waiting.
+// Not sent yet; nothing in it may go out; someone asked for changes; everyone has answered (a photo left out is an
+// answer); or waiting.
 function status(r, count, reviewers) {
   if (!r.sent_at) return 'draft'
-  if (!count || !reviewers.length) return 'waiting'
+  if (!count.n || !reviewers.length) return 'waiting'
+  if (count.out === count.n) return 'out'
   if (reviewers.some((p) => p.changes)) return 'changes'
   // Ready once everyone asked has sent their answers, not just answered them all.
   if (reviewers.every((p) => p.waiting === 0 && p.finished)) return 'approved'
@@ -853,7 +865,7 @@ route('GET', '/api/requests', async ({ url, db, me }) => {
     // What the originals take up in storage (the small pictures and voice notes add little).
     // The originals, and the videos' copies for phones.
     const used = (await db.first(
-      'SELECT (SELECT COALESCE(SUM(size), 0) FROM versions) + (SELECT COALESCE(SUM(size), 0) FROM phone_copies WHERE made_at IS NOT NULL) AS bytes'
+      'SELECT (SELECT COALESCE(SUM(size), 0) FROM versions) + (SELECT COALESCE(SUM(size), 0) FROM phone_copies WHERE made_at IS NOT NULL) + (SELECT COALESCE(SUM(file_size), 0) FROM clip_jobs WHERE file_ready = 1) AS bytes'
     )).bytes
     return json({ ok: true, requests: list, storage: { used, free: config.freeStorageGB * 1024 ** 3, keepDays: config.keepDays } })
   }
@@ -1030,6 +1042,7 @@ route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, 
   const data = await body(request)
   const items = await db.all('SELECT kind FROM items WHERE request_id = ?', r.id)
   if (!items.length) fail(409, 'empty', 'Add at least one photo or video first.')
+  if (await clipsComing(db, r.id)) fail(409, 'clips-coming', 'Cutalong is still putting clips in here. Send it when they’re all in.')
   const reviewers = await db.all(
     `SELECT p.id, p.name, p.role, p.phone, p.email, rv.told_at FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL
      WHERE rv.request_id = ?`, r.id
@@ -1076,7 +1089,10 @@ route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, 
 
 route('POST', '/api/requests/:id/uploads', async ({ request, env, db, params, me }) => {
   const r = await findRequest(db, params.id, me)
-  const data = await body(request)
+  return json({ ok: true, ...(await startUpload(env, db, r, await body(request), me)) })
+}, 'team')
+
+async function startUpload(env, db, r, data, me) {
   const name = text(data.name, 200) || 'Untitled'
   const size = number(data.size)
   if (!size || size < 1) fail(400, 'empty-file', `“${name}” is empty.`)
@@ -1100,20 +1116,21 @@ route('POST', '/api/requests/:id/uploads', async ({ request, env, db, params, me
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     uid, r.id, itemId, versionId, multipart.uploadId, name, type, size, kind, position, me.id, now()
   )
-  return json({ ok: true, id: uid, partSize: PART, parts: Math.ceil(size / PART) })
-}, 'team')
+  return { id: uid, partSize: PART, parts: Math.ceil(size / PART) }
+}
 
 // An upload not heard from for this long was left behind (the page was closed while it went up).
 const STALLED_MS = 5 * 60 * 1000
 
-async function findUpload(db, uid) {
+// A computer only reaches the uploads it started itself.
+async function findUpload(db, uid, me) {
   const u = await db.first('SELECT * FROM uploads WHERE id = ?', uid)
-  if (!u) fail(404, 'no-upload', 'That upload was stopped. Drop the file in again.')
+  if (!u || (me.role === 'computer' && u.created_by !== me.id)) fail(404, 'no-upload', 'That upload was stopped. Drop the file in again.')
   return u
 }
 
-route('PUT', '/api/uploads/:id/part/:n', async ({ request, env, db, params }) => {
-  const u = await findUpload(db, params.id)
+route('PUT', '/api/uploads/:id/part/:n', async ({ request, env, db, params, me }) => {
+  const u = await findUpload(db, params.id, me)
   const n = Number(params.n)
   if (!Number.isInteger(n) || n < 1 || n > Math.ceil(u.size / PART)) fail(400, 'part', 'That part isn’t one this file has.')
   const buffer = await bytes(request, MAX_PART)
@@ -1122,19 +1139,19 @@ route('PUT', '/api/uploads/:id/part/:n', async ({ request, env, db, params }) =>
   // created_at doubles as "last heard from": an upload still going keeps it fresh, part by part.
   await db.run('UPDATE uploads SET created_at = ? WHERE id = ?', now(), u.id)
   return json({ ok: true, n: part.partNumber, etag: part.etag })
-}, 'team')
+}, 'sender')
 
 // The page makes a picture to show on screen and a small one for lists, in the browser, while the original
 // goes up. A pastor's phone then never has to load a 40 MB photo.
 for (const which of ['view', 'thumb']) {
-  route('PUT', `/api/uploads/:id/${which}`, async ({ request, env, db, params }) => {
-    const u = await findUpload(db, params.id)
+  route('PUT', `/api/uploads/:id/${which}`, async ({ request, env, db, params, me }) => {
+    const u = await findUpload(db, params.id, me)
     const buffer = await bytes(request, MAX_PREVIEW)
     if (!/^image\/(jpeg|webp|png)$/.test(request.headers.get('Content-Type') || '')) fail(415, 'not-image', 'A preview has to be a picture.')
     await files(env).put(`v/${u.version_id}/${which}`, buffer, { httpMetadata: { contentType: request.headers.get('Content-Type') } })
     await db.run(`UPDATE uploads SET has_${which} = 1 WHERE id = ?`, u.id)
     return json({ ok: true })
-  }, 'team')
+  }, 'sender')
 }
 
 // A picture for a photo already in a review that went up without one (a RAW file, before the page could read
@@ -1235,6 +1252,7 @@ route('POST', '/api/versions/:id/phone/done', async ({ request, env, db, params,
 route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) => {
   const data = await body(request)
   const u = await db.first('SELECT * FROM uploads WHERE id = ?', params.id)
+  if (u && me.role === 'computer') await findUpload(db, u.id, me)
   if (!u) {
     // Finished already: the browser didn't hear the answer and asked again.
     const before = await db.first('SELECT item_id, version_id FROM finished_uploads WHERE id = ?', params.id)
@@ -1265,7 +1283,7 @@ route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) 
   // A RAW file the browser couldn't make pictures for gets them here, straight away.
   if (isRaw(u.name) && !u.has_view) await pictureRaw(env, db, { id: u.version_id, name: u.name, size: u.size }).catch(() => {})
   return json({ ok: true, itemId, versionId: u.version_id })
-}, 'team')
+}, 'sender')
 
 // The camera's JPEG out of a stored RAW file, as both its pictures. Remembers a failure, with why, and throws.
 async function pictureRaw(env, db, v) {
@@ -1411,10 +1429,10 @@ async function abortUpload(env, db, u) {
   await db.run('DELETE FROM uploads WHERE id = ?', u.id)
 }
 
-route('DELETE', '/api/uploads/:id', async ({ env, db, params }) => {
-  await abortUpload(env, db, await findUpload(db, params.id))
+route('DELETE', '/api/uploads/:id', async ({ env, db, params, me }) => {
+  await abortUpload(env, db, await findUpload(db, params.id, me))
   return json({ ok: true })
-}, 'team')
+}, 'sender')
 
 // Deletes every version matching `where` (written against versions v), its files, answers and notes. It takes a
 // few statements whatever the number of photos: D1 allows 50 queries per request on Cloudflare's free plan.
@@ -1466,7 +1484,7 @@ route('POST', '/api/requests/:id/alike', async ({ request, env, db, params, me }
 }, 'team')
 
 // The media team's Settings: the Claude key, put in, changed or taken out. Only its last four characters come back.
-route('GET', '/api/settings', async ({ env, db }) => json({ ok: true, claude: await claudeKeyInfo(env, db) }), 'team')
+route('GET', '/api/settings', async ({ env, db }) => json({ ok: true, claude: await claudeKeyInfo(env, db), computers: await computersNow(db) }), 'team')
 route('POST', '/api/settings/claude', async ({ request, env, db }) => {
   await saveClaudeKey(env, db, (await body(request)).key)
   return json({ ok: true, claude: await claudeKeyInfo(env, db) })
@@ -1680,14 +1698,14 @@ route('POST', '/api/versions/:id/notes', async ({ request, env, ctx, url, db, pa
     nid, v.id, me.id, said, voiceType, hasVoice ? seconds : null,
     x !== null && y !== null ? x : null, x !== null && y !== null ? y : null, t !== null && t >= 0 ? t : null, at
   ]]
-  // A note from someone asked to review, who hadn't answered yet, means it needs changes. One sent from
-  // Needs changes says so whatever the earlier answer was.
+  // A note from someone asked to review, who hadn't answered yet, means it needs changes. One sent from Needs changes
+  // or Disapprove says so whatever the earlier answer was. (`changes` is what pages open since before Disapprove send.)
   if (reviewer) {
-    const over = form.get('changes') === '1'
+    const answer = ['changes', 'out'].find((x) => x === form.get('answer')) || (form.get('changes') === '1' ? 'changes' : null)
     writes.push([
-      `INSERT INTO decisions (version_id, person_id, verdict, at) VALUES (?, ?, 'changes', ?)
-       ON CONFLICT (version_id, person_id) DO ${over ? "UPDATE SET verdict = 'changes', at = excluded.at" : 'NOTHING'}`,
-      v.id, me.id, at
+      `INSERT INTO decisions (version_id, person_id, verdict, at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (version_id, person_id) DO ${answer ? 'UPDATE SET verdict = excluded.verdict, at = excluded.at' : 'NOTHING'}`,
+      v.id, me.id, answer || 'changes', at
     ])
   }
   await db.batch(writes)
@@ -1730,19 +1748,19 @@ route('DELETE', '/api/notes/:id', async ({ env, db, params, me }) => {
   const n = await findNote(db, params.id, me)
   if (n.person_id !== me.id && me.role !== 'team') fail(403, 'not-yours', 'Only the person who left a note can delete it.')
   if (n.voice_type) await files(env).delete(`n/${n.id}/voice`)
-  // Taking back the only note on something you said needs changes takes back the answer too: the team shouldn't
-  // be asked for changes with nothing to go on.
+  // Taking back the only note on something you said needs changes, or shouldn't go out, takes back the answer too: the
+  // team shouldn't be left with nothing to go on.
   const [, [left], [said]] = (await db.batch([
     ['DELETE FROM notes WHERE id = ?', n.id],
     ['SELECT COUNT(*) AS n FROM notes WHERE version_id = ? AND person_id = ?', n.version_id, n.person_id],
     ['SELECT verdict FROM decisions WHERE version_id = ? AND person_id = ?', n.version_id, n.person_id]
   ])).map((r) => r.results || [])
   let verdict = said?.verdict || null
-  if (n.person_id === me.id && verdict === 'changes' && !left.n) {
+  if (n.person_id === me.id && ['changes', 'out'].includes(verdict) && !left.n) {
     // It has no answer now, so they aren't finished with the review: reminders start again, and sending
     // their answers tells the team again.
     await db.batch([
-      ["DELETE FROM decisions WHERE version_id = ? AND person_id = ? AND verdict = 'changes'", n.version_id, n.person_id],
+      ["DELETE FROM decisions WHERE version_id = ? AND person_id = ? AND verdict IN ('changes', 'out')", n.version_id, n.person_id],
       [`UPDATE reviewers SET finished_at = NULL WHERE person_id = ? AND request_id = (
           SELECT i.request_id FROM versions v JOIN items i ON i.id = v.item_id WHERE v.id = ?)`, n.person_id, n.version_id]
     ])
@@ -1750,3 +1768,7 @@ route('DELETE', '/api/notes/:id', async ({ env, db, params, me }) => {
   }
   return json({ ok: true, verdict })
 })
+
+// ---------- Clips from a sermon ----------
+
+clipRoutes(route, { body, bytes, files, serve, guessesLeft, wrongGuess, background, removeRequest, startUpload })

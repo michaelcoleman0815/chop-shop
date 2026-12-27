@@ -5,19 +5,21 @@
 //   /r/:id/:item          a pastor on one item
 //   /r/:id/i/:item        the media team on one item
 //   /review/:id           a media team member answering a review they were asked to
-//   /people               the media team's list of people
+//   /clips                sermons for Cutalong to make clips from, for the media team
 //   /folders              links to the team's own folders, for everyone
-//   /settings             the media team's Claude key
+//   /settings             the media team's people, and its Claude key
 
-import { h, icon, api, mark, link, go, menu, initial, setNavigator, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay } from './ui.js'
+import { h, icon, api, mark, link, menu, initial, setNavigator, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay } from './ui.js'
 import { pastorHome, pastorReview } from './pastor.js'
-import { teamHome, teamRequest, teamItem, peoplePage } from './team.js'
+import { teamHome, teamRequest, teamItem } from './team.js'
 import { foldersPage } from './folders.js'
+import { clipsPage } from './clips.js'
 import { settingsPage } from './settings.js'
 import { keepFiling } from './filing.js'
 import { signedOut, setup } from './welcome.js'
 import { startWorker, keepPush, turnOff, needsGate, notifyGate } from './notify.js'
 
+// The way round the page: a bar down the left of a computer, or along the top when there's only one place to be.
 const top = h('header', { class: 'top' })
 const body = h('div', { id: 'view' })
 const foot = h('footer', { class: 'foot' })
@@ -33,24 +35,25 @@ function bar() {
   const gated = !app.me || needsGate(app)
   const places = gated ? [] : [
     ['/', 'Reviews', 'image', here === '/' || here.startsWith('/r/') || here.startsWith('/review/')],
+    team ? ['/clips', 'Clips', 'scissors', here === '/clips'] : null,
     // A pastor sees Folders once there's one to open.
     team || app.folders ? ['/folders', 'Folders', 'folder', here === '/folders'] : null,
-    team ? ['/people', 'People', 'people', here === '/people'] : null
+    team ? ['/settings', 'Settings', 'sliders', here === '/settings'] : null
   ].filter(Boolean)
   const several = places.length > 1
   // A review takes the whole screen: its own bar has the way back.
   document.body.dataset.on = gated ? 'gate' : /^\/(r|review)\//.test(here) ? (team && here.startsWith('/r/') ? 'team-review' : 'review') : 'list'
   document.body.classList.toggle('has-tabbar', several && document.body.dataset.on === 'list')
+  document.body.classList.toggle('has-side', several && document.body.dataset.on !== 'review')
   fill(tabbar, places.map(([to, name, shape, on]) => link(to, { 'aria-current': on ? 'page' : null }, icon(shape, 24), h('span', null, name))))
   fill(top, h('div', { class: 'top-row' },
     link('/', { class: 'brand', 'aria-label': `${app.team} review, home` }, mark(28), h('span', { class: 'brand-name' }, app.team), h('span', { class: 'brand-sub' }, 'review')),
     several ? h('nav', { class: 'nav', 'aria-label': 'Main' },
-      places.map(([to, name, , on]) => link(to, { 'aria-current': on ? 'page' : null }, name))) : null,
+      places.map(([to, name, shape, on]) => link(to, { 'aria-current': on ? 'page' : null, class: to === '/settings' ? 'nav-last' : null }, icon(shape, 21), h('span', null, name)))) : null,
     app.me ? menu('You', () => [
       { note: app.me.name },
-      team && !gated ? { label: 'Settings', icon: 'sliders', run: () => go('/settings') } : null,
       { label: 'Sign out', icon: 'out', run: signOut }
-    ].filter(Boolean), { face: initial(app.me.name) }) : null
+    ], { face: initial(app.me.name), name: app.me.name }) : null
   ))
 }
 
@@ -84,7 +87,13 @@ async function view() {
   if (needsGate(app)) return notifyGate(app, () => boot(location.pathname + location.search))
   const team = app.me.role === 'team'
   if (path === '/') return team ? teamHome(app, { archived: query.get('archived') === '1' }) : pastorHome(app)
-  if (parts[0] === 'people' && team) return peoplePage(app)
+  // People lived on a page of its own once: a link to it still opens where they are now.
+  if (parts[0] === 'people' && team) {
+    history.replaceState(null, '', '/settings')
+    bar()
+    return settingsPage(app)
+  }
+  if (parts[0] === 'clips' && team) return clipsPage(app)
   if (parts[0] === 'folders') return foldersPage(app)
   if (parts[0] === 'settings' && team) return settingsPage(app)
   if (parts[0] === 'review' && parts[1]) return pastorReview(app, parts[1], parts[2])
@@ -99,7 +108,7 @@ async function view() {
 // No "loading" screens. A list the phone has opened before (the reviews, the people) shows straight away from
 // what it remembers, and is drawn again only if the server says something changed. Anything else keeps the page
 // that's showing until the next one is ready, with a thin line along the top if that takes a moment.
-const QUICK = new Set(['/', '/people', '/folders', '/settings'])
+const QUICK = new Set(['/', '/clips', '/folders', '/settings'])
 
 function show(result) {
   current?.stop?.()

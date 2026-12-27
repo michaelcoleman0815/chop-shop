@@ -97,7 +97,7 @@ try {
   await team.getByRole('button', { name: 'Set it up' }).click()
   await team.getByRole('heading', { name: 'You’re in.' }).waitFor()
   await team.getByRole('button', { name: 'Add the pastors' }).click()
-  await team.getByRole('heading', { name: 'People' }).waitFor()
+  await team.getByRole('heading', { name: 'Settings' }).waitFor()
 
   await team.getByRole('button', { name: 'Add someone' }).click()
   await team.getByLabel('Name').fill('Pastor Dave Collins')

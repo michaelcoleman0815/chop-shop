@@ -18,11 +18,13 @@ out, and approve them.
   account. Their phone stays signed in after that.
 - **A Sunday's photos** come as a grid, and the pastor checks the ones they approve: a tap on a photo puts a check on
   it, **Check all** checks every one (to untick the few that shouldn't go out), and the magnifier in a photo's corner
-  opens it full screen, where they can swipe through and tap **Approve** or **Needs changes**. **Send my answers**
-  finishes: whatever is still unchecked is not approved, and the page says how many before it sends.
+  opens it full screen, where they can swipe through and tap **Approve**, **Needs changes** or **Disapprove**.
+  **Send my answers** finishes: whatever is still unchecked is not approved, and the page says how many before it sends.
 - **A handful of things** (a sermon clip, a few graphics; ten or fewer, `gridAfter` in `review.config.mjs`) come one at
-  a time instead, with two big answers: **Approve** or **Needs changes**.
-- **For changes** a pastor can type, record a voice note, and tap the photo (or a paused video) to show the spot.
+  a time instead, with three big answers: **Approve**, **Needs changes** or **Disapprove**.
+- **Needs changes** asks what should change, and **Disapprove** asks why it shouldn't go out. For either, a pastor can
+  type, record a voice note, and tap the photo (or a paused video) to show the spot. The media team sees it as **Not
+  approved** with the reason, and a review with nothing left to post says **Not approved** too.
 - **Folders** keeps the links to the team's own folders in one place: raw footage, raw photos, the approved and the
   edited ones, in Google Drive or anywhere else with a link. Everyone signed in can open them, copy one, or **Send all
   the links** in one message; the media team adds and changes them. The page keeps only the links. Who can open a folder
@@ -91,7 +93,7 @@ You need the Cloudflare account that has the `cutalong.io` domain. About 15 minu
    DNS record itself because `cutalong.io` is already on the account.
 7. **Deploy again** (*Deployments → Retry deployment*) so the bindings and the secret take effect.
 8. **Open tlcmedia.cutalong.io**, type the setup code and your name. You're on the media team. Add the pastors on the
-   People page with their email, and tap **Invite** to tell them how to sign in.
+   Settings page with their email, and tap **Invite** to tell them how to sign in.
 
 Cloudflare's free plan covers a church's use: Pages and its Functions are free up to 100,000 requests a day, D1 is
 free up to 5 GB, and R2 stores 10 GB free, then about 1.5 cents per GB a month, with no charge for downloads. Deleting a
@@ -101,7 +103,7 @@ review deletes its files, so storage stays small if the team tidies up after eac
 
 With this set up, the page opens on **Sign in**: a pastor types their email, a 6-digit code comes to it, and they're in.
 The code is in the email's subject, so it can be read from the notification, and six digits sign in by themselves.
-Their phone or computer then stays signed in for over a year. Codes only go to emails on the People page, work for
+Their phone or computer then stays signed in for over a year. Codes only go to emails in Settings, work for
 15 minutes and five tries, and at most five go to one person an hour.
 
 It sends through [Resend](https://resend.com), which is free for up to 3,000 emails a month (100 a day). The same key
@@ -139,7 +141,7 @@ for itself the first time.
   Review from the home screen, sign in, and turn notifications on there. The page walks them through it.
 - **Blocked by mistake:** the page says how to allow them again in the phone's settings, with a **Try again** button.
 
-The People page shows who has notifications on. Emails still go out as well, for new reviews and finished ones.
+Settings shows who has notifications on. Emails still go out as well, for new reviews and finished ones.
 
 ## Daily reminders
 
@@ -247,12 +249,14 @@ presses **Delete** (or **Upload**).
 
 1. In the [Claude Console](https://platform.claude.com), signed in with the church's account, open *API keys* and
    create a key. Add some credit under *Billing*.
-2. On the review page, open **Settings** (under your initial, top right), press **Add a key** and paste it. The page
-   checks it with Anthropic before saving it. Only the media team sees Settings.
+2. On the review page, open **Settings**, press **Add a key** and paste it. The page checks it with Anthropic before
+   saving it. Only the media team sees Settings.
 
 The key stays on the server, locked with the setup code in the database (change `SETUP_CODE` and it needs putting in
-again). `ANTHROPIC_API_KEY`, as a Secret in Cloudflare, works too. The page never sees it again after it's saved, only the media team can use it, and it's only ever used for
-this, with the model (Claude Opus 5.5) and the instructions fixed in `server/alike.js`. The page sends Claude the
+again), and the page never sees it once it's saved. `ANTHROPIC_API_KEY`, as a Secret in Cloudflare, works too. It's
+used for two things: this, and picking the moments in a sermon ([Clips](#clips-from-a-sermon)).
+
+For photos, the model (Claude Opus 5.5) and the instructions are fixed in `server/alike.js`. The page sends Claude the
 photos' thumbnails, up to 16 shot one after another at a time, cut where the scene changes. A photo unlike the shots
 on both sides of it isn't sent. That comes to roughly $1 to $4 for a Sunday of 500 to 800 photos (an estimate; the
 Console shows what it really cost). If the key stops working or the credit runs out, the page says so and goes back
@@ -263,7 +267,7 @@ to comparing pixels.
 - Nobody has a password. A link holds a long random key; the database keeps only a hash of it. Links stop working
   after 60 days (`linkDays` in `review.config.mjs`). A phone that opened one stays signed in for 400 days after it
   was last used.
-- On the People page, **Sign out everywhere** signs someone out on every device and stops every link they were sent.
+- In Settings, **Sign out everywhere** signs someone out on every device and stops every link they were sent.
   **Remove** does that and takes them off the list.
 - Pastors see only the reviews they were asked to look at, after they're sent, and only their own answers and notes.
   The media team sees everything.
@@ -275,6 +279,24 @@ to comparing pixels.
 
 `review.config.mjs` has the church's name (`TLC`), who messages come from (`TLC Media`), the country code for phone
 numbers, how long links last, and the largest upload. The words on the page are in `public/js/`.
+
+## Clips from a sermon
+
+On **Clips**, paste a YouTube or Google Drive link, or choose the video, and press **Make clips**. The clips come back
+underneath, in a review of their own that nobody has been sent yet.
+
+Cutalong makes them, so it has to be open on a computer. Pressing the button on a computer that has it opens it and
+connects the two; there's nothing to set up, and from then on it picks up sermons added from anywhere, a phone
+included, whenever it's open. Settings shows which computers are connected and can disconnect one.
+
+- Claude picks the moments with the key in Settings, for roughly $0.50 to $1 a sermon (an estimate). The key stays here: Cutalong's questions go through this page
+  (`/api/computer/claude`), and only while it has a sermon to clip.
+- A connected computer can fetch the sermon it was given, put clips in that sermon's review, and hear what was
+  answered about clips it made. It can't read anything else, or who said what.
+- What the pastors approve, send back or disapprove, and why, goes to Cutalong, and the next sermon is picked with it
+  in mind.
+- A sermon's file is erased once its clips are made. One that didn't work out keeps it three days for another try.
+- A Drive video has to be shared with *Anyone with the link*, and a YouTube one Public or Unlisted.
 
 ## Running it on your computer
 

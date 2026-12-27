@@ -130,7 +130,7 @@ export function setup(app, done) {
         h('p', { class: 'lead' }, app.can.login
           ? `This stays signed in. On another phone or computer, go to ${location.host} and sign in with ${result.me.email}.`
           : `This stays signed in. On another phone or computer, go to ${location.host} and sign in with the setup code.`),
-        h('button', { type: 'button', class: 'btn btn-primary', onclick: () => done('/people') }, 'Add the pastors', icon('right', 20))
+        h('button', { type: 'button', class: 'btn btn-primary', onclick: () => done('/settings') }, 'Add the pastors', icon('right', 20))
       )
     } catch (error) {
       problem(error)

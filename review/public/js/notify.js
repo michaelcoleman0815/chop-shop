@@ -129,7 +129,7 @@ const later = () => {
 
 // A small line under the reviews: an offer of notifications when this phone hasn't been asked (No thanks puts it
 // away for a month), that they're on with a way to test them, or that they're blocked with how to fix it.
-// `offer` leaves out the one saying they're on: that's for the People page, where the test is.
+// `offer` leaves out the one saying they're on: that's for Settings, where the test is.
 export function notifyCard(app, { offer = false } = {}) {
   if (!app.me || !app.push) return null
   const phone = /Mobi|iPhone|Android/.test(navigator.userAgent) ? 'phone' : 'computer'

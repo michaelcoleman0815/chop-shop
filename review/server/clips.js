@@ -1,0 +1,447 @@
+// Clips from a sermon: the media team adds one here (a YouTube or Google Drive link, or the file itself), Cutalong
+// makes the clips, and they come back as a review nobody has been sent yet.
+//
+// Nothing is edited here. The Clips page opens Cutalong with a link holding a one-time code, which Cutalong swaps for
+// a key of its own; nobody types or pastes anything. Only the key's hash is kept, and all it opens is what's below:
+// ask for a sermon, ask Claude about it (with the key in this page's Settings, which stays here), say how it's going,
+// put clips in that sermon's own review, and hear what was said about the clips Cutalong made, so it picks better next
+// time. It can't read anything else in the reviews, or who said what.
+
+import config from '../review.config.mjs'
+import { pushTo } from './push.js'
+import { claudeKeyInfo, withClaudeKey } from './keys.js'
+import { json, fail, now, id, secret, sha256, text, number, CURRENT } from './util.js'
+
+const MINUTE = 60 * 1000
+const DAY = 24 * 60 * MINUTE
+const CODE_MINUTES = 15
+// How often Cutalong asks for something to do, and how long after its last word it still counts as on.
+const ASK_SECONDS = 30
+const ON_MS = 3 * MINUTE
+// A sermon being clipped that nothing has been heard about for this long goes back in the line (the computer was
+// shut, say), three times at most.
+const LOST_MS = 10 * MINUTE
+const MOST_TRIES = 3
+// A sermon's own file is erased once its clips are made; one that didn't work out keeps its file this long to try again.
+const KEEP_FILE_DAYS = 3
+const PART = 8 * 1024 * 1024
+const MAX_PART = 12 * 1024 * 1024
+const MAX_PICTURE = 4 * 1024 * 1024
+// A long service's words are a few hundred KB; nothing Cutalong asks Claude is near this.
+const MAX_QUESTION = 4 * 1024 * 1024
+// The newest clips Cutalong hears back about at once.
+const MOST_ANSWERS = 150
+const STAGES = ['getting', 'listening', 'finding', 'making', 'sending']
+
+const file = (jid) => `s/${jid}/sermon`
+const still = (jid) => `s/${jid}/thumb`
+const since = (ms) => new Date(Date.now() - ms).toISOString()
+
+// ---------- What can be added ----------
+
+// A YouTube video or a Google Drive file, as the one address it's kept and opened by. Nothing else is ever handed to a
+// computer to fetch.
+export function sermonLink(given) {
+  let u
+  try {
+    const s = String(given || '').trim()
+    u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`)
+  } catch {
+    return null
+  }
+  const host = u.hostname.toLowerCase().replace(/^(www|m|music)\./, '')
+  let m
+  if (host === 'youtu.be') m = /^\/([\w-]{11})(?:\/|$)/.exec(u.pathname)
+  else if (host === 'youtube.com') m = /^\/(?:live|shorts|embed)\/([\w-]{11})(?:\/|$)/.exec(u.pathname) || (u.pathname === '/watch' && /^([\w-]{11})$/.exec(u.searchParams.get('v') || ''))
+  if (m) return { from: 'youtube', id: m[1], url: `https://www.youtube.com/watch?v=${m[1]}` }
+  if (host === 'drive.google.com') {
+    m = /^\/file\/(?:u\/\d+\/)?d\/([\w-]{10,})/.exec(u.pathname) || (/^\/(open|uc)$/.test(u.pathname) && /^([\w-]{10,})$/.exec(u.searchParams.get('id') || ''))
+    if (m) return { from: 'drive', id: m[1], url: `https://drive.google.com/file/d/${m[1]}/view` }
+    if (/\/folders\//.test(u.pathname)) return { from: 'folder' }
+  }
+  return null
+}
+
+// A YouTube video's own name and picture, which YouTube gives to anyone. Not worth waiting long for: without them the
+// row says "YouTube video" until Cutalong has opened it.
+async function aboutYouTube(env, link) {
+  const base = env.YOUTUBE || 'https://www.youtube.com'
+  const get = (address) => fetch(address, { signal: AbortSignal.timeout(4000) })
+  try {
+    const about = await get(`${base}/oembed?format=json&url=${encodeURIComponent(link.url)}`)
+    // 400 and 404 are for an address that isn't a video. (401 is only a video that can't be shown on other sites, and
+    // whether a private one can be opened is for Cutalong to find out.)
+    if ([400, 404].includes(about.status)) return { gone: true }
+    if (!about.ok) return {}
+    const { title, thumbnail_url: picture } = await about.json()
+    let thumb = null
+    if (/^https:\/\/i\.ytimg\.com\//.test(picture || '') || (env.YOUTUBE && String(picture).startsWith(env.YOUTUBE))) {
+      const p = await get(picture)
+      if (p.ok && p.headers.get('Content-Type') === 'image/jpeg') thumb = await p.arrayBuffer()
+    }
+    return { title: text(title, 120), thumb: thumb && thumb.byteLength <= MAX_PICTURE ? thumb : null }
+  } catch {
+    return {}
+  }
+}
+
+// ---------- Which computer is asking ----------
+
+export async function computerIn(request, db) {
+  // Where Claude's own library puts a key, for the one route that stands in for Anthropic.
+  const token = /^(?:Bearer )?([\w-]{43})$/.exec(request.headers.get('Authorization') || request.headers.get('x-api-key') || '')?.[1]
+  if (!token) return null
+  const c = await db.first('SELECT id, name FROM computers WHERE hash = ? AND removed_at IS NULL', await sha256(token))
+  return c && { id: `computer:${c.id}`, role: 'computer', name: c.name, computer: c.id }
+}
+
+async function forgetComputer(db, cid) {
+  await db.batch([
+    ['UPDATE computers SET removed_at = ? WHERE id = ?', now(), cid],
+    // What it was in the middle of goes back in the line for another.
+    ["UPDATE clip_jobs SET status = 'waiting', computer_id = NULL, stage = NULL, percent = 0 WHERE computer_id = ? AND status = 'working'", cid]
+  ])
+}
+
+const COMPUTERS = 'SELECT id, name, seen_at FROM computers WHERE removed_at IS NULL ORDER BY created_at'
+const shapeComputer = (c) => ({ id: c.id, name: c.name, on: c.seen_at > since(ON_MS) })
+export const computersNow = async (db) => (await db.all(COMPUTERS)).map(shapeComputer)
+
+// Whether a review is one Cutalong is in the middle of filling.
+export const clipsComing = async (db, rid) => Boolean(await db.first("SELECT id FROM clip_jobs WHERE request_id = ? AND status = 'working' AND seen_at > ?", rid, since(LOST_MS)))
+
+// ---------- Clearing up ----------
+
+async function dropFile(env, db, files, j) {
+  if (j.upload_id) await files(env).resumeMultipartUpload(file(j.id), j.upload_id).abort().catch(() => {})
+  await files(env).delete(file(j.id))
+  await db.run('UPDATE clip_jobs SET upload_id = NULL, file_ready = 0 WHERE id = ?', j.id)
+}
+
+async function removeJob(env, db, files, j) {
+  if (j.upload_id) await files(env).resumeMultipartUpload(file(j.id), j.upload_id).abort().catch(() => {})
+  await files(env).delete([file(j.id), still(j.id)])
+  await db.run('DELETE FROM clip_jobs WHERE id = ?', j.id)
+}
+
+// Run with the page's other tidying: rows as old as a review gets, uploads nobody finished, and the files of sermons
+// that didn't work out. A few at a time, to stay within what one request may do.
+export async function tidyClips(env, db, files) {
+  const old = await db.all(
+    `SELECT id, upload_id FROM clip_jobs WHERE (created_at < ? AND COALESCE(seen_at, created_at) < ?) OR (status = 'uploading' AND seen_at < ?) LIMIT 3`,
+    since((config.keepDays || 30) * DAY), since(DAY), since(DAY)
+  )
+  for (const j of old) await removeJob(env, db, files, j)
+  const spent = await db.all(
+    "SELECT id, upload_id FROM clip_jobs WHERE file_ready = 1 AND status IN ('failed', 'stopped') AND finished_at < ? LIMIT 3", since(KEEP_FILE_DAYS * DAY)
+  )
+  for (const j of spent) await dropFile(env, db, files, j)
+  await db.run('DELETE FROM computer_codes WHERE expires_at < ?', now())
+}
+
+// ---------- The routes ----------
+
+export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wrongGuess, background, removeRequest, startUpload }) {
+  const find = async (db, jid) => (await db.first('SELECT * FROM clip_jobs WHERE id = ?', jid)) || fail(404, 'no-sermon', 'That sermon isn’t here any more.')
+
+  const shape = (j, clips) => ({
+    id: j.id, title: j.title, from: j.from_where, link: j.link, ask: j.ask, status: j.status, stage: j.stage, n: j.n, of: j.of_n, percent: j.percent,
+    // Said once here, whichever page asks: a sermon nothing has been heard about for a while.
+    quiet: ['working', 'uploading'].includes(j.status) && j.seen_at < since(ON_MS), why: j.why, clips,
+    requestId: j.review_id || null, sent: Boolean(j.review_sent), canRetry: Boolean(j.link || j.file_ready), hasThumb: Boolean(j.has_thumb), by: j.by_name || null,
+    createdAt: j.created_at, finishedAt: j.finished_at
+  })
+
+  route('GET', '/api/clips', async ({ env, db }) => {
+    const [jobs, computers, made] = (await db.batch([
+      // One whose review has been deleted since has nothing left to show.
+      [`SELECT j.*, p.name AS by_name, r.id AS review_id, r.sent_at AS review_sent FROM clip_jobs j
+        LEFT JOIN people p ON p.id = j.created_by LEFT JOIN requests r ON r.id = j.request_id
+        WHERE j.status != 'done' OR r.id IS NOT NULL ORDER BY j.created_at DESC LIMIT 60`],
+      [COMPUTERS],
+      [`SELECT i.request_id, i.id, v.id AS version, v.name, v.duration FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+        WHERE i.request_id IN (SELECT request_id FROM clip_jobs WHERE request_id IS NOT NULL) ORDER BY i.position`]
+    ])).map((r) => r.results || [])
+    return json({
+      ok: true, claude: (await claudeKeyInfo(env, db)).on,
+      sermons: jobs.map((j) => shape(j, made.filter((c) => c.request_id === j.review_id).map((c) => ({ id: c.id, version: c.version, name: c.name, duration: c.duration })))),
+      computers: computers.map(shapeComputer)
+    })
+  }, 'team')
+
+  route('POST', '/api/clips', async ({ request, env, db, me }) => {
+    if (!(await claudeKeyInfo(env, db)).on) fail(409, 'no-claude', 'Add your Claude key in Settings first.')
+    const data = await body(request)
+    const jid = id()
+    const at = now()
+    const ask = text(data.ask, 300)
+    let title = text(data.title, 120)
+    if (data.file) {
+      const name = text(data.file.name, 200) || 'Sermon'
+      const size = number(data.file.size)
+      const type = text(data.file.type, 100).toLowerCase()
+      if (!size || size < 1) fail(400, 'empty-file', `“${name}” is empty.`)
+      if (!type.startsWith('video/')) fail(415, 'not-video', `“${name}” isn’t a video.`)
+      if (size > config.maxUploadMB * 1024 * 1024) fail(413, 'too-large', `“${name}” is larger than ${Math.round(config.maxUploadMB / 1000)} GB. Put it in Google Drive and paste its link instead.`)
+      const up = await files(env).createMultipartUpload(file(jid), { httpMetadata: { contentType: type } })
+      await db.run(
+        `INSERT INTO clip_jobs (id, title, from_where, file_name, file_size, upload_id, ask, status, created_by, created_at, seen_at)
+         VALUES (?, ?, 'file', ?, ?, ?, ?, 'uploading', ?, ?, ?)`,
+        jid, title || name.replace(/\.[^.]+$/, ''), name, Math.round(size), up.uploadId, ask, me.id, at, at
+      )
+      return json({ ok: true, id: jid, partSize: PART, parts: Math.ceil(size / PART) })
+    }
+    const link = sermonLink(data.link)
+    if (link?.from === 'folder') fail(400, 'a-folder', 'That’s a whole Drive folder. Open the sermon’s video in Drive and copy the link to that.')
+    if (!link) fail(400, 'not-a-link', 'Paste a link to a YouTube video or to a video in Google Drive.')
+    const about = link.from === 'youtube' ? await aboutYouTube(env, link) : {}
+    if (about.gone) fail(400, 'no-video', 'YouTube won’t open that video. Check the link, and that the video is Public or Unlisted.')
+    title ||= about.title || (link.from === 'youtube' ? 'YouTube video' : 'Google Drive video')
+    if (about.thumb) await files(env).put(still(jid), about.thumb, { httpMetadata: { contentType: 'image/jpeg' } })
+    await db.run(
+      `INSERT INTO clip_jobs (id, title, from_where, link, ask, status, has_thumb, created_by, created_at) VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
+      jid, title, link.from, link.url, ask, about.thumb ? 1 : 0, me.id, at
+    )
+    return json({ ok: true, id: jid })
+  }, 'team')
+
+  route('PUT', '/api/clips/:id/part/:n', async ({ request, env, db, params }) => {
+    const j = await find(db, params.id)
+    const n = Number(params.n)
+    if (j.status !== 'uploading' || !j.upload_id) fail(404, 'no-upload', 'That upload was stopped. Add the sermon again.')
+    if (!Number.isInteger(n) || n < 1 || n > Math.ceil(j.file_size / PART)) fail(400, 'part', 'That part isn’t one this file has.')
+    const part = await files(env).resumeMultipartUpload(file(j.id), j.upload_id).uploadPart(n, await bytes(request, MAX_PART))
+    // How far it's got, for everyone else looking at the page.
+    await db.run('UPDATE clip_jobs SET seen_at = ?, percent = MIN(0.99, percent + ?) WHERE id = ?', now(), 1 / Math.ceil(j.file_size / PART), j.id)
+    return json({ ok: true, n: part.partNumber, etag: part.etag })
+  }, 'team')
+
+  route('POST', '/api/clips/:id/uploaded', async ({ request, env, db, params }) => {
+    const j = await find(db, params.id)
+    // Finished already: the browser didn't hear the answer and asked again.
+    if (j.file_ready) return json({ ok: true, again: true })
+    if (j.status !== 'uploading' || !j.upload_id) fail(404, 'no-upload', 'That upload was stopped. Add the sermon again.')
+    const parts = ((await body(request, 1024 * 1024)).parts || [])
+      .map((p) => ({ partNumber: Number(p.n), etag: String(p.etag || '') })).filter((p) => Number.isInteger(p.partNumber) && p.etag)
+      .sort((a, b) => a.partNumber - b.partNumber)
+    if (parts.length !== Math.ceil(j.file_size / PART)) fail(400, 'parts', 'Some of the file didn’t arrive. Add the sermon again.')
+    const object = await files(env).resumeMultipartUpload(file(j.id), j.upload_id).complete(parts)
+    if (object.size !== j.file_size) {
+      await removeJob(env, db, files, { id: j.id })
+      fail(400, 'size', 'The file arrived a different size than it left. Add the sermon again.')
+    }
+    await db.run("UPDATE clip_jobs SET status = 'waiting', upload_id = NULL, file_ready = 1, percent = 0 WHERE id = ?", j.id)
+    return json({ ok: true })
+  }, 'team')
+
+  // The sermon's picture: a frame the browser or Cutalong took, while there isn't one.
+  const putStill = async ({ request, env, db }, j) => {
+    if (j.has_thumb) return json({ ok: true, already: true })
+    if (request.headers.get('Content-Type') !== 'image/jpeg') fail(415, 'not-image', 'A picture has to be a JPEG.')
+    await files(env).put(still(j.id), await bytes(request, MAX_PICTURE), { httpMetadata: { contentType: 'image/jpeg' } })
+    await db.run('UPDATE clip_jobs SET has_thumb = 1 WHERE id = ?', j.id)
+    return json({ ok: true })
+  }
+  route('PUT', '/api/clips/:id/thumb', async (c) => putStill(c, await find(c.db, c.params.id)), 'team')
+  route('GET', '/api/clips/:id/thumb', async ({ request, env, db, params }) => serve(request, env, still((await find(db, params.id)).id), { name: 'sermon.jpg' }), 'team')
+
+  route('POST', '/api/clips/:id/stop', async ({ db, params }) => {
+    const j = await find(db, params.id)
+    await db.run("UPDATE clip_jobs SET status = 'stopped', finished_at = ? WHERE id = ? AND status IN ('waiting', 'working')", now(), j.id)
+    return json({ ok: true })
+  }, 'team')
+
+  // From the start again. Clips it had already made go, unless someone has sent them on.
+  route('POST', '/api/clips/:id/retry', async ({ env, db, params }) => {
+    const j = await find(db, params.id)
+    if (!['failed', 'stopped'].includes(j.status)) return json({ ok: true })
+    if (!j.link && !j.file_ready) fail(409, 'no-file', 'The file has been erased since. Add the sermon again.')
+    await clearReview(env, db, j)
+    await db.run(
+      "UPDATE clip_jobs SET status = 'waiting', tries = 0, why = NULL, stage = NULL, n = NULL, of_n = NULL, percent = 0, clips = 0, computer_id = NULL, finished_at = NULL WHERE id = ?", j.id
+    )
+    return json({ ok: true })
+  }, 'team')
+
+  route('DELETE', '/api/clips/:id', async ({ env, db, params }) => {
+    const j = await db.first('SELECT id, upload_id FROM clip_jobs WHERE id = ?', params.id)
+    if (j) await removeJob(env, db, files, j)
+    return json({ ok: true })
+  }, 'team')
+
+  async function clearReview(env, db, j) {
+    if (!j.request_id) return
+    const r = await db.first('SELECT * FROM requests WHERE id = ? AND sent_at IS NULL', j.request_id)
+    if (r) await removeRequest(env, db, r)
+    await db.run('UPDATE clip_jobs SET request_id = NULL, clips = 0 WHERE id = ?', j.id)
+  }
+
+  // ---------- Connecting a computer ----------
+
+  // Opens Cutalong, which only takes a code from a page it knows (main/sermons in Cutalong).
+  route('POST', '/api/computers/code', async ({ url, db, me }) => {
+    const code = secret()
+    await db.run('INSERT INTO computer_codes (hash, made_by, expires_at) VALUES (?, ?, ?)', await sha256(code), me.id, new Date(Date.now() + CODE_MINUTES * MINUTE).toISOString())
+    return json({ ok: true, link: `cutalong://clips?site=${encodeURIComponent(url.origin)}&code=${code}`, minutes: CODE_MINUTES })
+  }, 'team')
+
+  route('DELETE', '/api/computers/:id', async ({ db, params }) => {
+    await forgetComputer(db, params.id)
+    return json({ ok: true })
+  }, 'team')
+
+  route('POST', '/api/computer/connect', async ({ request, db }) => {
+    if (!(await guessesLeft(db, request, 'computer', { most: 10 }))) fail(429, 'slow-down', 'Too many tries. Wait 15 minutes, then press Open Cutalong again.')
+    const data = await body(request)
+    const hash = await sha256(text(data.code, 100))
+    const code = await db.first(
+      `DELETE FROM computer_codes WHERE hash = ? AND expires_at > ? AND EXISTS
+        (SELECT 1 FROM people p WHERE p.id = made_by AND p.role = 'team' AND p.removed_at IS NULL) RETURNING made_by`, hash, now()
+    )
+    if (!code) {
+      await wrongGuess(db, request, 'computer')
+      fail(403, 'old-code', `That link has been used or is more than ${CODE_MINUTES} minutes old. Press Open Cutalong on the Clips page again.`)
+    }
+    const token = secret()
+    await db.run(
+      'INSERT INTO computers (id, name, hash, added_by, version, created_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      id(), text(data.name, 60) || 'Computer', await sha256(token), code.made_by, text(data.version, 20), now(), now()
+    )
+    return json({ ok: true, token, team: config.team, every: ASK_SECONDS })
+  }, 'public')
+
+  route('DELETE', '/api/computer', async ({ db, me }) => {
+    await forgetComputer(db, me.computer)
+    return json({ ok: true })
+  }, 'computer')
+
+  // ---------- What a connected computer does ----------
+
+  // The next sermon: the one it was in the middle of (Cutalong was closed and opened again), or the oldest one waiting,
+  // or one another computer went quiet on.
+  route('POST', '/api/computer/next', async ({ request, env, db, me }) => {
+    const data = await body(request)
+    const at = now()
+    await db.run('UPDATE computers SET seen_at = ?, version = ?, name = COALESCE(NULLIF(?, \'\'), name) WHERE id = ?', at, text(data.version, 20), text(data.name, 60), me.computer)
+    for (;;) {
+      const j = await db.first(
+        `UPDATE clip_jobs SET status = 'working', computer_id = ?, seen_at = ?, stage = 'getting', n = NULL, of_n = NULL, percent = 0, tries = tries + 1
+         WHERE id = (SELECT id FROM clip_jobs WHERE status = 'waiting' OR (status = 'working' AND (computer_id = ? OR seen_at < ?))
+           ORDER BY (status = 'working' AND computer_id = ?) DESC, created_at LIMIT 1) RETURNING *`,
+        me.computer, at, me.computer, since(LOST_MS), me.computer
+      )
+      if (!j) return json({ ok: true, sermon: null, every: ASK_SECONDS })
+      if (j.tries > MOST_TRIES) {
+        await db.run("UPDATE clip_jobs SET status = 'failed', why = ?, finished_at = ? WHERE id = ?", `Cutalong stopped part way ${MOST_TRIES} times. Check the computer has room and stays awake, then try again.`, at, j.id)
+        continue
+      }
+      // Begun before: what it had made is made again.
+      await clearReview(env, db, j)
+      return json({
+        ok: true, every: ASK_SECONDS,
+        sermon: { id: j.id, title: j.title, from: j.from_where, link: j.link, ask: j.ask, file: j.file_ready ? { name: j.file_name, size: j.file_size } : null, needsPicture: !j.has_thumb }
+      })
+    }
+  }, 'computer')
+
+  // A sermon this computer still has. One that was stopped, removed or given to another says so, and it lets go.
+  const mine = async (db, jid, me) => {
+    const j = await db.first("SELECT * FROM clip_jobs WHERE id = ? AND computer_id = ? AND status = 'working'", jid, me.computer)
+    return j || fail(410, 'let-go', 'That sermon was stopped.')
+  }
+
+  route('POST', '/api/computer/sermons/:id/progress', async ({ request, db, params, me }) => {
+    const j = await mine(db, params.id, me)
+    const data = await body(request)
+    const at = now()
+    const title = text(data.title, 120)
+    const count = (x) => (Number.isInteger(x) && x > 0 && x < 100 ? x : null)
+    await db.batch([
+      [`UPDATE clip_jobs SET seen_at = ?, stage = ?, n = ?, of_n = ?, percent = ?, title = CASE WHEN ? != '' AND title IN ('YouTube video', 'Google Drive video') THEN ? ELSE title END WHERE id = ?`,
+        at, STAGES.includes(data.stage) ? data.stage : j.stage, count(data.n), count(data.of), Math.min(1, Math.max(0, number(data.percent) ?? 0)), title, title, j.id],
+      ['UPDATE computers SET seen_at = ? WHERE id = ?', at, me.computer]
+    ])
+    return json({ ok: true })
+  }, 'computer')
+
+  // Cutalong's questions for Claude, asked with the key in Settings. The key never leaves here, and it only answers a
+  // computer that has a sermon.
+  route('POST', '/api/computer/claude/v1/messages', async ({ request, url, env, db, me }) => {
+    if (!(await db.first("SELECT id FROM clip_jobs WHERE computer_id = ? AND status = 'working'", me.computer))) fail(409, 'let-go', 'That sermon was stopped.')
+    if (Number(request.headers.get('Content-Length') || 0) > MAX_QUESTION) fail(413, 'too-large', 'That’s too much to ask Claude at once.')
+    const { ANTHROPIC_API_KEY: key } = await withClaudeKey(env, db)
+    if (!key) fail(409, 'no-claude', 'Add your Claude key in Settings first.')
+    const headers = { 'Content-Type': 'application/json', 'x-api-key': key }
+    for (const name of ['anthropic-version', 'anthropic-beta']) if (request.headers.get(name)) headers[name] = request.headers.get(name)
+    const answer = await fetch(`${env.CLAUDE_API || 'https://api.anthropic.com'}/v1/messages${url.searchParams.get('beta') === 'true' ? '?beta=true' : ''}`, { method: 'POST', headers, body: request.body, duplex: 'half' })
+    const back = { 'Content-Type': answer.headers.get('Content-Type') || 'application/json', 'Cache-Control': 'no-store' }
+    for (const name of ['retry-after', 'request-id']) if (answer.headers.get(name)) back[name] = answer.headers.get(name)
+    return new Response(answer.body, { status: answer.status, headers: back })
+  }, 'computer')
+
+  // What the pastors said about clips Cutalong made, for it to learn from: the answers, and what was typed with them,
+  // with nobody's name. Only its own cut of each (a fixed one sent later says nothing about the pick).
+  route('GET', '/api/computer/answers', async ({ db }) => {
+    const made = `versions v JOIN items i ON i.id = v.item_id JOIN requests r ON r.id = i.request_id
+      WHERE v.uploaded_by LIKE 'computer:%' AND v.number = 1`
+    const [clips, notes] = (await db.batch([
+      [`SELECT i.id AS item, r.title AS sermon, v.name, v.duration, MAX(d.at) AS at, SUM(d.verdict = 'approved') AS approved, SUM(d.verdict = 'changes') AS changes, SUM(d.verdict = 'out') AS out
+        FROM decisions d JOIN ${made} AND v.id = d.version_id GROUP BY v.id ORDER BY at DESC LIMIT ${MOST_ANSWERS}`],
+      [`SELECT i.id AS item, n.text, d.verdict FROM notes n JOIN decisions d ON d.version_id = n.version_id AND d.person_id = n.person_id JOIN ${made} AND v.id = n.version_id AND n.text != ''
+        ORDER BY n.created_at DESC LIMIT ${MOST_ANSWERS * 2}`]
+    ])).map((r) => r.results || [])
+    return json({
+      ok: true,
+      clips: clips.map((c) => ({ ...c, why: notes.filter((n) => n.item === c.item).map((n) => ({ verdict: n.verdict, text: n.text.slice(0, 300) })).reverse() }))
+    })
+  }, 'computer')
+
+  route('GET', '/api/computer/sermons/:id/file', async ({ request, env, db, params, me }) => {
+    const j = await mine(db, params.id, me)
+    if (!j.file_ready) fail(404, 'no-file', 'That sermon has no file here.')
+    return serve(request, env, file(j.id), { name: j.file_name, download: true })
+  }, 'computer')
+
+  route('PUT', '/api/computer/sermons/:id/thumb', async (c) => putStill(c, await mine(c.db, c.params.id, c.me)), 'computer')
+
+  // One clip, on its way into the sermon's review: this makes the review for the first, and gives back an upload that
+  // goes up in parts like any other file (the uploads routes let a computer finish the ones it started).
+  route('POST', '/api/computer/sermons/:id/clips', async ({ request, env, db, params, me }) => {
+    const j = await mine(db, params.id, me)
+    const data = await body(request)
+    let r = j.request_id && (await db.first('SELECT * FROM requests WHERE id = ?', j.request_id))
+    if (!r) {
+      r = { id: id() }
+      const pastors = await db.all("SELECT id FROM people WHERE role = 'pastor' AND removed_at IS NULL")
+      await db.batch([
+        ['INSERT INTO requests (id, title, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)', r.id, j.title, '', j.created_by, now()],
+        ...pastors.map((p) => ['INSERT INTO reviewers (request_id, person_id) VALUES (?, ?)', r.id, p.id]),
+        ['UPDATE clip_jobs SET request_id = ? WHERE id = ?', r.id, j.id]
+      ])
+    }
+    return json({ ok: true, ...(await startUpload(env, db, r, { name: data.name, size: data.size, type: 'video/mp4', kind: 'video', position: data.position }, me)) })
+  }, 'computer')
+
+  const tell = (env, ctx, db, j, title, words) => (j.created_by
+    ? background(ctx, pushTo(env, db, new Map([[j.created_by, { title, body: words, url: j.request_id ? `/r/${j.request_id}` : '/clips', tag: `clips-${j.id}` }]])))
+    : null)
+
+  route('POST', '/api/computer/sermons/:id/done', async ({ env, ctx, db, params, me }) => {
+    const j = await mine(db, params.id, me)
+    const { n } = await db.first('SELECT COUNT(*) AS n FROM items WHERE request_id = ?', j.request_id || '')
+    if (!n) fail(409, 'no-clips', 'None of its clips arrived.')
+    await db.run("UPDATE clip_jobs SET status = 'done', clips = ?, percent = 1, finished_at = ? WHERE id = ?", n, now(), j.id)
+    await dropFile(env, db, files, j)
+    await tell(env, ctx, db, j, `${n} clip${n === 1 ? '' : 's'} from “${j.title}”`, 'Look them over, then send them to the pastors.')
+    return json({ ok: true })
+  }, 'computer')
+
+  route('POST', '/api/computer/sermons/:id/failed', async ({ request, env, ctx, db, params, me }) => {
+    const j = await mine(db, params.id, me)
+    const why = text((await body(request)).why, 300) || 'Cutalong couldn’t finish it.'
+    const { n } = await db.first('SELECT COUNT(*) AS n FROM items WHERE request_id = ?', j.request_id || '')
+    await db.run("UPDATE clip_jobs SET status = 'failed', why = ?, clips = ?, finished_at = ? WHERE id = ?", why, n, now(), j.id)
+    await tell(env, ctx, db, { ...j, request_id: null }, `“${j.title}” didn’t work out`, why)
+    return json({ ok: true })
+  }, 'computer')
+}

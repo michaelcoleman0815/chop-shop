@@ -70,6 +70,8 @@ const PATHS = {
   eye: ['M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'],
   grid: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M14 14h7v7h-7z', 'M3 14h7v7H3z'],
   edit: ['M12 20h9', 'M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z'],
+  scissors: ['M6 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', 'M8.12 8.12 12 12', 'M20 4 8.12 15.88', 'M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', 'M14.8 14.8 20 20'],
+  monitor: ['M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', 'M8 21h8', 'M12 17v4'],
   sliders: ['M4 7h9', 'M17 7h3', 'M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z', 'M4 17h3', 'M11 17h9', 'M9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z'],
   spark: ['M12 3.5 14 9.6a1 1 0 0 0 .6.6L20.5 12l-5.9 1.8a1 1 0 0 0-.6.6L12 20.5l-2-6.1a1 1 0 0 0-.6-.6L3.5 12l5.9-1.8a1 1 0 0 0 .6-.6z']
 }
@@ -229,11 +231,11 @@ export const fileUrl = (versionId, which = 'original', download = false) =>
 // Each item is { label, icon, run, danger } , '-' for a rule, or { note } for a line of text. It closes on a
 // choice, Escape, or a tap elsewhere, and the arrow keys move through it. `face` puts someone's initial on the
 // button instead of the dots.
-export function menu(label, items, { face = '' } = {}) {
+export function menu(label, items, { face = '', name = '' } = {}) {
   const list = h('div', { class: 'menu-list', role: 'menu', hidden: true })
   const button = h('button', {
     type: 'button', class: `btn ${face ? 'btn-face' : 'btn-plain'} btn-icon`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': label, title: label
-  }, face || icon('more', 22))
+  }, face ? [h('span', { class: 'face-mark' }, face), name ? h('span', { class: 'face-name' }, name) : null] : icon('more', 22))
   const wrap = h('div', { class: 'menu' }, button, list)
   const entries = () => [...list.querySelectorAll('[role="menuitem"]')]
   const close = (refocus = false) => {
@@ -276,12 +278,14 @@ export function menu(label, items, { face = '' } = {}) {
   button.addEventListener('click', () => {
     if (!list.hidden) return close()
     fill(list, ...items().map(build))
-    list.classList.remove('menu-start')
+    list.classList.remove('menu-start', 'menu-up')
     list.hidden = false
     // It opens under the button towards the middle of the page: leftwards from a button on the right, rightwards
     // from one on the left, so it never runs off the screen.
     const box = button.getBoundingClientRect()
     if (box.left + box.width / 2 < document.documentElement.clientWidth / 2) list.classList.add('menu-start')
+    // And upwards from one near the foot of the screen, as the sidebar's is.
+    if (box.bottom + list.offsetHeight + 12 > window.innerHeight && box.top > list.offsetHeight + 12) list.classList.add('menu-up')
     button.setAttribute('aria-expanded', 'true')
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('keydown', keys, true)

@@ -47,11 +47,11 @@ export function kindOf(file) {
   return 'file'
 }
 
-function typeOf(file) {
+export function typeOf(file) {
   const ext = (file.name.split('.').pop() || '').toLowerCase()
   if (RAW.test(file.name)) return RAW_TYPES[ext] || (file.type.startsWith('image/') ? file.type : 'image/x-raw')
   if (file.type) return file.type
-  return { heic: 'image/heic', heif: 'image/heif', mov: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/x-m4v', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' }[ext] || 'application/octet-stream'
+  return { heic: 'image/heic', heif: 'image/heif', mov: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/x-m4v', webm: 'video/webm', mkv: 'video/x-matroska', avi: 'video/x-msvideo', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' }[ext] || 'application/octet-stream'
 }
 
 // A smaller JPEG of `source`, turned the way the camera says (EXIF orientation 3, 6 or 8) for RAW previews.
@@ -559,6 +559,29 @@ export function keepAwake(on) {
   else if (lock) lock.release().catch(() => {}).finally(() => (lock = null))
 }
 
+// A file's parts, three at a time, each to `path`/n. Gives back what the server needs to put them together.
+export async function inParts(file, { parts, partSize }, path, onPart, signal) {
+  const loaded = new Array(parts).fill(0)
+  const report = () => onPart(loaded.reduce((a, b) => a + b, 0) / file.size)
+  const done = []
+  let next = 1
+  const worker = async () => {
+    while (next <= parts) {
+      const n = next++
+      const slice = file.slice((n - 1) * partSize, Math.min(file.size, n * partSize))
+      const part = await tries(() => putPart(`${path}/${n}`, slice, (bytes) => {
+        loaded[n - 1] = bytes
+        report()
+      }, signal), signal)
+      loaded[n - 1] = slice.size
+      report()
+      done.push({ n: part.n, etag: part.etag })
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, parts) }, worker))
+  return done
+}
+
 export async function upload(requestId, file, { itemId = null, position = null, onProgress = () => {}, onPrepared = () => {}, signal } = {}) {
   onProgress(0, 'Getting it ready')
   const info = await prepare(file)
@@ -579,24 +602,7 @@ export async function upload(requestId, file, { itemId = null, position = null, 
         }), signal)
       }
     }
-    const loaded = new Array(started.parts).fill(0)
-    const report = () => onProgress(loaded.reduce((a, b) => a + b, 0) / file.size, 'Uploading')
-    const done = []
-    let next = 1
-    const worker = async () => {
-      while (next <= started.parts) {
-        const n = next++
-        const slice = file.slice((n - 1) * started.partSize, Math.min(file.size, n * started.partSize))
-        const part = await tries(() => putPart(`/api/uploads/${uid}/part/${n}`, slice, (bytes) => {
-          loaded[n - 1] = bytes
-          report()
-        }, signal), signal)
-        loaded[n - 1] = slice.size
-        report()
-        done.push({ n: part.n, etag: part.etag })
-      }
-    }
-    await Promise.all(Array.from({ length: Math.min(3, started.parts) }, worker))
+    const done = await inParts(file, started, `/api/uploads/${uid}/part`, (part) => onProgress(part, 'Uploading'), signal)
     onProgress(1, 'Finishing')
     // Safe to ask again: the server gives back the same photo if it had already finished it.
     return await tries(() => api.post(`/api/uploads/${uid}/done`, {

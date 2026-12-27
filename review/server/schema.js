@@ -104,7 +104,7 @@ export const SCHEMA = [
     tries INTEGER NOT NULL DEFAULT 0,
     at TEXT NOT NULL
   )`,
-  // Approved, needs changes, or not approved (a photo left unchecked when the pastor sent their answers).
+  // Approved, needs changes, or not approved (someone said why, or a photo left unchecked when they sent their answers).
   `CREATE TABLE IF NOT EXISTS decisions (
     version_id TEXT NOT NULL,
     person_id TEXT NOT NULL,
@@ -126,6 +126,47 @@ export const SCHEMA = [
     created_at TEXT NOT NULL,
     done_at TEXT
   )`,
+  // Sermons to make clips from (server/clips.js): where each comes from, how far Cutalong has got, and the review its
+  // clips are in. seen_at is when it was last heard about, by the browser sending the file or the computer clipping it.
+  `CREATE TABLE IF NOT EXISTS clip_jobs (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    from_where TEXT NOT NULL CHECK (from_where IN ('youtube', 'drive', 'file')),
+    link TEXT,
+    file_name TEXT,
+    file_size INTEGER,
+    file_ready INTEGER NOT NULL DEFAULT 0,
+    upload_id TEXT,
+    has_thumb INTEGER NOT NULL DEFAULT 0,
+    ask TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('uploading', 'waiting', 'working', 'done', 'failed', 'stopped')),
+    stage TEXT,
+    n INTEGER,
+    of_n INTEGER,
+    percent REAL NOT NULL DEFAULT 0,
+    why TEXT,
+    tries INTEGER NOT NULL DEFAULT 0,
+    clips INTEGER NOT NULL DEFAULT 0,
+    computer_id TEXT,
+    request_id TEXT,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    seen_at TEXT,
+    finished_at TEXT
+  )`,
+  // The computers with Cutalong that make them. Only a hash of each one's key is kept, as with sign-ins.
+  `CREATE TABLE IF NOT EXISTS computers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    hash TEXT NOT NULL UNIQUE,
+    added_by TEXT,
+    version TEXT,
+    created_at TEXT NOT NULL,
+    seen_at TEXT NOT NULL,
+    removed_at TEXT
+  )`,
+  // Codes for connecting one: good once, for a few minutes.
+  `CREATE TABLE IF NOT EXISTS computer_codes (hash TEXT PRIMARY KEY, made_by TEXT NOT NULL, expires_at TEXT NOT NULL)`,
   // Links to the team's own folders (Google Drive and the like), shown to everyone signed in, so nobody has to ask
   // for them again.
   `CREATE TABLE IF NOT EXISTS folders (

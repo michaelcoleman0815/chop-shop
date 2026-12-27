@@ -13,6 +13,9 @@ import { fakePush, fakePhone } from './fake-push.mjs'
 import { fakeClaude } from './fake-claude.mjs'
 import { execFileSync } from 'node:child_process'
 import { folderId } from '../server/drive.js'
+import { createServer } from 'node:http'
+import { sermonLink, tidyClips } from '../server/clips.js'
+import { database } from '../server/util.js'
 
 const ORIGIN = 'https://tlcmedia.cutalong.io'
 
@@ -1017,6 +1020,58 @@ test('an iPhone’s Home Screen copy signs in once with its own link, and a note
   }
 })
 
+test('disapproving says why, shows as not approved, and goes if the reason is taken back', async () => {
+  const { env, done } = world({ outbox: [] })
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const people = []
+    for (const name of ['Dave', 'Ruth']) {
+      const added = await lead.api('POST', '/api/people', { json: { name: `Pastor ${name}`, email: `${name.toLowerCase()}@example.org` } })
+      const invite = await lead.api('POST', `/api/people/${added.person.id}/link`, { json: {} })
+      people.push((await signInWith(env, invite.url)).b)
+    }
+    const [dave, ruth] = people
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Clips' } })
+    const versions = []
+    for (const name of ['a.jpg', 'b.jpg']) {
+      const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name, type: 'image/jpeg', size: 4, kind: 'photo' } })
+      const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1, 2, 3, 4]), headers: { 'Content-Type': 'application/octet-stream' } })
+      versions.push((await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })).versionId)
+    }
+    await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })
+    const statusNow = async () => (await lead.api('GET', '/api/requests')).requests[0].status
+    const say = (b, v, answer, words) => {
+      const form = new FormData()
+      form.set('text', words)
+      form.set('answer', answer)
+      return b.api('POST', `/api/versions/${v}/notes`, { body: form })
+    }
+
+    // It needs a reason, and takes the place of an earlier answer.
+    assert.equal((await say(dave, versions[0], 'out', '')).status, 400)
+    await dave.api('PUT', `/api/versions/${versions[0]}/decision`, { json: { verdict: 'approved' } })
+    const no = await say(dave, versions[0], 'out', 'The family asked us not to share it')
+    assert.equal(no.verdict, 'out')
+    const seen = (await lead.api('GET', `/api/requests/${r.id}`)).items.find((i) => i.current.id === versions[0]).current
+    assert.deepEqual(seen.decisions.map((d) => d.verdict), ['out'])
+    assert.equal(seen.notes[0].text, 'The family asked us not to share it')
+
+    // One of the two can still go out. Once neither can, the review says so, whoever else is still to answer.
+    assert.equal(await statusNow(), 'waiting')
+    await say(ruth, versions[1], 'out', 'Out of focus')
+    assert.equal(await statusNow(), 'out')
+    // An answer that isn't one of the two is read as a plain note, which leaves the answer alone.
+    assert.equal((await say(ruth, versions[1], 'approved', 'Hm')).verdict, 'out')
+
+    // Taking the reason back takes the answer with it.
+    assert.equal((await dave.api('DELETE', `/api/notes/${no.note.id}`)).verdict, null)
+    assert.equal(await statusNow(), 'waiting')
+  } finally {
+    done()
+  }
+})
+
 test('a review is finished only when the answers are sent, and taking back a lone note opens it again', async () => {
   const { env, done } = world({ outbox: [] })
   try {
@@ -1362,5 +1417,380 @@ test('the Claude key goes in on Settings: checked first, only for the media team
   } finally {
     await claude.close()
     done()
+  }
+})
+
+// ---------- Clips from a sermon ----------
+
+test('only a YouTube video or a Google Drive file is taken as a sermon', () => {
+  const watch = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+  for (const good of [watch, 'youtu.be/dQw4w9WgXcQ?si=abc', 'https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=4s', 'https://youtube.com/live/dQw4w9WgXcQ?feature=share',
+    'https://www.youtube.com/shorts/dQw4w9WgXcQ', '  www.youtube.com/watch?app=desktop&v=dQw4w9WgXcQ ']) assert.equal(sermonLink(good)?.url, watch, good)
+  for (const good of ['https://drive.google.com/file/d/1AbCdEfGhIj_kL/view?usp=sharing', 'drive.google.com/open?id=1AbCdEfGhIj_kL', 'https://drive.google.com/file/u/1/d/1AbCdEfGhIj_kL/edit']) {
+    assert.equal(sermonLink(good)?.url, 'https://drive.google.com/file/d/1AbCdEfGhIj_kL/view', good)
+  }
+  assert.equal(sermonLink('https://drive.google.com/drive/folders/1AbCdEfGhIj_kL').from, 'folder')
+  for (const bad of ['', 'sunday', 'https://youtube.com/@church', 'https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ', 'https://evil.example/?u=youtu.be/dQw4w9WgXcQ',
+    'https://www.youtube.com/playlist?list=PL123', 'https://user:pw@evil.example/file/d/1AbCdEfGhIj_kL/view', 'file:///etc/passwd', 'http://127.0.0.1/watch?v=dQw4w9WgXcQ', 'https://vimeo.com/1234']) {
+    assert.equal(sermonLink(bad), null, bad)
+  }
+})
+
+// YouTube, as far as this page asks it: one video with a name and a picture, and nothing else.
+async function fakeYouTube() {
+  const server = createServer((request, response) => {
+    const url = new URL(request.url, 'http://x')
+    if (url.pathname === '/still.jpg') return response.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+    if (url.pathname !== '/oembed' || !url.searchParams.get('url').endsWith('goodVideo01')) return response.writeHead(404).end('Not Found')
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ title: 'Faith over fear', thumbnail_url: `${base}/still.jpg` }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  return { url: base, close: () => new Promise((resolve) => server.close(resolve)) }
+}
+
+// Cutalong on a computer: no cookie, no Origin, only the key it was given.
+function cutalong(env) {
+  const c = { token: null }
+  c.call = (method, path, { json, body, headers = {} } = {}) => handle(new Request(ORIGIN + path, {
+    method, headers: { ...(c.token ? { Authorization: `Bearer ${c.token}` } : {}), ...(json ? { 'Content-Type': 'application/json' } : {}), ...headers }, body: json ? JSON.stringify(json) : body
+  }), env, {})
+  c.api = async (...given) => {
+    const before = env.DB.queries
+    const response = await c.call(...given)
+    assert.ok(env.DB.queries - before <= 50, `${given[0]} ${given[1]} used ${env.DB.queries - before} queries`)
+    return { status: response.status, ...(await response.json()) }
+  }
+  c.connect = async (link, name = 'Church Mac') => {
+    const answer = await c.api('POST', '/api/computer/connect', { json: { code: new URL(link).searchParams.get('code'), name, version: '0.7.6' } })
+    if (answer.ok) c.token = answer.token
+    return answer
+  }
+  c.clip = async (sermon, name, bytes = 'the clip itself') => {
+    const up = await c.api('POST', `/api/computer/sermons/${sermon}/clips`, { json: { name, size: Buffer.byteLength(bytes) } })
+    if (!up.ok) return up
+    for (const which of ['thumb', 'view']) assert.equal((await c.api('PUT', `/api/uploads/${up.id}/${which}`, { body: 'jpeg', headers: { 'Content-Type': 'image/jpeg' } })).status, 200)
+    const part = await c.api('PUT', `/api/uploads/${up.id}/part/1`, { body: bytes })
+    return c.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [{ n: 1, etag: part.etag }], width: 1080, height: 1920, duration: 41 } })
+  }
+  return c
+}
+
+async function clipsWorld() {
+  const { env, done } = world()
+  const youtube = await fakeYouTube()
+  env.YOUTUBE = youtube.url
+  // Anthropic, as far as it's asked anything here: what it was sent, sent back.
+  const asked = []
+  const anthropic = createServer(async (request, response) => {
+    let body = ''
+    for await (const chunk of request) body += chunk
+    asked.push({ url: request.url, headers: request.headers, body })
+    response.writeHead(asked.status || 200, { 'Content-Type': 'application/json', 'request-id': 'req_1', 'set-cookie': 'a=b' }).end(asked.answer || '{"type":"message"}')
+  })
+  await new Promise((resolve) => anthropic.listen(0, '127.0.0.1', resolve))
+  env.CLAUDE_API = `http://127.0.0.1:${anthropic.address().port}`
+  env.ANTHROPIC_API_KEY = 'sk-ant-the-churchs-own'
+  const lead = browser(env)
+  await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+  const dave = (await lead.api('POST', '/api/people', { json: { name: 'Pastor Dave', email: 'dave@example.org' } })).person
+  const { b: pastor } = await signInWith(env, (await lead.api('POST', `/api/people/${dave.id}/link`, { json: {} })).url)
+  const connect = async (name) => {
+    const c = cutalong(env)
+    assert.equal((await c.connect((await lead.api('POST', '/api/computers/code', { json: {} })).link, name)).ok, true)
+    return c
+  }
+  const sermons = async () => (await lead.api('GET', '/api/clips')).sermons
+  const age = (table, column, minutes, where = '1 = 1') => env.DB.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${where}`).bind(new Date(Date.now() - minutes * 60000).toISOString()).run()
+  return { env, lead, pastor, connect, sermons, age, asked, done: async () => { await youtube.close(); await new Promise((resolve) => anthropic.close(resolve)); done() } }
+}
+
+test('a sermon goes from a link to a review full of clips, made by a connected computer', async () => {
+  const { env, lead, pastor, connect, sermons, done } = await clipsWorld()
+  try {
+    // The media team's alone.
+    for (const [method, path] of [['GET', '/api/clips'], ['POST', '/api/clips'], ['POST', '/api/computers/code']]) {
+      assert.equal((await pastor.api(method, path, method === 'POST' ? { json: { link: 'youtu.be/goodVideo01' } } : {})).status, 403, path)
+      assert.equal((await browser(env).api(method, path, method === 'POST' ? { json: {} } : {})).status, 401, path)
+    }
+    assert.equal((await lead.api('POST', '/api/clips', { json: { link: 'our sermon' } })).error, 'not-a-link')
+    assert.equal((await lead.api('POST', '/api/clips', { json: { link: 'https://drive.google.com/drive/folders/1AbCdEfGhIj_kL' } })).error, 'a-folder')
+    assert.equal((await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/nobodyHome1' } })).error, 'no-video')
+    const { id } = await lead.api('POST', '/api/clips', { json: { link: 'https://youtu.be/goodVideo01?si=x', ask: 'The part about fear' } })
+    let [s] = await sermons()
+    assert.deepEqual([s.title, s.status, s.hasThumb, s.by, s.requestId], ['Faith over fear', 'waiting', true, 'Sam Rivera', null])
+    assert.equal((await lead.call('GET', `/api/clips/${id}/thumb`)).headers.get('Content-Type'), 'image/jpeg')
+    assert.equal((await pastor.call('GET', `/api/clips/${id}/thumb`)).status, 403)
+
+    // Nothing answers without a computer's own key; a person's sign-in isn't one, and a computer's isn't a person's.
+    assert.equal((await cutalong(env).api('POST', '/api/computer/next', { json: {} })).status, 401)
+    assert.equal((await lead.api('POST', '/api/computer/next', { json: {} })).status, 401)
+    const mac = await connect('Church Mac')
+    for (const path of ['/api/me', '/api/people', '/api/requests', '/api/clips', '/api/folders', '/api/settings']) {
+      const r = await mac.api('GET', path)
+      assert.ok(path === '/api/me' ? !r.me : r.status === 401, path)
+    }
+    assert.deepEqual((await lead.api('GET', '/api/clips')).computers.map((c) => [c.name, c.on]), [['Church Mac', true]])
+
+    const { sermon } = await mac.api('POST', '/api/computer/next', { json: { version: '0.7.6' } })
+    assert.deepEqual([sermon.id, sermon.link, sermon.ask, sermon.file], [id, 'https://www.youtube.com/watch?v=goodVideo01', 'The part about fear', null])
+    await mac.api('POST', `/api/computer/sermons/${id}/progress`, { json: { stage: 'finding', percent: 0.4 } })
+    ;[s] = await sermons()
+    assert.deepEqual([s.status, s.stage, s.percent, s.quiet, s.clips], ['working', 'finding', 0.4, false, []])
+    await mac.api('POST', `/api/computer/sermons/${id}/progress`, { json: { stage: 'making', n: 1, of: 2, percent: 7 } })
+    ;[s] = await sermons()
+    assert.deepEqual([s.stage, s.n, s.of, s.percent], ['making', 1, 2, 1])
+
+    // The clips land in one review of their own, asked of the pastors, sent to nobody, and not sendable half full.
+    assert.equal((await mac.clip(id, 'Fear is a liar.mp4')).ok, true)
+    ;[s] = await sermons()
+    assert.deepEqual(s.clips.map((c) => [c.name, c.duration]), [['Fear is a liar.mp4', 41]], 'each shows as soon as it’s in')
+    assert.equal((await lead.call('GET', `/api/files/${s.clips[0].version}/thumb`)).status, 200)
+    assert.equal((await lead.api('POST', `/api/requests/${s.requestId}/send`, { json: {} })).error, 'clips-coming')
+    assert.equal((await mac.clip(id, 'Walk on the water.mp4')).ok, true)
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${id}/done`, { json: {} })).ok, true)
+    ;[s] = await sermons()
+    assert.deepEqual([s.status, s.clips.map((c) => c.name), s.sent], ['done', ['Fear is a liar.mp4', 'Walk on the water.mp4'], false])
+    const review = await lead.api('GET', `/api/requests/${s.requestId}`)
+    assert.equal(review.request.title, 'Faith over fear')
+    assert.deepEqual(review.items.map((i) => i.current.name), ['Fear is a liar.mp4', 'Walk on the water.mp4'])
+    assert.deepEqual(review.reviewers.map((p) => p.name), ['Pastor Dave'])
+    assert.equal((await lead.api('POST', `/api/requests/${s.requestId}/send`, { json: {} })).ok, true)
+    assert.equal((await sermons())[0].sent, true)
+
+    // Finished with: nothing more goes in, and there's nothing else to do.
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${id}/clips`, { json: { name: 'x.mp4', size: 3 } })).status, 410)
+    assert.equal((await mac.api('POST', '/api/computer/next', { json: {} })).sermon, null)
+
+    // Taking the row away leaves the review.
+    await lead.api('DELETE', `/api/clips/${id}`)
+    assert.deepEqual(await sermons(), [])
+    assert.equal((await lead.api('GET', `/api/requests/${s.requestId}`)).status, 200)
+  } finally {
+    await done()
+  }
+})
+
+test('a sermon sent up as a file is fetched by the computer, then erased', async () => {
+  const { env, lead, connect, sermons, done } = await clipsWorld()
+  try {
+    assert.equal((await lead.api('POST', '/api/clips', { json: { file: { name: 'notes.pdf', type: 'application/pdf', size: 9 } } })).error, 'not-video')
+    assert.equal((await lead.api('POST', '/api/clips', { json: { file: { name: 'all.mp4', type: 'video/mp4', size: 9e9 } } })).status, 413)
+    const bytes = Buffer.alloc(8 * 1024 * 1024 + 10, 7)
+    const { id, parts } = await lead.api('POST', '/api/clips', { json: { file: { name: 'Sunday 10am.mp4', type: 'video/mp4', size: bytes.length } } })
+    assert.equal(parts, 2)
+    const mac = await connect()
+    assert.equal((await mac.api('POST', '/api/computer/next', { json: {} })).sermon, null, 'not while it’s still going up')
+    const sent = []
+    for (const n of [1, 2]) sent.push(await lead.api('PUT', `/api/clips/${id}/part/${n}`, { body: bytes.subarray((n - 1) * 8 * 1024 * 1024, n * 8 * 1024 * 1024) }))
+    assert.equal((await lead.api('PUT', `/api/clips/${id}/part/3`, { body: 'x' })).status, 400)
+    assert.equal((await lead.api('POST', `/api/clips/${id}/uploaded`, { json: { parts: sent.slice(0, 1) } })).error, 'parts')
+    assert.equal((await lead.api('POST', `/api/clips/${id}/uploaded`, { json: { parts: sent } })).ok, true)
+    assert.equal((await lead.api('POST', `/api/clips/${id}/uploaded`, { json: { parts: sent } })).again, true)
+    assert.equal((await lead.api('PUT', `/api/clips/${id}/thumb`, { body: 'jpeg', headers: { 'Content-Type': 'image/jpeg' } })).ok, true)
+    assert.equal((await lead.api('GET', '/api/requests')).storage.used, bytes.length)
+
+    const { sermon } = await mac.api('POST', '/api/computer/next', { json: {} })
+    assert.deepEqual([sermon.title, sermon.file, sermon.needsPicture], ['Sunday 10am', { name: 'Sunday 10am.mp4', size: bytes.length }, false])
+    const got = await mac.call('GET', `/api/computer/sermons/${id}/file`, { headers: { Range: 'bytes=8388600-' } })
+    assert.equal(got.status, 206)
+    assert.equal((await got.arrayBuffer()).byteLength, 18)
+    // Another computer can't fetch it.
+    const other = await connect('Someone’s laptop')
+    assert.equal((await other.call('GET', `/api/computer/sermons/${id}/file`)).status, 410)
+
+    // It didn't work out: the reason shows, the file stays for another try, and then goes when the clips are made.
+    await mac.api('POST', `/api/computer/sermons/${id}/failed`, { json: { why: 'Your Claude account is out of credit.' } })
+    let [s] = await sermons()
+    assert.deepEqual([s.status, s.why, s.canRetry], ['failed', 'Your Claude account is out of credit.', true])
+    await lead.api('POST', `/api/clips/${id}/retry`)
+    await mac.api('POST', '/api/computer/next', { json: {} })
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${id}/done`, { json: {} })).error, 'no-clips')
+    await mac.clip(id, 'One.mp4')
+    await mac.api('POST', `/api/computer/sermons/${id}/done`, { json: {} })
+    ;[s] = await sermons()
+    assert.equal(s.status, 'done')
+    assert.equal(await env.FILES.head(`s/${id}/sermon`), null)
+    assert.equal((await lead.api('GET', '/api/requests')).storage.used, 'the clip itself'.length)
+  } finally {
+    await done()
+  }
+})
+
+test('connecting a computer: a code works once, for fifteen minutes, and a disconnected one is shut out', async () => {
+  const { env, lead, connect, sermons, age, done } = await clipsWorld()
+  try {
+    const { link } = await lead.api('POST', '/api/computers/code', { json: {} })
+    // What the page opens: Cutalong itself, told which page is asking.
+    assert.match(link, /^cutalong:\/\/clips\?/)
+    assert.equal(new URL(link).searchParams.get('site'), ORIGIN)
+    // It isn't a way to sign in.
+    assert.equal((await browser(env).call('GET', `/in/${new URL(link).searchParams.get('code')}`)).headers.get('Set-Cookie'), null)
+    const one = cutalong(env)
+    assert.equal((await one.connect(link)).ok, true)
+    assert.equal((await cutalong(env).connect(link)).error, 'old-code')
+    const late = (await lead.api('POST', '/api/computers/code', { json: {} })).link
+    await age('computer_codes', 'expires_at', 1)
+    assert.equal((await cutalong(env).connect(late)).error, 'old-code')
+    for (let n = 0; n < 8; n++) await cutalong(env).connect(`cutalong://clips?code=wrong${n}`)
+    assert.equal((await cutalong(env).connect('cutalong://clips?code=again')).status, 429)
+    const kept = JSON.stringify((await env.DB.prepare('SELECT * FROM computers').all()).results)
+    assert.ok(!kept.includes(one.token))
+
+    // Disconnected from the page: what it was doing goes back in the line.
+    await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })
+    await one.api('POST', '/api/computer/next', { json: {} })
+    const [{ id }] = (await lead.api('GET', '/api/settings')).computers
+    await lead.api('DELETE', `/api/computers/${id}`)
+    assert.equal((await one.api('POST', '/api/computer/next', { json: {} })).error, 'not-connected')
+    assert.equal((await sermons())[0].status, 'waiting')
+    assert.deepEqual((await lead.api('GET', '/api/clips')).computers, [])
+  } finally {
+    await done()
+  }
+})
+
+test('Cutalong asks Claude with the key in Settings, which never leaves the page', async () => {
+  const { env, lead, connect, sermons, asked, done } = await clipsWorld()
+  try {
+    // No key: nothing starts, and the page knows to ask for one.
+    delete env.ANTHROPIC_API_KEY
+    assert.equal((await lead.api('GET', '/api/clips')).claude, false)
+    assert.equal((await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })).error, 'no-claude')
+    env.ANTHROPIC_API_KEY = 'sk-ant-the-churchs-own'
+    assert.equal((await lead.api('GET', '/api/clips')).claude, true)
+
+    const mac = await connect()
+    // As Claude's own library sends it: the computer's key where Anthropic's would be, and no Bearer.
+    const ask = (key = mac.token, body = '{"model":"claude-opus-5-5"}', query = '') => handle(new Request(`${ORIGIN}/api/computer/claude/v1/messages${query}`, {
+      method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'a,b', 'Content-Type': 'application/json', Cookie: 'x=y' }, body
+    }), env, {})
+    assert.equal((await ask()).status, 409, 'only while it has a sermon')
+    const { id } = await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })
+    await mac.api('POST', '/api/computer/next', { json: {} })
+    const answer = await ask(mac.token, '{"model":"claude-opus-5-5"}', '?beta=true&x=1')
+    assert.deepEqual([answer.status, answer.headers.get('request-id'), answer.headers.get('set-cookie'), await answer.json()], [200, 'req_1', null, { type: 'message' }])
+    assert.equal(asked.length, 1)
+    assert.deepEqual([asked[0].url, asked[0].body], ['/v1/messages?beta=true', '{"model":"claude-opus-5-5"}'])
+    assert.deepEqual([asked[0].headers['x-api-key'], asked[0].headers['anthropic-version'], asked[0].headers['anthropic-beta'], asked[0].headers.cookie], ['sk-ant-the-churchs-own', '2023-06-01', 'a,b', undefined])
+    assert.ok(!JSON.stringify(await mac.api('POST', '/api/computer/next', { json: {} })).includes('sk-ant'))
+
+    // What Anthropic says comes back as it said it, for Cutalong to put in words.
+    asked.status = 400
+    asked.answer = '{"type":"error","error":{"message":"Your credit balance is too low"}}'
+    const no = await ask()
+    assert.deepEqual([no.status, (await no.json()).error.message], [400, 'Your credit balance is too low'])
+    // Nobody else's, and nothing once the sermon is let go.
+    assert.equal((await ask('a'.repeat(43))).status, 401)
+    assert.equal((await lead.call('POST', '/api/computer/claude/v1/messages', { json: {} })).status, 401)
+    await lead.api('POST', `/api/clips/${id}/stop`)
+    assert.equal((await ask()).status, 409)
+    assert.equal(asked.length, 2)
+    assert.equal((await sermons())[0].status, 'stopped')
+  } finally {
+    await done()
+  }
+})
+
+test('Cutalong hears what was said about the clips it made, and nothing else', async () => {
+  const { env, lead, pastor, connect, sermons, done } = await clipsWorld()
+  try {
+    const mac = await connect()
+    const { id } = await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })
+    await mac.api('POST', '/api/computer/next', { json: {} })
+    const one = await mac.clip(id, 'Fear is a liar.mp4')
+    const two = await mac.clip(id, 'The offering.mp4')
+    await mac.clip(id, 'Not looked at.mp4')
+    await mac.api('POST', `/api/computer/sermons/${id}/done`, { json: {} })
+    assert.deepEqual((await mac.api('GET', '/api/computer/answers')).clips, [])
+    const [s] = await sermons()
+    await lead.api('POST', `/api/requests/${s.requestId}/send`, { json: {} })
+    const say = async (version, answer, words) => {
+      if (answer === 'approved') return pastor.api('PUT', `/api/versions/${version}/decision`, { json: { verdict: 'approved' } })
+      const form = new FormData()
+      form.set('text', words)
+      form.set('answer', answer)
+      return pastor.api('POST', `/api/versions/${version}/notes`, { body: form })
+    }
+    assert.equal((await say(one.versionId, 'approved')).status, 200)
+    assert.equal((await say(two.versionId, 'out', 'Nobody outside the room needs this')).status, 200)
+    const { clips } = await mac.api('GET', '/api/computer/answers')
+    const plain = Object.fromEntries(clips.map((c) => [c.name, [c.item, c.sermon, c.approved, c.changes, c.out, c.why]]))
+    assert.deepEqual(plain, {
+      'Fear is a liar.mp4': [one.itemId, 'Faith over fear', 1, 0, 0, []],
+      'The offering.mp4': [two.itemId, 'Faith over fear', 0, 0, 1, [{ verdict: 'out', text: 'Nobody outside the room needs this' }]]
+    })
+    assert.ok(!/Dave|example\.org/.test(JSON.stringify(clips)), 'nobody’s name goes with it')
+    // Another computer learns from them too; a person can't ask here, and a computer that's let go can't.
+    assert.equal((await (await connect('Someone’s laptop')).api('GET', '/api/computer/answers')).clips.length, 2)
+    assert.equal((await lead.api('GET', '/api/computer/answers')).status, 401)
+    await mac.api('DELETE', '/api/computer')
+    assert.equal((await mac.api('GET', '/api/computer/answers')).status, 401)
+  } finally {
+    await done()
+  }
+})
+
+test('a computer that goes quiet: the sermon waits for it, then goes to another, and stops after three tries', async () => {
+  const { lead, connect, sermons, age, done } = await clipsWorld()
+  try {
+    const { id } = await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })
+    const a = await connect('A')
+    const b = await connect('B')
+    const next = async (c) => (await c.api('POST', '/api/computer/next', { json: {} })).sermon?.id ?? null
+    assert.equal(await next(a), id)
+    await a.clip(id, 'Half made.mp4')
+    const first = (await sermons())[0].requestId
+    assert.equal(await next(b), null, 'someone else has it')
+    await age('clip_jobs', 'seen_at', 5)
+    assert.equal((await sermons())[0].quiet, true)
+    assert.equal(await next(b), null, 'only quiet for a few minutes')
+    await age('clip_jobs', 'seen_at', 11)
+    assert.equal(await next(b), id)
+    assert.equal((await lead.api('GET', `/api/requests/${first}`)).status, 404, 'what was half made is made again')
+    assert.equal((await a.api('POST', `/api/computer/sermons/${id}/progress`, { json: {} })).error, 'let-go')
+    // Closed and opened again: the same computer picks its own back up at once.
+    assert.equal(await next(b), id)
+    assert.equal(await next(b), null)
+    const [s] = await sermons()
+    assert.equal(s.status, 'failed')
+    assert.match(s.why, /3 times/)
+    // Stopped by someone while it's being made: the computer hears at its next word.
+    await lead.api('POST', `/api/clips/${id}/retry`)
+    assert.equal(await next(a), id)
+    await lead.api('POST', `/api/clips/${id}/stop`)
+    assert.equal((await a.api('POST', `/api/computer/sermons/${id}/progress`, { json: {} })).status, 410)
+    assert.equal((await sermons())[0].status, 'stopped')
+  } finally {
+    await done()
+  }
+})
+
+test('sermons are cleared up: old rows, uploads nobody finished, and files that weren’t needed', async () => {
+  const { env, lead, connect, sermons, age, done } = await clipsWorld()
+  try {
+    const mac = await connect()
+    const up = async (name) => {
+      const { id } = await lead.api('POST', '/api/clips', { json: { file: { name, type: 'video/mp4', size: 3 } } })
+      const part = await lead.api('PUT', `/api/clips/${id}/part/1`, { body: 'abc' })
+      return { id, finish: () => lead.api('POST', `/api/clips/${id}/uploaded`, { json: { parts: [part] } }) }
+    }
+    const left = await up('Left half way.mp4')
+    const failed = await up('Failed.mp4')
+    await failed.finish()
+    await mac.api('POST', '/api/computer/next', { json: {} })
+    await mac.api('POST', `/api/computer/sermons/${failed.id}/failed`, { json: { why: 'No.' } })
+    const old = await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })
+    await age('clip_jobs', 'seen_at', 25 * 60, `id = '${left.id}'`)
+    await age('clip_jobs', 'finished_at', 4 * 24 * 60, `id = '${failed.id}'`)
+    await age('clip_jobs', 'created_at', 15 * 24 * 60, `id = '${old.id}'`)
+    await tidyClips(env, await database(env), () => env.FILES)
+    const rows = await sermons()
+    assert.deepEqual(rows.map((s) => [s.id, s.canRetry]), [[failed.id, false]])
+    assert.equal(await env.FILES.head(`s/${failed.id}/sermon`), null)
+    assert.equal(await env.FILES.head(`s/${old.id}/thumb`), null)
+    assert.equal((await lead.api('POST', `/api/clips/${failed.id}/retry`)).error, 'no-file')
+  } finally {
+    await done()
   }
 })

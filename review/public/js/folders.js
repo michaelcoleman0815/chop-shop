@@ -52,14 +52,16 @@ export function folderList(folders, { edit = null, remove = null, side = false }
       h('span', { class: `folder-mark is-${kindOfFolder(f.name)}`, 'aria-hidden': 'true' }, icon(kindOfFolder(f.name), 24)),
       h('span', { class: 'folder-words' },
         h('b', null, f.name),
-        h('span', { class: 'muted small' }, placeOf(f.url), h('span', { class: 'visually-hidden' }, ', opens in a new tab')))),
+        h('span', { class: 'muted small folder-where' }, placeOf(f.url), h('span', { class: 'visually-hidden' }, ', opens in a new tab')))),
     h('div', { class: 'folder-actions' },
-      h('button', { type: 'button', class: 'btn btn-plain btn-icon', 'aria-label': `Copy the link to ${f.name}`, title: 'Copy the link', onclick: () => copyLink(f) }, icon('link', 20)),
+      h('button', { type: 'button', class: 'btn btn-plain btn-icon folder-copy', 'aria-label': `Copy the link to ${f.name}`, title: 'Copy the link', onclick: () => copyLink(f) }, icon('link', 20)),
       edit ? menu(`More for ${f.name}`, () => [
+        // On a phone the row is only the folder and this menu.
+        window.matchMedia?.('(max-width: 47.99rem)').matches ? { label: 'Copy the link', icon: 'link', run: () => copyLink(f) } : null,
         { label: 'Change the name or link', icon: 'edit', run: () => edit(f) },
         '-',
         { label: 'Take it off this page', icon: 'trash', danger: true, run: () => remove(f) }
-      ]) : null)
+      ].filter(Boolean)) : null)
   )))
 }
 
@@ -89,7 +91,7 @@ function folderForm(f = {}, taken = []) {
 
 export async function foldersPage(app) {
   const team = app.me.role === 'team'
-  const root = h('main', { class: 'page stack-lg', id: 'main' })
+  const root = h('main', { class: 'page wide stack-lg', id: 'main' })
   let folders = (await api.get('/api/folders')).folders
   // Back from connecting Drive: say how it went, once.
   const word = new URLSearchParams(location.search).get('drive')
@@ -130,9 +132,9 @@ export async function foldersPage(app) {
     fill(root,
       h('div', { class: 'page-head' },
         h('h1', null, 'Folders'),
-        team && folders.length ? h('button', { type: 'button', class: 'btn btn-primary', onclick: add }, icon('plus', 20), 'Add a folder') : null),
+        team && folders.length ? h('button', { type: 'button', class: 'btn btn-primary btn-new', onclick: add }, icon('plus', 20), h('span', null, 'Add a folder')) : null),
       folders.length
-        ? folderList(folders, team ? { edit, remove } : {})
+        ? folderList(folders, { side: true, ...(team ? { edit, remove } : {}) })
         : h('div', { class: 'empty' },
           h('span', { class: 'empty-mark', 'aria-hidden': 'true' }, icon('folder', 34)),
           h('h2', null, team ? 'Put your folders in one place' : 'No folders yet'),

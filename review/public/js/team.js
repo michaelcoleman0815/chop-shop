@@ -3,13 +3,13 @@
 
 import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill, menu } from './ui.js'
 import { notifyCard } from './notify.js'
-import { viewer, thumb, cover, shape, atWords } from './media.js'
+import { viewer, thumb, cover, whole, shape, sameShape, atWords } from './media.js'
 import { upload, dropped, usable, keepAwake, patiently, kindOf, RAW, lookAt } from './upload.js'
 import { findSets, bestOf, sameFiles, batches, measure as measurePhoto } from './dupes.js'
 import { mightMakeCopies, makeCopy, tellNotMade, CantCopy } from './phone.js'
 import { answeredMarks } from './pastor.js'
 
-const STATUS = { draft: 'Not sent yet', waiting: 'With pastors', changes: 'Needs changes', approved: 'Ready to post' }
+const STATUS = { draft: 'Not sent yet', waiting: 'With pastors', changes: 'Needs changes', out: 'Not approved', approved: 'Ready to post' }
 const pill = (status) => h('span', { class: `pill pill-${status}` }, STATUS[status])
 
 // When a review deletes itself (config.keepDays after it was sent, or started), in words: "in 11 days".
@@ -49,31 +49,32 @@ export async function teamHome(app, { archived = false } = {}) {
   const goes = (r) => goesIn(r, storage?.keepDays)
   const pastors = people.filter((p) => p.role === 'pastor')
   const row = (r) => link(`/r/${r.id}`, { class: 'tile' },
-    h('div', { class: 'tile-top' }, cover(r.thumbs), pill(r.status)),
+    cover(r.thumbs, r.tall),
     h('div', { class: 'tile-body' },
       h('div', null,
-        h('div', { class: 'rq-title' }, r.title || 'Untitled review'),
+        h('div', { class: 'rq-head' }, h('div', { class: 'rq-title' }, r.title || 'Untitled review'), pill(r.status)),
         // When it deletes itself is only worth a word once that's close.
-        h('div', { class: 'rq-meta' }, `${r.count ? r.things : 'Nothing added yet'} · ${r.sentAt ? `sent ${ago(r.sentAt)}` : `started ${ago(r.createdAt)}`}`,
-          goes(r)?.soon ? h('span', { class: 'goes-soon' }, ` · deletes ${goes(r).words}`) : null)
+        h('div', { class: 'rq-meta' }, h('span', { class: r.count ? 'not-phone' : null }, `${r.count ? r.things : 'Nothing added yet'} · `),
+          h('span', { class: goes(r)?.soon ? 'not-phone' : null }, `${r.sentAt ? `sent ${ago(r.sentAt)}` : `started ${ago(r.createdAt)}`}`),
+          goes(r)?.soon ? h('span', { class: 'goes-soon' }, h('span', { class: 'not-phone' }, ' · '), `deletes ${goes(r).words}`) : null)
       ),
       r.sentAt && r.reviewers.length ? h('div', { class: 'progress' }, r.reviewers.map((p) => progressChip(p, r.count))) : null
     )
   )
-  // The ones waiting on the team first (ready to post, or changes asked for), then the ones with the pastors, then the
-  // ones not sent yet; newest first in each. The word on each cover says which it is.
-  const TURN = { approved: 0, changes: 0, waiting: 1, draft: 2 }
+  // The ones waiting on the team first (ready to post, turned down, or changes asked for), then the ones with the pastors, then the
+  // ones not sent yet; newest first in each. The word beside each title says which it is.
+  const TURN = { approved: 0, changes: 0, out: 0, waiting: 1, draft: 2 }
   const list = archived ? requests : [...requests].sort((a, b) => TURN[a.status] - TURN[b.status])
   return h('main', { class: 'page wide stack-lg', id: 'main' },
     h('div', { class: 'page-head' },
       h('h1', null, archived ? 'Put away' : 'Reviews'),
       archived
         ? link('/', { class: 'btn btn-quiet' }, icon('left', 20), 'Open reviews')
-        : h('button', { type: 'button', class: 'btn btn-primary', onclick: newReview }, icon('plus', 20), 'New review')
+        : h('button', { type: 'button', class: 'btn btn-primary btn-new', onclick: newReview }, icon('plus', 20), h('span', null, 'New review'))
     ),
     pastors.length ? null : h('div', { class: 'callout row-between' },
       h('p', null, 'Add your pastors first, so there’s someone to send reviews to.'),
-      link('/people', { class: 'btn btn-primary btn-small' }, icon('plus', 20), 'Add pastors')),
+      link('/settings', { class: 'btn btn-primary btn-small' }, icon('plus', 20), 'Add pastors')),
     requests.length
       ? h('div', { class: 'tiles' }, list.map(row))
       : h('div', { class: 'card' }, h('p', { class: 'lead' }, archived
@@ -944,10 +945,11 @@ export async function teamRequest(app, id) {
     h('div', { class: 'rbar-row' }, back, heading, statusSlot, actionSlot, more),
     line)
 
-  // The same as the list's (server/app.js status()): changes asked for, then anyone still looking, then ready.
+  // The same as the list's (server/app.js status()): nothing may go out, changes asked for, then anyone still looking, then ready.
   function statusOf() {
     if (!data.request.sentAt) return 'draft'
     if (!data.items.length || !data.reviewers.length) return 'waiting'
+    if (data.items.every((i) => i.current.decisions.some((d) => d.verdict === 'out'))) return 'out'
     if (data.reviewers.some((p) => p.changes)) return 'changes'
     if (data.reviewers.some((p) => p.waiting > 0 || !hasSent(p))) return 'waiting'
     return 'approved'
@@ -1100,7 +1102,7 @@ export async function teamRequest(app, id) {
   async function askSomeoneElse() {
     const asked = new Set(data.reviewers.map((p) => p.id))
     const choices = people.filter((p) => !asked.has(p.id))
-    if (!choices.length) return toast('Everyone on the People page is asked already.')
+    if (!choices.length) return toast('Everyone in Settings is asked already.')
     const pick = await dialog('Ask someone else', h('p', { class: 'muted' }, 'They get their own link to this review.'), {
       actions: [...choices.map((p) => ({ label: p.name, value: p.id })), { label: 'Cancel' }]
     })
@@ -1166,7 +1168,8 @@ export async function teamRequest(app, id) {
           waiting > 0 ? h('span', { class: 'mark-pill pill-draft' }, icon('clock'), `${waiting} to go`) : null,
           open ? h('span', { class: 'mark-pill pill-waiting' }, icon('message'), plural(open, 'note')) : null)
     return link(`/r/${id}/i/${item.id}${showQuery()}`, { class: 'item', id: `tile-${item.id}`, style: { '--shape': shape(v, item.kind) } },
-      h('div', { class: 'item-pic' }, thumb(v, item.kind, ''),
+      // Its screen-sized picture on a big tile; the small one is enough for a grid of hundreds.
+      h('div', { class: 'item-pic' }, compact || !v.thumb ? thumb(v, item.kind, '') : whole(fileUrl(v.id, v.view ? 'view' : 'thumb'), { small: fileUrl(v.id, 'thumb') }),
         item.kind === 'video' && v.duration ? h('span', { class: 'tag' }, clock(v.duration)) : v.number > 1 ? h('span', { class: 'tag' }, `Version ${v.number}`) : null),
       h('div', { class: 'item-body' }, h('div', { class: 'item-name', title: v.name }, v.name), marks))
   }
@@ -1202,6 +1205,10 @@ export async function teamRequest(app, id) {
       tabs.hidden = true
     }
     items.className = compact ? 'items compact' : 'items'
+    // A handful of clips that are all one shape get tiles of that shape, so a vertical clip shows whole.
+    const one = compact ? '' : sameShape(data.items)
+    items.style.setProperty('--tile', one)
+    items.classList.toggle('tall', Boolean(one) && one < 0.8)
     fill(items, list.map((item) => card(item, compact)))
     drop.classList.toggle('drop-compact', data.items.length > 0)
   }
@@ -1217,7 +1224,7 @@ export async function teamRequest(app, id) {
     }
   }
 
-  // Before it's sent: who should look, picked from the People page.
+  // Before it's sent: who should look, picked from the people in Settings.
   function renderWho() {
     const chosen = new Set(data.reviewers.map((p) => p.id))
     const chips = h('div', { class: 'chips' }, people.map((p) => h('button', {
@@ -1235,7 +1242,7 @@ export async function teamRequest(app, id) {
     fill(who,
       h('h2', null, 'Who should look at this?'),
       people.length ? chips : null,
-      h('p', { class: 'hint' }, people.length > 1 ? 'Tap a name to add or take someone off. ' : 'Nobody to ask yet. ', link('/people', null, people.length > 1 ? 'Add someone new' : 'Add your pastors')))
+      h('p', { class: 'hint' }, people.length > 1 ? 'Tap a name to add or take someone off. ' : 'Nobody to ask yet. ', link('/settings', null, people.length > 1 ? 'Add someone new' : 'Add your pastors')))
   }
 
   async function sendTo(only, heading, { anyway = false } = {}) {
@@ -1480,8 +1487,8 @@ export async function teamItem(app, id, itemId) {
   const which = { all: '', fine: ' approved', some: ' partly approved', out: ' not approved', changes: ' needing changes', waiting: ' not answered yet' }[show]
   // Both buttons always in the same place, so clicking Next again and again lands on Next.
   const step = (to, label, iconName, trailing) => to
-    ? link(`/r/${id}/i/${to.id}${showQuery}`, { class: 'btn btn-quiet btn-small' }, trailing ? null : icon(iconName, 18), label, trailing ? icon(iconName, 18) : null)
-    : h('button', { type: 'button', class: 'btn btn-quiet btn-small', disabled: true }, trailing ? null : icon(iconName, 18), label, trailing ? icon(iconName, 18) : null)
+    ? link(`/r/${id}/i/${to.id}${showQuery}`, { class: 'btn btn-quiet btn-small' }, trailing ? null : icon(iconName, 18), h('span', null, label), trailing ? icon(iconName, 18) : null)
+    : h('button', { type: 'button', class: 'btn btn-quiet btn-small', disabled: true }, trailing ? null : icon(iconName, 18), h('span', null, label), trailing ? icon(iconName, 18) : null)
   const nav = set.length > 1 ? h('div', { class: 'item-nav' },
     step(before, 'Previous', 'left', false),
     step(after, 'Next', 'right', true),
@@ -1566,10 +1573,10 @@ export async function teamItem(app, id, itemId) {
           h('h1', { class: 'h-small', style: { 'overflow-wrap': 'anywhere' } }, v.name),
           h('div', { class: 'row' },
             v.number > 1 ? h('span', { class: 'pill pill-waiting' }, `Version ${v.number}`) : null,
-            h('span', { class: 'muted small' }, [kindWord(item.kind), v.width && v.height ? `${v.width} × ${v.height}` : null, v.duration ? clock(v.duration) : null, size(v.size || 0)].filter(Boolean).join(' · ')))),
+            h('span', { class: 'muted small not-phone' }, [kindWord(item.kind), v.width && v.height ? `${v.width} × ${v.height}` : null, v.duration ? clock(v.duration) : null, size(v.size || 0)].filter(Boolean).join(' · ')))),
         nav
       ),
-      h('div', { class: 'split' },
+      h('div', { class: `split${shape(v, item.kind) < 0.8 ? ' tall' : ''}` },
         h('div', { class: 'stack' },
           view.el,
           h('div', { class: 'row' },
@@ -1647,8 +1654,9 @@ function phoneWords(phone) {
   return ten.length === 10 ? `(${ten.slice(0, 3)}) ${ten.slice(3, 6)}-${ten.slice(6)}` : phone
 }
 
-export async function peoplePage(app) {
-  const root = h('main', { class: 'page wide stack-lg', id: 'main' })
+// Who signs in, on the Settings page.
+export async function peopleSection(app) {
+  const root = h('section', { class: 'stack-lg people-section', id: 'people' })
   let people = []
   const reload = async () => {
     people = (await api.get('/api/people')).people
@@ -1694,12 +1702,12 @@ export async function peoplePage(app) {
     h('span', { class: 'avatar', 'aria-hidden': 'true' }, initial(p.name)),
     h('div', { class: 'stack', style: { gap: '2px', 'min-width': '0' } },
       h('span', { class: 'person-name' }, p.name, p.id === app.me.id ? h('span', { class: 'muted' }, ' (you)') : null),
-      h('span', { class: 'muted small', style: { 'overflow-wrap': 'anywhere' } }, p.email || phoneWords(p.phone) || 'No number or email yet'),
+      h('span', { class: `muted small${p.email || p.phone ? ' person-mail' : ''}`, style: { 'overflow-wrap': 'anywhere' } }, p.email || phoneWords(p.phone) || 'No number or email yet'),
       h('span', { class: 'muted small person-seen' }, seen(p))
     ),
     h('div', { class: 'person-actions' },
       // Someone who hasn't signed in yet needs the invite; the rest is in ⋯.
-      p.id !== app.me.id && !p.seen_at ? h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: () => invite(p) }, icon('send', 18), 'Invite') : null,
+      p.id !== app.me.id && !p.seen_at ? h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => invite(p) }, icon('send', 18), 'Invite') : null,
       menu(`More for ${p.name}`, () => [
         { label: 'Edit', icon: 'edit', run: () => edit(p) },
         p.id !== app.me.id && p.seen_at ? { label: 'Send a new sign-in link', icon: 'send', run: () => invite(p) } : null,
@@ -1741,15 +1749,11 @@ export async function peoplePage(app) {
     const pastors = people.filter((p) => p.role === 'pastor')
     const team = people.filter((p) => p.role === 'team')
     fill(root,
-      h('div', { class: 'hello' },
-        h('div', { class: 'page-head' },
-          h('h1', null, 'People'),
-          h('button', { type: 'button', class: 'btn btn-primary', onclick: addPerson }, icon('plus', 20), 'Add someone')),
-        h('p', { class: 'lead' }, 'Everyone signs in with their email and a code. No passwords.')),
-      h('section', { class: 'stack' }, h('h2', null, 'Pastors and reviewers'),
+      h('section', { class: 'stack' },
+        h('div', { class: 'row-between' }, h('h2', null, 'Pastors and reviewers'),
+          h('button', { type: 'button', class: 'btn btn-quiet btn-small', 'aria-label': 'Add someone', onclick: addPerson }, icon('plus', 18), h('span', null, 'Add', h('span', { class: 'not-phone' }, ' someone')))),
         pastors.length ? h('div', { class: 'people' }, pastors.map(row)) : h('p', { class: 'muted' }, 'Nobody yet. Add the pastors who should look at photos and videos.')),
-      h('section', { class: 'stack' }, h('h2', null, 'Media team'), h('div', { class: 'people' }, team.map(row))),
-      notifyCard(app)
+      h('section', { class: 'stack' }, h('h2', null, 'Media team'), h('div', { class: 'people' }, team.map(row)))
     )
   }
 

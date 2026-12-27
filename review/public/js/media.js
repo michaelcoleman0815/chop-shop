@@ -20,8 +20,10 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
   const fit = () => {
     if (!media) return
     const width = stage.clientWidth || window.innerWidth
-    // 'fill' takes all the room its stage has (full screen); a number is a share of the window's height.
-    const most = maxHeight === 'fill' ? Math.max(160, stage.clientHeight) : Math.max(240, Math.min(window.innerHeight * maxHeight, 820))
+    // 'fill' takes all the room its stage has (full screen); a number is a share of the window's height, or a function
+    // giving one where it depends on how wide the window is.
+    const share = typeof maxHeight === 'function' ? maxHeight() : maxHeight
+    const most = share === 'fill' ? Math.max(160, stage.clientHeight) : Math.max(240, Math.min(window.innerHeight * share, 1100))
     const w = Math.min(width, most * aspect)
     frame.style.setProperty('width', `${Math.round(w)}px`)
     frame.style.setProperty('height', `${Math.round(w / aspect)}px`)
@@ -244,21 +246,38 @@ export function thumb(version, kind, alt = '') {
   return icon(kind === 'video' ? 'video' : kind === 'photo' ? 'image' : 'file', 32)
 }
 
-// A review's cover in a list: its first photo large, with the next two beside it. The large one shows the
-// screen-sized picture over its thumbnail, so it's sharp on a phone and never blank.
-export function cover(versionIds = []) {
-  const n = Math.min(3, versionIds.length)
-  if (!n) return h('div', { class: 'cover empty-cover', 'aria-hidden': 'true' }, icon('image', 34))
-  const small = (vid) => h('img', { src: fileUrl(vid, 'thumb'), alt: '', loading: 'lazy', decoding: 'async' })
-  const large = h('img', {
-    src: fileUrl(versionIds[0], 'view'), alt: '', loading: 'lazy', decoding: 'async',
-    style: { 'background-image': `url("${fileUrl(versionIds[0], 'thumb')}")` },
-    onerror: () => {
-      large.onerror = null
-      if (!large.src.endsWith('/thumb')) large.src = fileUrl(versionIds[0], 'thumb')
+// A picture shown whole in a space of another shape. One that nearly fits fills it; anything further off (a vertical
+// clip in a wide card) keeps its own shape, over a soft copy of itself, so nobody's face is cut out of it.
+const NEARLY = 1.14
+export function whole(src, { small = src, onerror = null } = {}) {
+  const img = h('img', {
+    src, alt: '', loading: 'lazy', decoding: 'async', onerror,
+    onload: () => {
+      const room = box.clientWidth / box.clientHeight
+      const off = img.naturalWidth / img.naturalHeight / room
+      if (room && off < NEARLY && off > 1 / NEARLY) box.dataset.fits = '1'
     }
   })
-  return h('div', { class: `cover of-${n}`, 'aria-hidden': 'true' }, large, versionIds.slice(1, n).map(small))
+  const box = h('span', { class: 'whole', style: { '--pic': `url("${small}")` } }, img)
+  return box
+}
+
+// A review's cover in a list, every picture in it whole: four photos from across it, or vertical clips side by side,
+// or its one picture. One on its own shows the screen-sized picture over its thumbnail, so it's sharp on a phone and
+// never blank.
+export function cover(versionIds = [], tall = false) {
+  if (!versionIds.length) return h('div', { class: 'cover empty-cover', 'aria-hidden': 'true' }, icon('image', 34))
+  const small = (vid) => fileUrl(vid, 'thumb')
+  const beside = tall && versionIds.length > 1 ? Math.min(3, versionIds.length) : 0
+  const pics = beside || versionIds.length >= 4
+    ? versionIds.slice(0, beside || 4).map((vid) => whole(beside ? fileUrl(vid, 'view') : small(vid), { small: small(vid) }))
+    : whole(fileUrl(versionIds[0], 'view'), {
+      small: small(versionIds[0]),
+      onerror: (event) => {
+        if (!event.target.src.endsWith('/thumb')) event.target.src = small(versionIds[0])
+      }
+    })
+  return h('div', { class: `cover${beside ? ` tall-${beside}` : Array.isArray(pics) ? ' of-4' : ''}`, 'aria-hidden': 'true' }, pics)
 }
 
 // How wide a photo or video is for its height, for rows that show each one whole. Kept within reason, so one
@@ -266,6 +285,12 @@ export function cover(versionIds = []) {
 export const shape = (version, kind) => {
   const ratio = version?.width && version?.height ? version.width / version.height : kind === 'video' ? 16 / 9 : 3 / 2
   return String(Math.round(Math.min(2.4, Math.max(0.56, ratio)) * 1000) / 1000)
+}
+
+// The one shape a review's photos and videos share, if they do: '' when they're a mix.
+export function sameShape(items) {
+  const all = items.map((i) => Number(shape(i.current, i.kind)))
+  return all.length && Math.max(...all) / Math.min(...all) < 1.1 ? String(all[0]) : ''
 }
 
 // Up to four thumbnails, for a review in a list.
