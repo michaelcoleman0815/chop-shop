@@ -13,7 +13,7 @@ import { rawPicture, isRaw, RAW_EXTENSIONS } from './raw.js'
 import { filingReady, filingInfo, connectUrl, connected, disconnect, filePass, standing as filingStanding, tryAgain, WAITING } from './filing.js'
 import { claudeReady, checkPhotos, sameMoments, MOST } from './alike.js'
 import { claudeKeyInfo, saveClaudeKey, dropClaudeKey, withClaudeKey } from './keys.js'
-import { clipRoutes, clipsComing, computerIn, computersNow, tidyClips } from './clips.js'
+import { clipRoutes, clipsComing, computerIn, computersNow, stillFilling, tidyClips } from './clips.js'
 import {
   json, redirect, plain, Fail, fail, now, id, secret, sha256, cookie, text, number, fraction, database, counted, countWords, firstName, CURRENT
 } from './util.js'
@@ -649,7 +649,10 @@ route('DELETE', '/api/people/:id', async ({ db, params, me }) => {
     ['DELETE FROM sessions WHERE person_id = ?', p.id],
     ['DELETE FROM links WHERE person_id = ?', p.id],
     ['DELETE FROM login_codes WHERE person_id = ?', p.id],
-    ['DELETE FROM push_subs WHERE person_id = ?', p.id]
+    ['DELETE FROM push_subs WHERE person_id = ?', p.id],
+    // The computers they connected, and any code not used yet. A sermon one was on goes to another once it's gone quiet.
+    ['UPDATE computers SET removed_at = ? WHERE added_by = ? AND removed_at IS NULL', now(), p.id],
+    ['DELETE FROM computer_codes WHERE made_by = ?', p.id]
   ])
   return json({ ok: true })
 }, 'team')
@@ -1126,6 +1129,7 @@ const STALLED_MS = 5 * 60 * 1000
 async function findUpload(db, uid, me) {
   const u = await db.first('SELECT * FROM uploads WHERE id = ?', uid)
   if (!u || (me.role === 'computer' && u.created_by !== me.id)) fail(404, 'no-upload', 'That upload was stopped. Drop the file in again.')
+  if (me.role === 'computer') await stillFilling(db, u.request_id, me)
   return u
 }
 

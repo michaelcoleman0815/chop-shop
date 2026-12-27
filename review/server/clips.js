@@ -91,7 +91,11 @@ export async function computerIn(request, db) {
   // Where Claude's own library puts a key, for the one route that stands in for Anthropic.
   const token = /^(?:Bearer )?([\w-]{43})$/.exec(request.headers.get('Authorization') || request.headers.get('x-api-key') || '')?.[1]
   if (!token) return null
-  const c = await db.first('SELECT id, name FROM computers WHERE hash = ? AND removed_at IS NULL', await sha256(token))
+  // Only for as long as whoever connected it is on the media team.
+  const c = await db.first(
+    `SELECT c.id, c.name FROM computers c JOIN people p ON p.id = c.added_by AND p.role = 'team' AND p.removed_at IS NULL WHERE c.hash = ? AND c.removed_at IS NULL`,
+    await sha256(token)
+  )
   return c && { id: `computer:${c.id}`, role: 'computer', name: c.name, computer: c.id }
 }
 
@@ -103,12 +107,23 @@ async function forgetComputer(db, cid) {
   ])
 }
 
-const COMPUTERS = 'SELECT id, name, seen_at FROM computers WHERE removed_at IS NULL ORDER BY created_at'
+const COMPUTERS = `SELECT c.id, c.name, c.seen_at FROM computers c JOIN people p ON p.id = c.added_by AND p.role = 'team' AND p.removed_at IS NULL
+  WHERE c.removed_at IS NULL ORDER BY c.created_at`
 const shapeComputer = (c) => ({ id: c.id, name: c.name, on: c.seen_at > since(ON_MS) })
 export const computersNow = async (db) => (await db.all(COMPUTERS)).map(shapeComputer)
 
 // Whether a review is one Cutalong is in the middle of filling.
 export const clipsComing = async (db, rid) => Boolean(await db.first("SELECT id FROM clip_jobs WHERE request_id = ? AND status = 'working' AND seen_at > ?", rid, since(LOST_MS)))
+
+// A computer only puts files in the review of the sermon it's on, and never in one the pastors already have: nobody on
+// the team would have looked at what it added.
+const notSent = (r) => (r.sent_at ? fail(409, 'sent', 'Its review was sent before all the clips were in.') : r)
+export async function stillFilling(db, rid, me) {
+  const r = await db.first(
+    `SELECT r.sent_at FROM clip_jobs j JOIN requests r ON r.id = j.request_id WHERE j.request_id = ? AND j.computer_id = ? AND j.status = 'working'`, rid, me.computer
+  )
+  notSent(r || fail(410, 'let-go', 'That sermon was stopped.'))
+}
 
 // ---------- Clearing up ----------
 
@@ -368,12 +383,12 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
   // computer that has a sermon.
   route('POST', '/api/computer/claude/v1/messages', async ({ request, url, env, db, me }) => {
     if (!(await db.first("SELECT id FROM clip_jobs WHERE computer_id = ? AND status = 'working'", me.computer))) fail(409, 'let-go', 'That sermon was stopped.')
-    if (Number(request.headers.get('Content-Length') || 0) > MAX_QUESTION) fail(413, 'too-large', 'That’s too much to ask Claude at once.')
+    const question = await bytes(request, MAX_QUESTION)
     const { ANTHROPIC_API_KEY: key } = await withClaudeKey(env, db)
     if (!key) fail(409, 'no-claude', 'Add your Claude key in Settings first.')
     const headers = { 'Content-Type': 'application/json', 'x-api-key': key }
     for (const name of ['anthropic-version', 'anthropic-beta']) if (request.headers.get(name)) headers[name] = request.headers.get(name)
-    const answer = await fetch(`${env.CLAUDE_API || 'https://api.anthropic.com'}/v1/messages${url.searchParams.get('beta') === 'true' ? '?beta=true' : ''}`, { method: 'POST', headers, body: request.body, duplex: 'half' })
+    const answer = await fetch(`${env.CLAUDE_API || 'https://api.anthropic.com'}/v1/messages${url.searchParams.get('beta') === 'true' ? '?beta=true' : ''}`, { method: 'POST', headers, body: question })
     const back = { 'Content-Type': answer.headers.get('Content-Type') || 'application/json', 'Cache-Control': 'no-store' }
     for (const name of ['retry-after', 'request-id']) if (answer.headers.get(name)) back[name] = answer.headers.get(name)
     return new Response(answer.body, { status: answer.status, headers: back })
@@ -410,7 +425,8 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
     const j = await mine(db, params.id, me)
     const data = await body(request)
     let r = j.request_id && (await db.first('SELECT * FROM requests WHERE id = ?', j.request_id))
-    if (!r) {
+    if (r) notSent(r)
+    else {
       r = { id: id() }
       const pastors = await db.all("SELECT id FROM people WHERE role = 'pastor' AND removed_at IS NULL")
       await db.batch([

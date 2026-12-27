@@ -1650,6 +1650,72 @@ test('connecting a computer: a code works once, for fifteen minutes, and a disco
   }
 })
 
+test('a computer stops being let in when whoever connected it leaves the team', async () => {
+  const { env, lead, sermons, age, done } = await clipsWorld()
+  try {
+    const jo = (await lead.api('POST', '/api/people', { json: { name: 'Jo Park', email: 'jo@example.org', role: 'team' } })).person
+    const { b: helper } = await signInWith(env, (await lead.api('POST', `/api/people/${jo.id}/link`, { json: {} })).url)
+    const code = async () => (await helper.api('POST', '/api/computers/code', { json: {} })).link
+    const laptop = cutalong(env)
+    assert.equal((await laptop.connect(await code(), 'Jo’s laptop')).ok, true)
+    const unused = await code()
+    await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })
+    assert.ok((await laptop.api('POST', '/api/computer/next', { json: {} })).sermon)
+
+    // A pastor now, not on the media team: shut out at once, even before the row is cleared.
+    await env.DB.prepare("UPDATE people SET role = 'pastor' WHERE id = ?").bind(jo.id).run()
+    assert.equal((await laptop.api('POST', '/api/computer/next', { json: {} })).error, 'not-connected')
+    assert.deepEqual((await lead.api('GET', '/api/settings')).computers, [])
+    await env.DB.prepare("UPDATE people SET role = 'team' WHERE id = ?").bind(jo.id).run()
+    assert.equal((await laptop.api('GET', '/api/computer/answers')).ok, true)
+
+    await lead.api('DELETE', `/api/people/${jo.id}`)
+    for (const [method, path] of [['POST', '/api/computer/next'], ['GET', '/api/computer/answers'], ['POST', '/api/computer/claude/v1/messages']])
+      assert.equal((await laptop.api(method, path, method === 'POST' ? { json: {} } : {})).status, 401, path)
+    assert.equal((await cutalong(env).connect(unused)).error, 'old-code')
+    assert.deepEqual((await lead.api('GET', '/api/settings')).computers, [])
+    // Its sermon isn't stuck: another computer has it once it's been quiet a while.
+    await age('clip_jobs', 'seen_at', 11)
+    const mac = cutalong(env)
+    await mac.connect((await lead.api('POST', '/api/computers/code', { json: {} })).link)
+    assert.ok((await mac.api('POST', '/api/computer/next', { json: {} })).sermon)
+    assert.equal((await sermons())[0].status, 'working')
+  } finally {
+    await done()
+  }
+})
+
+test('nothing is added to a review the pastors already have', async () => {
+  const { env, lead, connect, sermons, age, done } = await clipsWorld()
+  try {
+    const mac = await connect()
+    const { id } = await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })
+    await mac.api('POST', '/api/computer/next', { json: {} })
+    assert.equal((await mac.clip(id, 'One.mp4')).ok, true)
+    // The second is on its way up when the computer goes quiet, and the team sends what's there.
+    const up = await mac.api('POST', `/api/computer/sermons/${id}/clips`, { json: { name: 'Two.mp4', size: 3 } })
+    const part = await mac.api('PUT', `/api/uploads/${up.id}/part/1`, { body: 'two' })
+    const { requestId } = (await sermons())[0]
+    assert.equal((await lead.api('POST', `/api/requests/${requestId}/send`, { json: {} })).error, 'clips-coming')
+    await age('clip_jobs', 'seen_at', 11)
+    await age('uploads', 'created_at', 11)
+    assert.equal((await lead.api('POST', `/api/requests/${requestId}/send`, { json: {} })).ok, true)
+    // Back again: neither that one nor another gets in.
+    assert.equal((await mac.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [{ n: 1, etag: part.etag }] } })).error, 'sent')
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${id}/clips`, { json: { name: 'Three.mp4', size: 3 } })).error, 'sent')
+    assert.equal((await lead.api('GET', `/api/requests/${requestId}`)).items.length, 1)
+    // Stopped by the team: what was going up stops too.
+    const { id: next } = await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })
+    await mac.api('POST', `/api/computer/sermons/${id}/failed`, { json: { why: 'Its review was sent.' } })
+    await mac.api('POST', '/api/computer/next', { json: {} })
+    const other = await mac.api('POST', `/api/computer/sermons/${next}/clips`, { json: { name: 'Four.mp4', size: 3 } })
+    await lead.api('POST', `/api/clips/${next}/stop`)
+    assert.equal((await mac.api('PUT', `/api/uploads/${other.id}/part/1`, { body: 'four' })).status, 410)
+  } finally {
+    await done()
+  }
+})
+
 test('Cutalong asks Claude with the key in Settings, which never leaves the page', async () => {
   const { env, lead, connect, sermons, asked, done } = await clipsWorld()
   try {
@@ -1680,6 +1746,11 @@ test('Cutalong asks Claude with the key in Settings, which never leaves the page
     asked.answer = '{"type":"error","error":{"message":"Your credit balance is too low"}}'
     const no = await ask()
     assert.deepEqual([no.status, (await no.json()).error.message], [400, 'Your credit balance is too low'])
+    // Too much to ask is refused by what arrives, whether or not its size was said first.
+    const big = new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1024 * 1024)); if ((this.n = (this.n || 0) + 1) > 4) c.close() } })
+    const huge = await handle(new Request(`${ORIGIN}/api/computer/claude/v1/messages`, { method: 'POST', headers: { 'x-api-key': mac.token, 'Content-Type': 'application/json' }, body: big, duplex: 'half' }), env, {})
+    assert.equal(huge.status, 413)
+    assert.equal(asked.length, 2)
     // Nobody else's, and nothing once the sermon is let go.
     assert.equal((await ask('a'.repeat(43))).status, 401)
     assert.equal((await lead.call('POST', '/api/computer/claude/v1/messages', { json: {} })).status, 401)
