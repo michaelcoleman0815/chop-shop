@@ -139,6 +139,7 @@ export const SCHEMA = [
     upload_id TEXT,
     has_thumb INTEGER NOT NULL DEFAULT 0,
     ask TEXT NOT NULL DEFAULT '',
+    make TEXT NOT NULL DEFAULT 'clips',
     status TEXT NOT NULL CHECK (status IN ('uploading', 'waiting', 'working', 'done', 'failed', 'stopped')),
     stage TEXT,
     n INTEGER,

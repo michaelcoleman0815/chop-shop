@@ -1,5 +1,6 @@
 // Clips from a sermon: the media team adds one here (a YouTube or Google Drive link, or the file itself), Cutalong
-// makes the clips, and they come back as a review nobody has been sent yet.
+// makes the clips, the whole sermon cut down to its message, or both, and they come back as a review nobody has been
+// sent yet.
 //
 // Nothing is edited here. The Clips page opens Cutalong with a link holding a one-time code, which Cutalong swaps for
 // a key of its own; nobody types or pastes anything. Only the key's hash is kept, and all it opens is what's below:
@@ -31,7 +32,17 @@ const MAX_PICTURE = 4 * 1024 * 1024
 const MAX_QUESTION = 4 * 1024 * 1024
 // The newest clips Cutalong hears back about at once.
 const MOST_ANSWERS = 150
-const STAGES = ['getting', 'listening', 'finding', 'making', 'sending']
+const STAGES = ['getting', 'listening', 'finding', 'making', 'sending', 'whole']
+// What can be made of a sermon, and the first Cutalong that makes more than its clips.
+const MAKES = ['clips', 'full', 'both']
+const MAKES_WHOLE = [0, 7, 7]
+const makesWhole = (version) => {
+  const v = /^(\d+)\.(\d+)\.(\d+)/.exec(version || '')?.slice(1).map(Number)
+  const k = v ? MAKES_WHOLE.findIndex((n, i) => v[i] !== n) : 0
+  return Boolean(v) && (k < 0 || v[k] > MAKES_WHOLE[k])
+}
+// The whole sermon goes ahead of its clips in their review, in the one place nothing else is put.
+const WHOLE_PLACE = 0
 
 const file = (jid) => `s/${jid}/sermon`
 const still = (jid) => `s/${jid}/thumb`
@@ -107,9 +118,9 @@ async function forgetComputer(db, cid) {
   ])
 }
 
-const COMPUTERS = `SELECT c.id, c.name, c.seen_at FROM computers c JOIN people p ON p.id = c.added_by AND p.role = 'team' AND p.removed_at IS NULL
+const COMPUTERS = `SELECT c.id, c.name, c.seen_at, c.version FROM computers c JOIN people p ON p.id = c.added_by AND p.role = 'team' AND p.removed_at IS NULL
   WHERE c.removed_at IS NULL ORDER BY c.created_at`
-const shapeComputer = (c) => ({ id: c.id, name: c.name, on: c.seen_at > since(ON_MS) })
+const shapeComputer = (c) => ({ id: c.id, name: c.name, on: c.seen_at > since(ON_MS), whole: makesWhole(c.version) })
 export const computersNow = async (db) => (await db.all(COMPUTERS)).map(shapeComputer)
 
 // Whether a review is one Cutalong is in the middle of filling.
@@ -160,7 +171,7 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
   const find = async (db, jid) => (await db.first('SELECT * FROM clip_jobs WHERE id = ?', jid)) || fail(404, 'no-sermon', 'That sermon isn’t here any more.')
 
   const shape = (j, clips) => ({
-    id: j.id, title: j.title, from: j.from_where, link: j.link, ask: j.ask, status: j.status, stage: j.stage, n: j.n, of: j.of_n, percent: j.percent,
+    id: j.id, title: j.title, from: j.from_where, link: j.link, ask: j.ask, make: j.make, status: j.status, stage: j.stage, n: j.n, of: j.of_n, percent: j.percent,
     // Said once here, whichever page asks: a sermon nothing has been heard about for a while.
     quiet: ['working', 'uploading'].includes(j.status) && j.seen_at < since(ON_MS), why: j.why, clips,
     requestId: j.review_id || null, sent: Boolean(j.review_sent), canRetry: Boolean(j.link || j.file_ready), hasThumb: Boolean(j.has_thumb), by: j.by_name || null,
@@ -174,12 +185,12 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
         LEFT JOIN people p ON p.id = j.created_by LEFT JOIN requests r ON r.id = j.request_id
         WHERE j.status != 'done' OR r.id IS NOT NULL ORDER BY j.created_at DESC LIMIT 60`],
       [COMPUTERS],
-      [`SELECT i.request_id, i.id, v.id AS version, v.name, v.duration FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+      [`SELECT i.request_id, i.id, i.position, v.id AS version, v.name, v.duration FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
         WHERE i.request_id IN (SELECT request_id FROM clip_jobs WHERE request_id IS NOT NULL) ORDER BY i.position`]
     ])).map((r) => r.results || [])
     return json({
       ok: true, claude: (await claudeKeyInfo(env, db)).on,
-      sermons: jobs.map((j) => shape(j, made.filter((c) => c.request_id === j.review_id).map((c) => ({ id: c.id, version: c.version, name: c.name, duration: c.duration })))),
+      sermons: jobs.map((j) => shape(j, made.filter((c) => c.request_id === j.review_id).map((c) => ({ id: c.id, version: c.version, name: c.name, duration: c.duration, whole: c.position === WHOLE_PLACE })))),
       computers: computers.map(shapeComputer)
     })
   }, 'team')
@@ -190,6 +201,7 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
     const jid = id()
     const at = now()
     const ask = text(data.ask, 300)
+    const make = MAKES.includes(data.make) ? data.make : 'clips'
     let title = text(data.title, 120)
     if (data.file) {
       const name = text(data.file.name, 200) || 'Sermon'
@@ -200,9 +212,9 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
       if (size > config.maxUploadMB * 1024 * 1024) fail(413, 'too-large', `“${name}” is larger than ${Math.round(config.maxUploadMB / 1000)} GB. Put it in Google Drive and paste its link instead.`)
       const up = await files(env).createMultipartUpload(file(jid), { httpMetadata: { contentType: type } })
       await db.run(
-        `INSERT INTO clip_jobs (id, title, from_where, file_name, file_size, upload_id, ask, status, created_by, created_at, seen_at)
-         VALUES (?, ?, 'file', ?, ?, ?, ?, 'uploading', ?, ?, ?)`,
-        jid, title || name.replace(/\.[^.]+$/, ''), name, Math.round(size), up.uploadId, ask, me.id, at, at
+        `INSERT INTO clip_jobs (id, title, from_where, file_name, file_size, upload_id, ask, make, status, created_by, created_at, seen_at)
+         VALUES (?, ?, 'file', ?, ?, ?, ?, ?, 'uploading', ?, ?, ?)`,
+        jid, title || name.replace(/\.[^.]+$/, ''), name, Math.round(size), up.uploadId, ask, make, me.id, at, at
       )
       return json({ ok: true, id: jid, partSize: PART, parts: Math.ceil(size / PART) })
     }
@@ -214,8 +226,8 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
     title ||= about.title || (link.from === 'youtube' ? 'YouTube video' : 'Google Drive video')
     if (about.thumb) await files(env).put(still(jid), about.thumb, { httpMetadata: { contentType: 'image/jpeg' } })
     await db.run(
-      `INSERT INTO clip_jobs (id, title, from_where, link, ask, status, has_thumb, created_by, created_at) VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
-      jid, title, link.from, link.url, ask, about.thumb ? 1 : 0, me.id, at
+      `INSERT INTO clip_jobs (id, title, from_where, link, ask, make, status, has_thumb, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
+      jid, title, link.from, link.url, ask, make, about.thumb ? 1 : 0, me.id, at
     )
     return json({ ok: true, id: jid })
   }, 'team')
@@ -333,17 +345,18 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
   // ---------- What a connected computer does ----------
 
   // The next sermon: the one it was in the middle of (Cutalong was closed and opened again), or the oldest one waiting,
-  // or one another computer went quiet on.
+  // or one another computer went quiet on. A whole sermon waits for a Cutalong that can make one.
   route('POST', '/api/computer/next', async ({ request, env, db, me }) => {
     const data = await body(request)
     const at = now()
-    await db.run('UPDATE computers SET seen_at = ?, version = ?, name = COALESCE(NULLIF(?, \'\'), name) WHERE id = ?', at, text(data.version, 20), text(data.name, 60), me.computer)
+    const version = text(data.version, 20)
+    await db.run('UPDATE computers SET seen_at = ?, version = ?, name = COALESCE(NULLIF(?, \'\'), name) WHERE id = ?', at, version, text(data.name, 60), me.computer)
     for (;;) {
       const j = await db.first(
         `UPDATE clip_jobs SET status = 'working', computer_id = ?, seen_at = ?, stage = 'getting', n = NULL, of_n = NULL, percent = 0, tries = tries + 1
-         WHERE id = (SELECT id FROM clip_jobs WHERE status = 'waiting' OR (status = 'working' AND (computer_id = ? OR seen_at < ?))
-           ORDER BY (status = 'working' AND computer_id = ?) DESC, created_at LIMIT 1) RETURNING *`,
-        me.computer, at, me.computer, since(LOST_MS), me.computer
+         WHERE id = (SELECT id FROM clip_jobs WHERE (status = 'waiting' OR (status = 'working' AND (computer_id = ? OR seen_at < ?)))
+           AND (make = 'clips' OR ?) ORDER BY (status = 'working' AND computer_id = ?) DESC, created_at LIMIT 1) RETURNING *`,
+        me.computer, at, me.computer, since(LOST_MS), makesWhole(version) ? 1 : 0, me.computer
       )
       if (!j) return json({ ok: true, sermon: null, every: ASK_SECONDS })
       if (j.tries > MOST_TRIES) {
@@ -354,7 +367,7 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
       await clearReview(env, db, j)
       return json({
         ok: true, every: ASK_SECONDS,
-        sermon: { id: j.id, title: j.title, from: j.from_where, link: j.link, ask: j.ask, file: j.file_ready ? { name: j.file_name, size: j.file_size } : null, needsPicture: !j.has_thumb }
+        sermon: { id: j.id, title: j.title, from: j.from_where, link: j.link, ask: j.ask, make: j.make, file: j.file_ready ? { name: j.file_name, size: j.file_size } : null, needsPicture: !j.has_thumb }
       })
     }
   }, 'computer')
@@ -395,19 +408,20 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
   }, 'computer')
 
   // What the pastors said about clips Cutalong made, for it to learn from: the answers, and what was typed with them,
-  // with nobody's name. Only its own cut of each (a fixed one sent later says nothing about the pick).
-  route('GET', '/api/computer/answers', async ({ db }) => {
+  // with nobody's name. Only its own cut of each (a fixed one sent later says nothing about the pick). A Cutalong that
+  // makes whole sermons asks for what was said about those as well; an older one would take them for clips.
+  route('GET', '/api/computer/answers', async ({ url, db }) => {
     const made = `versions v JOIN items i ON i.id = v.item_id JOIN requests r ON r.id = i.request_id
-      WHERE v.uploaded_by LIKE 'computer:%' AND v.number = 1`
+      WHERE v.uploaded_by LIKE 'computer:%' AND v.number = 1${url.searchParams.get('whole') ? '' : ` AND i.position != ${WHOLE_PLACE}`}`
     const [clips, notes] = (await db.batch([
-      [`SELECT i.id AS item, r.title AS sermon, v.name, v.duration, MAX(d.at) AS at, SUM(d.verdict = 'approved') AS approved, SUM(d.verdict = 'changes') AS changes, SUM(d.verdict = 'out') AS out
+      [`SELECT i.id AS item, i.position, r.title AS sermon, v.name, v.duration, MAX(d.at) AS at, SUM(d.verdict = 'approved') AS approved, SUM(d.verdict = 'changes') AS changes, SUM(d.verdict = 'out') AS out
         FROM decisions d JOIN ${made} AND v.id = d.version_id GROUP BY v.id ORDER BY at DESC LIMIT ${MOST_ANSWERS}`],
       [`SELECT i.id AS item, n.text, d.verdict FROM notes n JOIN decisions d ON d.version_id = n.version_id AND d.person_id = n.person_id JOIN ${made} AND v.id = n.version_id AND n.text != ''
         ORDER BY n.created_at DESC LIMIT ${MOST_ANSWERS * 2}`]
     ])).map((r) => r.results || [])
     return json({
       ok: true,
-      clips: clips.map((c) => ({ ...c, why: notes.filter((n) => n.item === c.item).map((n) => ({ verdict: n.verdict, text: n.text.slice(0, 300) })).reverse() }))
+      clips: clips.map(({ position, ...c }) => ({ ...c, ...(position === WHOLE_PLACE ? { full: true } : {}), why: notes.filter((n) => n.item === c.item).map((n) => ({ verdict: n.verdict, text: n.text.slice(0, 300) })).reverse() }))
     })
   }, 'computer')
 
@@ -419,7 +433,7 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
 
   route('PUT', '/api/computer/sermons/:id/thumb', async (c) => putStill(c, await mine(c.db, c.params.id, c.me)), 'computer')
 
-  // One clip, on its way into the sermon's review: this makes the review for the first, and gives back an upload that
+  // One clip, or the whole sermon, on its way into the sermon's review: this makes the review for the first, and gives back an upload that
   // goes up in parts like any other file (the uploads routes let a computer finish the ones it started).
   route('POST', '/api/computer/sermons/:id/clips', async ({ request, env, db, params, me }) => {
     const j = await mine(db, params.id, me)
@@ -435,27 +449,31 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
         ['UPDATE clip_jobs SET request_id = ? WHERE id = ?', r.id, j.id]
       ])
     }
-    return json({ ok: true, ...(await startUpload(env, db, r, { name: data.name, size: data.size, type: 'video/mp4', kind: 'video', position: data.position }, me)) })
+    return json({ ok: true, ...(await startUpload(env, db, r, { name: data.name, size: data.size, type: 'video/mp4', kind: 'video', position: data.full ? WHOLE_PLACE : number(data.position) || null }, me)) })
   }, 'computer')
 
+  const arrived = (db, j) => db.first('SELECT COUNT(*) AS n, COALESCE(SUM(position = ?), 0) AS full FROM items WHERE request_id = ?', WHOLE_PLACE, j.request_id || '')
+  // "Full sermon and 6 clips", "Full sermon", "1 clip".
+  const madeWords = (n, full) => [full && 'Full sermon', n > full && `${n - full} clip${n - full === 1 ? '' : 's'}`].filter(Boolean).join(' and ')
   const tell = (env, ctx, db, j, title, words) => (j.created_by
     ? background(ctx, pushTo(env, db, new Map([[j.created_by, { title, body: words, url: j.request_id ? `/r/${j.request_id}` : '/clips', tag: `clips-${j.id}` }]])))
     : null)
 
   route('POST', '/api/computer/sermons/:id/done', async ({ env, ctx, db, params, me }) => {
     const j = await mine(db, params.id, me)
-    const { n } = await db.first('SELECT COUNT(*) AS n FROM items WHERE request_id = ?', j.request_id || '')
+    const { n, full } = await arrived(db, j)
     if (!n) fail(409, 'no-clips', 'None of its clips arrived.')
+    if (j.make !== 'clips' && !full) fail(409, 'no-sermon', 'The full sermon didn’t arrive.')
     await db.run("UPDATE clip_jobs SET status = 'done', clips = ?, percent = 1, finished_at = ? WHERE id = ?", n, now(), j.id)
     await dropFile(env, db, files, j)
-    await tell(env, ctx, db, j, `${n} clip${n === 1 ? '' : 's'} from “${j.title}”`, 'Look them over, then send them to the pastors.')
+    await tell(env, ctx, db, j, `${madeWords(n, full)} from “${j.title}”`, `Look ${n === 1 ? 'it' : 'them'} over, then send ${n === 1 ? 'it' : 'them'} to the pastors.`)
     return json({ ok: true })
   }, 'computer')
 
   route('POST', '/api/computer/sermons/:id/failed', async ({ request, env, ctx, db, params, me }) => {
     const j = await mine(db, params.id, me)
     const why = text((await body(request)).why, 300) || 'Cutalong couldn’t finish it.'
-    const { n } = await db.first('SELECT COUNT(*) AS n FROM items WHERE request_id = ?', j.request_id || '')
+    const { n } = await arrived(db, j)
     await db.run("UPDATE clip_jobs SET status = 'failed', why = ?, clips = ?, finished_at = ? WHERE id = ?", why, n, now(), j.id)
     await tell(env, ctx, db, { ...j, request_id: null }, `“${j.title}” didn’t work out`, why)
     return json({ ok: true })

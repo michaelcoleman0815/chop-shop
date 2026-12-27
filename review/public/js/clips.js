@@ -1,11 +1,23 @@
-// Clips from a sermon, for the media team: paste a link or choose the video, and its clips come back underneath.
+// Clips from a sermon, for the media team: paste a link or choose the video, and its clips, the full sermon or both come
+// back underneath.
 // Cutalong makes them (server/clips.js), on a computer this page opens it on and connects by itself. Each sermon's
 // clips are a review that hasn't been sent to anyone yet.
 
 import { h, icon, api, link, menu, toast, problem, confirmBox, plural, fill, fileUrl, clock, ApiError } from './ui.js'
-import { whole } from './media.js'
+import { whole as picture } from './media.js'
 import { askForKey } from './settings.js'
 import { prepare, inParts, patiently, keepAwake, kindOf, typeOf, usable } from './upload.js'
+
+// What was asked for last time is what's asked for next time.
+const MAKING = 'sermon-makes'
+function kept() {
+  try {
+    const was = localStorage.getItem(MAKING)
+    return ['clips', 'full', 'both'].includes(was) ? was : 'clips'
+  } catch {
+    return 'clips'
+  }
+}
 
 // Files going up from this browser. They carry on while the person looks at other pages.
 const sending = new Map()
@@ -14,8 +26,8 @@ const warn = (event) => event.preventDefault()
 // A computer rather than a phone or tablet: the one place Cutalong can be opened from here.
 const desk = window.matchMedia('(hover: hover) and (pointer: fine)')
 
-async function sendUp(file) {
-  const started = await api.post('/api/clips', { file: { name: file.name, type: typeOf(file), size: file.size } })
+async function sendUp(file, make) {
+  const started = await api.post('/api/clips', { make, file: { name: file.name, type: typeOf(file), size: file.size } })
   const job = { part: 0, stop: new AbortController() }
   const { signal } = job.stop
   sending.set(started.id, job)
@@ -67,23 +79,37 @@ const STAGE = {
   listening: () => 'Listening',
   finding: () => 'Finding the best moments',
   making: (s) => (s.n && s.of ? `Making clip ${s.n} of ${s.of}` : 'Making the clips'),
-  sending: (s) => (s.n && s.of ? `Making clip ${s.n} of ${s.of}` : 'Making the clips')
+  sending: (s) => (s.n && s.of ? `Making clip ${s.n} of ${s.of}` : 'Making the clips'),
+  whole: () => 'Making the full sermon'
 }
+
+// "Full sermon and 6 clips"
+function made(clips) {
+  const full = clips.filter((c) => c.whole).length
+  const rest = clips.length - full
+  return [full && 'Full sermon', (rest || !full) && plural(rest, 'clip')].filter(Boolean).join(' and ')
+}
+
+// A Cutalong from before it made whole sermons leaves them waiting.
+const canMake = (s, c) => s.make === 'clips' || c.whole
 
 function says(s, computers) {
   if (s.status === 'uploading') return s.quiet && !sending.has(s.id) ? 'The upload stopped' : 'Uploading'
-  if (s.status === 'waiting') return computers.some((c) => c.on) ? 'Up next' : 'Waiting for Cutalong'
+  if (s.status === 'waiting') {
+    if (computers.some((c) => c.on && canMake(s, c))) return 'Up next'
+    return computers.length && !computers.some((c) => canMake(s, c)) ? 'Update Cutalong to start' : 'Waiting for Cutalong'
+  }
   if (s.status === 'working') return s.quiet ? 'Waiting for Cutalong' : (STAGE[s.stage] || STAGE.getting)(s)
-  if (s.status === 'done') return `${plural(s.clips.length, 'clip')}${s.sent ? ' · Sent' : ''}`
+  if (s.status === 'done') return `${made(s.clips)}${s.sent ? ' · Sent' : ''}`
   if (s.status === 'failed') return s.why
   return 'Stopped'
 }
 
 // ---------- One clip ----------
 
-// Upright, as it's posted. On a computer, resting the pointer on one plays it without sound.
+// Upright, as it's posted; the full sermon is as wide as it was filmed. On a computer, resting the pointer on one plays it without sound.
 function clipTile(rid, c) {
-  const pic = h('span', { class: 'clip-pic' }, whole(fileUrl(c.version, 'thumb')), c.duration ? h('span', { class: 'clip-time' }, clock(c.duration)) : null)
+  const pic = h('span', { class: 'clip-pic' }, picture(fileUrl(c.version, 'thumb')), c.duration ? h('span', { class: 'clip-time' }, clock(c.duration)) : null)
   const el = link(`/r/${rid}/i/${c.id}`, { class: 'clip' }, pic, h('span', { class: 'clip-name' }, c.name.replace(/\.[^.]+$/, '')))
   let soon = 0
   let playing = null
@@ -102,7 +128,7 @@ function clipTile(rid, c) {
     }, 200)
   })
   el.addEventListener('pointerleave', stop)
-  return h('li', null, el)
+  return el
 }
 
 // ---------- One sermon ----------
@@ -115,6 +141,7 @@ function sermonRow(id, { look }) {
   const part = h('i')
   const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', hidden: true }, part)
   const act = h('div', { class: 'sermon-act' })
+  const full = h('div', { class: 'full', hidden: true })
   const clips = h('ul', { class: 'clips', hidden: true })
   const tiles = new Map()
   let now = null
@@ -124,7 +151,7 @@ function sermonRow(id, { look }) {
     now.status === 'uploading' ? { label: 'Stop', icon: 'stop', run: drop } : null,
     !['working', 'uploading'].includes(now.status) ? { label: 'Take it off this page', icon: 'trash', run: drop } : null
   ].filter(Boolean))
-  const el = h('li', { class: 'sermon' }, h('div', { class: 'sermon-head' }, pic, h('div', { class: 'sermon-words' }, title, line), act, more), bar, clips)
+  const el = h('li', { class: 'sermon' }, h('div', { class: 'sermon-head' }, pic, h('div', { class: 'sermon-words' }, title, line), act, more), bar, h('div', { class: 'made' }, full, clips))
 
   async function ask(run, words) {
     try {
@@ -138,10 +165,10 @@ function sermonRow(id, { look }) {
   function drop() {
     const mine = sending.get(id)
     if (mine) return mine.stop.abort()
-    return ask(() => api.del(`/api/clips/${id}`), now.status === 'done' ? 'Its clips are still in Reviews.' : null)
+    return ask(() => api.del(`/api/clips/${id}`), now.status === 'done' ? 'It’s still in Reviews.' : null)
   }
   async function retry() {
-    if (now.clips.length && !now.sent && !(await confirmBox('Start again?', `The ${plural(now.clips.length, 'clip')} it had made will be made again.`, 'Start again'))) return
+    if (now.clips.length && !now.sent && !(await confirmBox('Start again?', `What it had made (${made(now.clips).toLowerCase()}) will be made again.`, 'Start again'))) return
     await ask(() => api.post(`/api/clips/${id}/retry`))
   }
 
@@ -155,7 +182,7 @@ function sermonRow(id, { look }) {
     now = s
     el.dataset.status = s.status
     if (was?.title !== s.title) fill(title, s.title)
-    if (s.hasThumb && !was?.hasThumb) fill(pic, whole(`/api/clips/${id}/thumb`))
+    if (s.hasThumb && !was?.hasThumb) fill(pic, picture(`/api/clips/${id}/thumb`))
     const words = says(s, computers)
     if (line.textContent !== words) fill(line, words)
 
@@ -173,23 +200,33 @@ function sermonRow(id, { look }) {
       fill(act, todo ? next[todo]() : null)
     }
 
-    // The clips as they arrive, with room kept for the ones still to come.
-    const coming = s.status === 'working' && ['making', 'sending'].includes(s.stage) ? Math.max(0, (s.of || 0) - s.clips.length) : 0
-    const seen = new Set(s.clips.map((c) => c.version))
+    // The full sermon, wide, ahead of its clips. Both have room kept for what's still to come.
+    const whole = s.clips.find((c) => c.whole)
+    const busy = s.status === 'working' && !s.quiet && ['making', 'sending', 'whole'].includes(s.stage)
+    const shows = whole ? whole.version : busy && s.make !== 'clips' ? 'coming' : ''
+    if ((full.dataset.shows || '') !== shows) {
+      full.dataset.shows = shows
+      fill(full, whole ? clipTile(s.requestId, whole) : shows ? h('span', { class: 'clip-pic clip-coming', 'aria-hidden': 'true' }) : null)
+    }
+    full.hidden = !shows
+
+    const short = s.clips.filter((c) => !c.whole)
+    const coming = s.status === 'working' && ['making', 'sending'].includes(s.stage) ? Math.max(0, (s.of || 0) - short.length) : 0
+    const seen = new Set(short.map((c) => c.version))
     for (const [version, tile] of tiles) {
       if (seen.has(version)) continue
       tile.remove()
       tiles.delete(version)
     }
-    s.clips.forEach((c, k) => {
-      if (!tiles.has(c.version)) tiles.set(c.version, clipTile(s.requestId, c))
+    short.forEach((c, k) => {
+      if (!tiles.has(c.version)) tiles.set(c.version, h('li', null, clipTile(s.requestId, c)))
       const tile = tiles.get(c.version)
       if (clips.children[k] !== tile) clips.insertBefore(tile, clips.children[k] || null)
     })
-    while (clips.children.length > s.clips.length + coming) clips.lastChild.remove()
-    while (clips.children.length < s.clips.length + coming) clips.append(h('li', { class: 'clip-coming', 'aria-hidden': 'true' }, h('span', { class: 'clip-pic' })))
+    while (clips.children.length > short.length + coming) clips.lastChild.remove()
+    while (clips.children.length < short.length + coming) clips.append(h('li', { class: 'clip-coming', 'aria-hidden': 'true' }, h('span', { class: 'clip-pic' })))
     clips.hidden = !clips.children.length
-    pic.hidden = !clips.hidden
+    pic.hidden = !clips.hidden || !full.hidden
   }
   return { el, update, tick: (computers) => now && update(now, computers) }
 }
@@ -212,11 +249,37 @@ export async function clipsPage(app) {
     take([...pick.files])
     pick.value = ''
   } })
-  const make = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Make clips')
+  const make = h('button', { type: 'submit', class: 'btn btn-primary' })
+  // What to make of it: on and off like the people a review goes to, with at least one always on.
+  let making = kept()
+  const chips = [['clips', 'Clips'], ['full', 'Full sermon']].map(([what, name]) => {
+    const chip = h('button', { type: 'button', class: 'chip', onclick: () => {
+      const other = what === 'clips' ? 'full' : 'clips'
+      // Turning off the only one on turns the other on instead.
+      making = making === 'both' ? other : making === what ? other : 'both'
+      try {
+        localStorage.setItem(MAKING, making)
+      } catch {
+        // Not kept in a private window.
+      }
+      chosen()
+    } }, h('span', { class: 'box', 'aria-hidden': 'true' }), name)
+    return { chip, what }
+  })
+  const choose = h('div', { class: 'chips sermon-makes', role: 'group', 'aria-label': 'What to make' }, chips.map((c) => c.chip))
+  function chosen() {
+    for (const { chip, what } of chips) {
+      const on = making === what || making === 'both'
+      chip.setAttribute('aria-pressed', String(on))
+      fill(chip.querySelector('.box'), on ? icon('check', 15) : null)
+    }
+    fill(make, { clips: 'Make clips', full: 'Make sermon', both: 'Make both' }[making])
+  }
   const bar = h('form', { class: 'sermon-add', novalidate: true, onsubmit: (event) => {
     event.preventDefault()
-    if (!make.disabled) add(() => api.post('/api/clips', { link: url.value }))
+    if (!make.disabled) add(() => api.post('/api/clips', { link: url.value, make: making }))
   } }, url, h('button', { type: 'button', class: 'btn btn-plain btn-icon', 'aria-label': 'Choose a video instead', title: 'Choose a video', onclick: () => pick.click() }, icon('upload', 22)), make, pick)
+  const form = h('div', { class: 'sermon-new' }, bar, choose)
   const ready = () => { make.disabled = !url.value.trim() }
 
   async function add(run) {
@@ -234,7 +297,7 @@ export async function clipsPage(app) {
   function take(files) {
     const video = usable(files).find((f) => kindOf(f) === 'video')
     if (!video) return toast('That isn’t a video.', { bad: true })
-    return add(() => sendUp(video))
+    return add(() => sendUp(video, making))
   }
 
   const list = h('ul', { class: 'sermons' })
@@ -267,7 +330,7 @@ export async function clipsPage(app) {
     list.hidden = !sermons.length
     el.dataset.empty = sermons.length ? '' : '1'
     key.hidden = claude
-    bar.hidden = !claude
+    form.hidden = !claude
   }
 
   // Asked again every few seconds while something's being made, and now and then otherwise.
@@ -321,7 +384,8 @@ export async function clipsPage(app) {
   for (const [type, run] of Object.entries(dragging)) window.addEventListener(type, run)
   document.addEventListener('visibilitychange', back)
 
-  const el = h('main', { class: 'page wide stack-lg clips-page', id: 'main' }, h('div', { class: 'page-head' }, h('h1', null, 'Clips'), bar, key), list, overlay)
+  const el = h('main', { class: 'page wide stack-lg clips-page', id: 'main' }, h('div', { class: 'page-head' }, h('h1', null, 'Clips'), form, key), list, overlay)
+  chosen()
   ready()
   render()
   next()

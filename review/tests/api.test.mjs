@@ -1473,8 +1473,8 @@ function cutalong(env) {
     if (answer.ok) c.token = answer.token
     return answer
   }
-  c.clip = async (sermon, name, bytes = 'the clip itself') => {
-    const up = await c.api('POST', `/api/computer/sermons/${sermon}/clips`, { json: { name, size: Buffer.byteLength(bytes) } })
+  c.clip = async (sermon, name, { bytes = 'the clip itself', ...place } = {}) => {
+    const up = await c.api('POST', `/api/computer/sermons/${sermon}/clips`, { json: { name, size: Buffer.byteLength(bytes), ...place } })
     if (!up.ok) return up
     for (const which of ['thumb', 'view']) assert.equal((await c.api('PUT', `/api/uploads/${up.id}/${which}`, { body: 'jpeg', headers: { 'Content-Type': 'image/jpeg' } })).status, 200)
     const part = await c.api('PUT', `/api/uploads/${up.id}/part/1`, { body: bytes })
@@ -1575,6 +1575,75 @@ test('a sermon goes from a link to a review full of clips, made by a connected c
     assert.equal((await lead.api('GET', `/api/requests/${s.requestId}`)).status, 200)
   } finally {
     await done()
+  }
+})
+
+test('the full sermon: asked for on its own or with the clips, made only by a Cutalong that can, and first in the review', async () => {
+  const { env, lead, pastor, connect, sermons, done } = await clipsWorld()
+  try {
+    const add = async (make) => (await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01', make } })).id
+    const next = (c, version) => c.api('POST', '/api/computer/next', { json: { version } })
+    const mac = await connect()
+    const both = await add('both')
+    // One from before full sermons leaves it, and takes the clips behind it.
+    const plain = await add('nonsense')
+    assert.equal((await lead.api('GET', '/api/clips')).computers[0].whole, false)
+    let { sermon } = await next(mac, '0.7.6')
+    assert.deepEqual([sermon.id, sermon.make], [plain, 'clips'])
+    await mac.clip(plain, 'One.mp4', { position: 1 })
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${plain}/done`, { json: {} })).ok, true)
+    for (const old of ['0.7.6', '0.6.12', '', 'soon']) assert.equal((await next(mac, old)).sermon, null, old)
+    for (const [version, can] of [['0.7.7', true], ['0.8.0', true], ['1.0.0', true], ['0.7.10', true]]) {
+      if (version !== '0.7.7') await mac.api('POST', `/api/computer/sermons/${both}/failed`, { json: { why: 'x' } })
+      if (version !== '0.7.7') await lead.api('POST', `/api/clips/${both}/retry`)
+      ;({ sermon } = await next(mac, version))
+      assert.equal(Boolean(sermon), can, version)
+    }
+    assert.deepEqual([sermon.id, sermon.make], [both, 'both'])
+    assert.equal((await lead.api('GET', '/api/clips')).computers[0].whole, true)
+
+    // The clips arrive first; the full sermon still goes ahead of them.
+    await mac.clip(both, 'Fear is a liar.mp4', { position: 1 })
+    await mac.clip(both, 'Walk on the water.mp4', { position: 2 })
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${both}/done`, { json: {} })).error, 'no-sermon')
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${both}/progress`, { json: { stage: 'whole', percent: 0.8 } })).ok, true)
+    assert.equal((await sermons()).find((s) => s.id === both).stage, 'whole')
+    await mac.clip(both, 'Faith is tested.mp4', { full: true })
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${both}/done`, { json: {} })).ok, true)
+    const s = (await sermons()).find((x) => x.id === both)
+    assert.deepEqual([s.status, s.make], ['done', 'both'])
+    assert.deepEqual(s.clips.map((c) => [c.name, c.whole]), [['Faith is tested.mp4', true], ['Fear is a liar.mp4', false], ['Walk on the water.mp4', false]])
+
+    // What's said about it isn't told to a Cutalong that would take it for a clip.
+    await lead.api('POST', `/api/requests/${s.requestId}/send`, { json: {} })
+    for (const { version } of s.clips.slice(0, 2)) assert.equal((await pastor.api('PUT', `/api/versions/${version}/decision`, { json: { verdict: 'approved' } })).status, 200)
+    assert.deepEqual((await mac.api('GET', '/api/computer/answers')).clips.map((c) => [c.name, c.full]), [['Fear is a liar.mp4', undefined]])
+    assert.deepEqual((await mac.api('GET', '/api/computer/answers?whole=1')).clips.map((c) => [c.name, c.full]).sort(), [['Faith is tested.mp4', true], ['Fear is a liar.mp4', undefined]])
+
+    // On its own.
+    const full = await add('full')
+    assert.equal((await next(mac, '0.7.7')).sermon.make, 'full')
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${full}/done`, { json: {} })).error, 'no-clips')
+    await mac.clip(full, 'Faith is tested.mp4', { full: true })
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${full}/done`, { json: {} })).ok, true)
+  } finally {
+    await done()
+  }
+})
+
+test('a page set up before full sermons gains them, and keeps the sermons it has', async () => {
+  const { env, done } = world()
+  try {
+    await env.DB.prepare(`CREATE TABLE clip_jobs (id TEXT PRIMARY KEY, title TEXT NOT NULL, from_where TEXT NOT NULL, link TEXT, file_name TEXT, file_size INTEGER, file_ready INTEGER NOT NULL DEFAULT 0,
+      upload_id TEXT, has_thumb INTEGER NOT NULL DEFAULT 0, ask TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, stage TEXT, n INTEGER, of_n INTEGER, percent REAL NOT NULL DEFAULT 0, why TEXT,
+      tries INTEGER NOT NULL DEFAULT 0, clips INTEGER NOT NULL DEFAULT 0, computer_id TEXT, request_id TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL, seen_at TEXT, finished_at TEXT)`).run()
+    await env.DB.prepare("INSERT INTO clip_jobs (id, title, from_where, status, created_by, created_at) VALUES ('old', 'Last week', 'youtube', 'failed', 'x', ?)").bind(new Date().toISOString()).run()
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const { sermons } = await lead.api('GET', '/api/clips')
+    assert.deepEqual(sermons.map((s) => [s.title, s.make]), [['Last week', 'clips']])
+  } finally {
+    done()
   }
 })
 

@@ -110,13 +110,23 @@ export class Db {
   }
 }
 
+// A column a table has gained since it was first made here. Two copies of the Function may both find it missing.
+async function addColumn(db, table, column, is) {
+  const there = () => db.first(`SELECT ${column} FROM ${table} LIMIT 1`)
+  try {
+    await there()
+  } catch {
+    await db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${is}`).catch(there)
+  }
+}
+
 // The tables are made once per running copy of the Function, the first time it is asked anything.
 const ready = new WeakMap()
 export async function database(env) {
   if (!env.DB) fail(503, 'no-database', 'The review page isn’t connected to its database yet. The README says how.')
   const db = new Db(env.DB)
   if (!ready.has(env.DB)) {
-    ready.set(env.DB, db.batch(SCHEMA.map((sql) => [sql])).catch((error) => {
+    ready.set(env.DB, db.batch(SCHEMA.map((sql) => [sql])).then(() => addColumn(db, 'clip_jobs', 'make', "TEXT NOT NULL DEFAULT 'clips'")).catch((error) => {
       ready.delete(env.DB)
       throw error
     }))

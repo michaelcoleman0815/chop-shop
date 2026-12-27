@@ -286,11 +286,15 @@ numbers, how long links last, and the largest upload. The words on the page are 
 On **Clips**, paste a YouTube or Google Drive link, or choose the video, and press **Make clips**. The clips come back
 underneath, in a review of their own that nobody has been sent yet.
 
+**Full sermon** makes the whole message as well, or instead: the service cut down to the sermon, with worship,
+announcements and anything off the subject taken out, as wide as it was filmed. It goes first in the review. It needs
+Cutalong 0.7.7 or later; an older one leaves it waiting, and the page says to update.
+
 Cutalong makes them, so it has to be open on a computer. Pressing the button on a computer that has it opens it and
 connects the two; there's nothing to set up, and from then on it picks up sermons added from anywhere, a phone
 included, whenever it's open. Settings shows which computers are connected and can disconnect one.
 
-- Claude picks the moments with the key in Settings, for roughly $0.50 to $1 a sermon (an estimate). The key stays here: Cutalong's questions go through this page
+- Claude picks the moments, and where the sermon starts and ends, with the key in Settings, for roughly $0.50 to $1 a sermon (an estimate). The key stays here: Cutalong's questions go through this page
   (`/api/computer/claude`), and only while it has a sermon to clip.
 - A connected computer can fetch the sermon it was given, put clips in that sermon's review, and hear what was
   answered about clips it made. It can't read anything else, or who said what.
