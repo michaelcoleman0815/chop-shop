@@ -4,7 +4,7 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
-## Unreleased
+## 0.7.6 — 2026-12-27
 
 - Cutalong makes clips for a church's review page. Paste a sermon there and press Make clips: Cutalong opens, connects by itself, and sends the clips back as it makes them, for as long as it's open. The page's own Claude key picks the moments.
 - Sermon clips are picked with what came back in mind. What the pastors approved, sent back or turned down, and why, is kept on your computer and steers the next sermon, with /clipping too.
