@@ -4,6 +4,12 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
+## 0.7.7 — 2026-12-27
+
+- Cutalong makes the full sermon for a church's review page, on its own or with the clips. Choose Full sermon there: Claude finds where the message starts and ends and what has nothing to do with it, and it comes back as one video, as wide as it was filmed, cut in the quiet between words, with the room's hiss taken down and the voice brought up.
+- A clip no longer ends a word or two early, on “all things are” where “possible” was said.
+- The title card on sermon and podcast clips sits above the speaker's head. It used to open over their face in a close shot.
+
 ## 0.7.6 — 2026-12-27
 
 - Cutalong makes clips for a church's review page. Paste a sermon there and press Make clips: Cutalong opens, connects by itself, and sends the clips back as it makes them, for as long as it's open. The page's own Claude key picks the moments.

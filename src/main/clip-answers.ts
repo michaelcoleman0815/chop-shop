@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { MadeClipSchema, type Answer, type MadeClip } from '../shared/clipping/answers'
+import { MadeClipSchema, WHOLE, type Answer, type MadeClip } from '../shared/clipping/answers'
 
 /**
  * Clips made for somebody and what they said about them (shared/clipping/answers), one small file each in the
@@ -39,6 +39,8 @@ export async function saveMadeClip(dir: string, clip: MadeClip): Promise<void> {
 /** What came back about a clip, as the page it was looked over on tells it. */
 export interface Heard extends Answer {
   item: string
+  /** The whole sermon rather than a clip from it. */
+  full?: boolean
   sermon: string
   name: string
   duration: number | null
@@ -48,11 +50,11 @@ export interface Heard extends Answer {
 export async function saveAnswers(dir: string, heard: Heard[], profile: string): Promise<number> {
   const had = new Map((await readMadeClips(dir)).map((c) => [c.item, c]))
   let changed = 0
-  for (const { item, sermon, name, duration, ...answer } of heard) {
+  for (const { item, sermon, name, duration, full, ...answer } of heard) {
     const clip = had.get(item)
     if (clip?.answer && JSON.stringify(clip.answer) === JSON.stringify(answer)) continue
     await saveMadeClip(dir, {
-      ...(clip ?? { v: 1, item, profile, recording: sermon, title: name.replace(/\.[^.]+$/, ''), durationSec: duration ?? 0, pick: null, madeAt: answer.at }),
+      ...(clip ?? { v: 1, item, profile: full ? `${profile}${WHOLE}` : profile, recording: sermon, title: name.replace(/\.[^.]+$/, ''), durationSec: duration ?? 0, pick: null, madeAt: answer.at }),
       answer
     })
     changed++

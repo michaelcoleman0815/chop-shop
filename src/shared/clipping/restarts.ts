@@ -125,6 +125,8 @@ const MOST_MORE = 1.5
 const SAME_SEC = 0.3
 /** Where the clip's first or last word is not heard again as itself, the word heard starting nearest it, this near. */
 const NEAR_SEC = 0.5
+/** How far from where it was first heard a clip's last word may be heard again. */
+const LAST_SEC = 1
 
 /**
  * Longest a word only the close hearing heard may run: its letters at a slow preacher's pace. Whisper lets a
@@ -164,6 +166,14 @@ export function heardClosely<T extends Said>(first: T[], close: T[]): T[] | null
   if (lo < 0) lo = nearest(head)
   let hi = -1
   for (let i = close.length - 1; i >= 0 && hi < 0; i--) if (same(close[i], tail)) hi = i
+  // Heard at another time, but heard: a last word run on into a pause was placed up to half a second off, and the word
+  // nearest it is then the one before ("all things are" of "all things are possible").
+  if (hi < 0) {
+    const off = (w: Said): number => Math.abs(w.startSec - tail.startSec)
+    close.forEach((w, i) => {
+      if (off(w) < LAST_SEC && normWord(tail.text) !== '' && normWord(w.text) === normWord(tail.text) && (hi < 0 || off(w) < off(close[hi]))) hi = i
+    })
+  }
   if (hi < 0) hi = nearest(tail)
   if (lo < 0 || hi < lo) return null
   const inside = close.slice(lo, hi + 1).filter((w) => w.text.trim())

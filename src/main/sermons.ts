@@ -2,12 +2,13 @@ import { createWriteStream, promises as fs } from 'fs'
 import { basename, join } from 'path'
 import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
-import type { MadeClip } from '../shared/clipping/answers'
+import { WHOLE, type MadeClip } from '../shared/clipping/answers'
+import type { Stretch } from '../shared/clipping/whole'
 import type { Heard } from './clip-answers'
 
 /**
  * Sermons for a church's own page (tlcmedia.cutalong.io, the review/ site): somebody pastes a link there and presses
- * Make clips, and this computer makes them. The page opens Cutalong with a link that connects the two by itself;
+ * Make clips, and this computer makes them, the whole sermon cut down to its message (main/whole-pick), or both. The page opens Cutalong with a link that connects the two by itself;
  * from then on, while Cutalong is open, it asks the page for work, gets the video, clips it with /clipping
  * (main/clipping, the church profile), and sends each clip back as it's made. The page's own Claude key picks the
  * moments and never comes here (main/claude-via). What the pastors answer comes back too, so the next sermon is
@@ -35,6 +36,17 @@ export interface Picked {
   doc: unknown
 }
 
+/** The whole sermon as it was cut, kept until it has been sent, as a moment is. */
+export interface PickedWhole {
+  title: string
+  stretches: Stretch[]
+  /** What was left out of the middle, in a line. */
+  reason: string
+  /** Its first line, and what is said in it. */
+  hook: string
+  words: string
+}
+
 export interface Made {
   path: string
   width: number
@@ -55,6 +67,9 @@ export interface SermonTools {
   /** The moments, picked by Claude through the page. Throws a sentence when it can't. */
   find: (path: string, site: Site, progress: (stage: 'listening' | 'finding', fraction: number) => void) => Promise<Picked[]>
   render: (pick: Picked, into: string, progress: (fraction: number) => void) => Promise<Made>
+  /** The whole sermon: where the message starts and ends and what has nothing to do with it, picked the same way. */
+  findWhole: (path: string, ask: string, site: Site, progress: (stage: 'listening' | 'whole', fraction: number) => void) => Promise<PickedWhole>
+  renderWhole: (path: string, pick: PickedWhole, into: string, progress: (fraction: number) => void) => Promise<Made>
   /** A JPEG of the picture at a moment, at most `size` on its longer side. */
   still: (path: string, atSec: number, size: number) => Promise<Buffer>
   /** Whether a file is a video to every tool that will open it, asked so that nothing it names is opened. */
@@ -75,9 +90,11 @@ interface Sermon {
   ask: string
   file: { name: string; size: number } | null
   needsPicture: boolean
+  /** What to make of it: its clips, the whole sermon, or both. A page from before it could be asked says nothing. */
+  make?: 'clips' | 'full' | 'both'
 }
 
-type Stage = 'getting' | 'listening' | 'finding' | 'making'
+type Stage = 'getting' | 'listening' | 'finding' | 'making' | 'whole'
 
 /** The page stopped this sermon, or gave it to another computer. */
 class LetGo extends Error {}
@@ -99,8 +116,12 @@ const LEARN_EVERY_MS = 6 * 60 * MINUTE
 /** A sermon that didn't work out keeps its files here this long, for another try. */
 const KEEP_MS = 3 * 24 * 60 * MINUTE
 
-/** Each stage's share of the bar. Hearing an hour of words is most of the wait; the clips are most of the rest. */
-const SHARE: Record<Stage, [number, number]> = { getting: [0, 0.12], listening: [0.12, 0.5], finding: [0.5, 0.58], making: [0.58, 1] }
+/** Each stage's share of the bar. Hearing an hour of words is most of the wait; what's made of it is most of the rest. */
+const SHARE: Record<NonNullable<Sermon['make']>, Record<Stage, [number, number]>> = {
+  clips: { getting: [0, 0.12], listening: [0.12, 0.5], finding: [0.5, 0.58], making: [0.58, 1], whole: [1, 1] },
+  full: { getting: [0, 0.12], listening: [0.12, 0.5], finding: [0.5, 0.5], making: [0.5, 0.5], whole: [0.5, 1] },
+  both: { getting: [0, 0.08], listening: [0.08, 0.34], finding: [0.34, 0.4], making: [0.4, 0.68], whole: [0.68, 1] }
+}
 
 /** The churches' pages Cutalong connects to. A link can be put anywhere by anyone, so each one is named here. */
 const PAGES = ['tlcmedia.cutalong.io']
@@ -266,6 +287,7 @@ export function sermons(tools: SermonTools): {
     const dir = join(tools.dir, sermon.id.replace(/[^\w-]/g, ''))
     await fs.mkdir(dir, { recursive: true })
     const base = `/api/computer/sermons/${sermon.id}`
+    const make = sermon.make ?? 'clips'
 
     // How it's going, said when it changes and at least every so often, so the page knows it's still being made.
     let now: { stage: Stage; n?: number; of?: number; percent: number; title?: string } = { stage: 'getting', percent: 0 }
@@ -278,7 +300,7 @@ export function sermons(tools: SermonTools): {
       })
     }
     const say = (stage: Stage, fraction: number, more: { n?: number; of?: number; title?: string } = {}): void => {
-      const [from, to] = SHARE[stage]
+      const [from, to] = SHARE[make][stage]
       const turned = stage !== now.stage || more.n !== now.n
       now = { ...now, n: undefined, of: undefined, stage, percent: Math.max(now.percent, from + (to - from) * Math.min(1, Math.max(0, fraction))), ...more }
       if (turned || Date.now() - saidAt > SAY_EVERY_MS) send()
@@ -286,6 +308,69 @@ export function sermons(tools: SermonTools): {
     const still = (): void => {
       if (gone) throw gone
     }
+    /** Something worth keeping until it has been sent: asked for once, however many tries it takes to make. */
+    const once = async <T>(name: string, ask: () => Promise<T>): Promise<T> => {
+      const at = join(dir, name)
+      const had = await fs.readFile(at, 'utf8').then((s) => JSON.parse(s) as T, () => null)
+      if (had) return had
+      const got = await ask()
+      await fs.writeFile(`${at}.tmp`, JSON.stringify(got))
+      await fs.rename(`${at}.tmp`, at)
+      return got
+    }
+    /** A video made here, or the one made before Cutalong was closed. */
+    const made = async (name: string, render: () => Promise<Made>): Promise<Made> => {
+      const at = join(dir, name)
+      const had = await fs.readFile(at, 'utf8').then((s) => JSON.parse(s) as Made, () => null)
+      if (had && (await fs.stat(had.path).catch(() => null))) return had
+      const got = await render()
+      await fs.writeFile(at, JSON.stringify(got))
+      return got
+    }
+    const remember = (clip: Omit<MadeClip, 'v' | 'madeAt' | 'answer'>): Promise<void> =>
+      tools.learn
+        .save({ v: 1, ...clip, madeAt: new Date().toISOString(), answer: null })
+        .catch((err) => tools.log('could not keep a pick to learn from:', err))
+
+    const clips = async (path: string, title: string): Promise<void> => {
+      const picks = await once('picks.json', async () => {
+        await learn(site).catch(() => undefined)
+        const found = await tools.find(path, site, (stage, f) => say(stage, f))
+        if (!found.length && make === 'clips') throw new Refused('No moment in it stood on its own as a clip.')
+        return found
+      })
+      // Each one, sent as soon as it's made.
+      const of = picks.length
+      for (const [k, pick] of picks.entries()) {
+        still()
+        const step = (f: number): void => say('making', (k + f) / of, { n: k + 1, of })
+        step(0)
+        const clip = await made(`clip-${k + 1}.json`, () => tools.render(pick, join(dir, `clip-${k + 1}`), (f) => step(f * 0.8)))
+        still()
+        const item = await sendClip(site, base, `${pick.title}.mp4`, { position: k + 1 }, clip, (f) => step(0.8 + f * 0.2))
+        const { doc: _doc, title: named, ...why } = pick
+        await remember({ item, profile: 'church', recording: title, title: named, durationSec: clip.durationSec, pick: { ...why, version: tools.version } })
+      }
+    }
+
+    const whole = async (path: string, title: string): Promise<void> => {
+      still()
+      say(make === 'full' ? 'listening' : 'whole', 0)
+      const pick = await once('whole.json', async () => {
+        if (make === 'full') await learn(site).catch(() => undefined)
+        return tools.findWhole(path, sermon.ask, site, (stage, f) => say(stage, stage === 'whole' ? f * 0.06 : f))
+      })
+      still()
+      const video = await made('whole-made.json', () => tools.renderWhole(path, pick, join(dir, 'whole'), (f) => say('whole', 0.06 + f * 0.74)))
+      still()
+      const item = await sendClip(site, base, `${pick.title}.mp4`, { full: true }, video, (f) => say('whole', 0.8 + f * 0.2))
+      const { stretches, title: named, ...why } = pick
+      await remember({
+        item, profile: `church${WHOLE}`, recording: title, title: named, durationSec: video.durationSec,
+        pick: { ...why, score: 0, startSec: stretches[0].startSec, endSec: stretches[stretches.length - 1].endSec, version: tools.version }
+      })
+    }
+
     const heart = setInterval(send, HEARTBEAT_MS)
     tools.awake?.(true)
     try {
@@ -314,39 +399,14 @@ export function sermons(tools: SermonTools): {
         if (picture) await call(site, 'PUT', `${base}/thumb`, { body: picture, type: 'image/jpeg' })
       }
 
-      // The moments, once: a second try, or Cutalong closed and opened again, makes the ones already picked.
-      const kept = join(dir, 'picks.json')
-      let picks = await fs.readFile(kept, 'utf8').then((s) => JSON.parse(s) as Picked[], () => null)
-      if (!picks) {
-        await learn(site).catch(() => undefined)
-        picks = await tools.find(path, site, (stage, f) => say(stage, f))
-        if (!picks.length) throw new Refused('No moment in it stood on its own as a clip.')
-        await fs.writeFile(`${kept}.tmp`, JSON.stringify(picks))
-        await fs.rename(`${kept}.tmp`, kept)
-      }
-
-      // Each clip, sent as soon as it's made.
-      const of = picks.length
-      for (const [k, pick] of picks.entries()) {
-        still()
-        const step = (f: number): void => say('making', (k + f) / of, { n: k + 1, of })
-        step(0)
-        const file = join(dir, `clip-${k + 1}.json`)
-        let made = await fs.readFile(file, 'utf8').then((s) => JSON.parse(s) as Made, () => null)
-        if (!made || !(await fs.stat(made.path).catch(() => null))) {
-          made = await tools.render(pick, join(dir, `clip-${k + 1}`), (f) => step(f * 0.8))
-          await fs.writeFile(file, JSON.stringify(made))
-        }
-        still()
-        const item = await sendClip(site, base, `${pick.title}.mp4`, k + 1, made, (f) => step(0.8 + f * 0.2))
-        const { doc: _doc, title: named, ...why } = pick
-        await tools.learn
-          .save({
-            v: 1, item, profile: 'church', recording: title, title: named, durationSec: made.durationSec,
-            pick: { ...why, version: tools.version }, madeAt: new Date().toISOString(), answer: null
-          })
-          .catch((err) => tools.log('could not keep a pick to learn from:', err))
-      }
+      // The clips first: they're ready sooner, and can be looked over while the whole sermon is made.
+      if (make !== 'full') await clips(path, title)
+      if (make !== 'clips')
+        await whole(path, title).catch((err) => {
+          if (make === 'full' || gone || err instanceof LetGo || err instanceof Disconnected || err instanceof Offline) throw err
+          tools.log('the whole sermon did not work out:', err)
+          throw new Refused(`The clips are here, but the full sermon didn’t work out. ${plainReason(err)}`)
+        })
       await call(site, 'POST', `${base}/done`, { json: {} })
       await fs.rm(dir, { recursive: true, force: true })
     } catch (err) {
@@ -366,11 +426,12 @@ export function sermons(tools: SermonTools): {
     }
   }
 
-  async function sendClip(site: Site, base: string, name: string, position: number, made: Made, progress: (f: number) => void): Promise<string> {
+  async function sendClip(site: Site, base: string, name: string, place: { position: number } | { full: true }, made: Made, progress: (f: number) => void): Promise<string> {
     const { size } = await fs.stat(made.path)
-    const up = await call<{ id: string; partSize: number; parts: number }>(site, 'POST', `${base}/clips`, { json: { name, size, position } })
-    // A second in: past anything that fades up, with the first words on screen.
-    const at = Math.min(1, made.durationSec / 3)
+    const up = await call<{ id: string; partSize: number; parts: number }>(site, 'POST', `${base}/clips`, { json: { name, size, ...place } })
+    // A second in: past anything that fades up, with the first words on screen. A whole sermon has nothing on screen to
+    // wait for, and a third of the way in is somebody well into it.
+    const at = 'full' in place ? made.durationSec / 3 : Math.min(1, made.durationSec / 3)
     await call(site, 'PUT', `/api/uploads/${up.id}/view`, { body: await tools.still(made.path, at, 1800), type: 'image/jpeg' })
     await call(site, 'PUT', `/api/uploads/${up.id}/thumb`, { body: await tools.still(made.path, at, 400), type: 'image/jpeg' })
     const parts: { n: number; etag: string }[] = []
@@ -396,7 +457,7 @@ export function sermons(tools: SermonTools): {
 
   async function learn(site: Site): Promise<void> {
     learnedAt = Date.now()
-    const { clips } = await call<{ clips: Heard[] }>(site, 'GET', '/api/computer/answers', { once: true })
+    const { clips } = await call<{ clips: Heard[] }>(site, 'GET', '/api/computer/answers?whole=1', { once: true })
     await tools.learn.answers(clips)
   }
 

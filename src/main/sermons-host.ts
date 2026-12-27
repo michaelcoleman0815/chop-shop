@@ -2,19 +2,25 @@ import { execFile, spawn } from 'child_process'
 import { app, powerSaveBlocker, safeStorage } from 'electron'
 import { hostname } from 'os'
 import { join } from 'path'
-import { currentCut } from '../shared/edit/doc'
+import { currentCut, wordsFromTranscript } from '../shared/edit/doc'
 import { resolveCut } from '../shared/edit/resolve'
+import { snapWords } from '../shared/audio/snap'
 import { explain } from './assets'
 import { withClaudeVia } from './claude-via'
-import { saveAnswers, saveMadeClip } from './clip-answers'
-import { defaultTools, findClips, madeClipsDir } from './clipping'
+import { readMadeClips, saveAnswers, saveMadeClip } from './clip-answers'
+import { lessonsFrom, WHOLE } from '../shared/clipping/answers'
+import { readClipAsk } from '../shared/clipping/ask'
+import { planRecording } from '../shared/clipping/plan'
+import { defaultTools, findClips, hearRecording, madeClipsDir } from './clipping'
 import { renderEdit } from './cut-work'
 import { macWork } from './cutalong'
 import { fetchVideo } from './fetch-video'
 import { FFMPEG_PATH, FFPROBE_PATH, probe } from './ffmpeg'
 import { keyFile } from './keychain'
 import { claudeErrorText, MODEL } from './planner'
-import { sermons, type Picked, type SermonTools, type Site } from './sermons'
+import { sermons, type Picked, type PickedWhole, type SermonTools, type Site } from './sermons'
+import { cutOf, pickWhole } from './whole-pick'
+import { renderWhole } from './whole-render'
 
 /** Sermons for a church's page (main/sermons), done with this computer's own tools. */
 
@@ -133,6 +139,30 @@ const render: SermonTools['render'] = async (pick, into, progress) => {
   return { path: r.outputPath, width: r.width, height: r.height, durationSec: r.durationSec }
 }
 
+/** The whole sermon in it: heard as /clipping hears it, once for both, and cut by Claude with the page's own key. */
+async function findWhole(path: string, ask: string, at: Site, progress: (stage: 'listening' | 'whole', fraction: number) => void): Promise<PickedWhole> {
+  const tools = defaultTools()
+  const meta = await tools.probe(path)
+  const { facts } = await hearRecording(path, meta, tools, { name: 'it', say: (_stage, f) => progress('listening', f) })
+  progress('whole', 0)
+  const env = await tools.envelope(path, 0, meta.durationSec).catch(() => null)
+  const words = env ? snapWords(wordsFromTranscript(facts.words, 's1'), env) : facts.words
+  const sung = planRecording(facts, readClipAsk(''), null).regions.filter((r) => r.kind === 'music')
+  const lessons = lessonsFrom(await readMadeClips(madeClipsDir()), `church${WHOLE}`)
+  progress('whole', 0.3)
+  const pick = await withClaudeVia({ apiKey: at.token, baseURL: `${at.origin}/api/computer/claude` }, () =>
+    pickWhole(words, { model: MODEL, ask, lessons, sung }).catch((err) => {
+      throw new Error(`Claude couldn’t cut the sermon: ${claudeErrorText(err)}`)
+    })
+  )
+  const { title, stretches, left } = cutOf(pick, words, meta.durationSec, env)
+  const said = words.filter((w) => stretches.some((s) => w.startSec >= s.startSec && w.endSec <= s.endSec)).map((w) => w.text.trim())
+  return {
+    title, stretches, hook: said.slice(0, 20).join(' '), words: said.join(' ').slice(0, 3000),
+    reason: left.length ? `left out: ${left.map((l) => l.what).join('; ')}`.slice(0, 1000) : 'nothing left out'
+  }
+}
+
 let blocker: number | null = null
 
 const worker = sermons({
@@ -144,6 +174,8 @@ const worker = sermons({
   download,
   find,
   render,
+  findWhole,
+  renderWhole: (path, pick, into, progress) => renderWhole(path, pick.stretches, into, progress),
   still,
   opens,
   length: async (path) => (await probe(path)).durationSec,

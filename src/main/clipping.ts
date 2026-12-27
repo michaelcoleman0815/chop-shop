@@ -699,6 +699,85 @@ async function followTalk(
 
 // ---------- The whole run ----------
 
+/**
+ * A recording heard: its words, what it sounds like, and where its picture stands still. Kept by file, so clips and
+ * the whole sermon from one recording (main/whole-pick) hear it once between them.
+ */
+export async function hearRecording(
+  path: string,
+  meta: { durationSec: number; width: number; hasAudio: boolean },
+  tools: Pick<ClippingTools, 'transcribe' | 'listen' | 'frozen' | 'cacheDir'>,
+  opts: {
+    name: string
+    known?: TranscriptWord[]
+    time?: <T>(step: string, work: () => Promise<T>) => Promise<T>
+    say: (stage: string, fraction: number) => void
+  }
+): Promise<{ facts: RecordingFacts; words: TranscriptWord[]; cached: boolean; keep: (words: TranscriptWord[]) => Promise<void> }> {
+  const { name, say } = opts
+  const time = opts.time ?? ((_step, work) => work())
+  const kept = await readKept(tools.cacheDir, path)
+  let cached = false
+
+  // Every word: from the edit it is already in, kept from before, or heard now.
+  let words = opts.known ?? kept?.words ?? null
+  if (words) cached = true
+  else {
+    const classic = await readAnalysis(path).catch(() => null)
+    const whole =
+      classic &&
+      (classic.options?.startSec ?? 0) < 0.5 &&
+      Math.abs((classic.options?.endSec ?? meta.durationSec) - meta.durationSec) < 0.5
+    if (whole && classic.transcript.words.length > 0) {
+      words = classic.transcript.words
+      cached = true
+    }
+  }
+  if (!words) {
+    const minutes = Math.max(1, Math.round(meta.durationSec / 60))
+    say(`Transcribing ${name}: 0 of ${minutes} minutes`, 0)
+    words = await time('transcribing', () =>
+      tools.transcribe(path, meta.durationSec, (f) =>
+        say(`Transcribing ${name}: ${Math.min(minutes, Math.floor(f * minutes))} of ${minutes} minutes`, f * 0.8)
+      )
+    )
+  }
+  words = [...words].filter((w) => w.text.trim()).sort((a, b) => a.startSec - b.startSec)
+
+  // What it sounds like, and whether the picture stops: kept with the words.
+  let sounds = kept?.sounds ?? null
+  let loudness = kept?.loudness ?? null
+  if (!sounds && meta.hasAudio && words.length > 0) {
+    say(`Listening to ${name}`, 0.82)
+    try {
+      const heard = await time('listening', () => tools.listen(path, words as TranscriptWord[]))
+      sounds = heard.sounds
+      loudness = heard.loudness
+    } catch (err) {
+      console.warn('[clipping] could not listen to', name, message(err))
+    }
+  }
+  let frozen = kept?.frozen ?? null
+  if (!frozen && meta.width > 0) {
+    say(`Watching the picture in ${name}`, 0.92)
+    frozen = await time('watching', () => tools.frozen(path, meta.durationSec))
+  }
+  const keep = (said: TranscriptWord[]): Promise<void> =>
+    writeKept(tools.cacheDir, path, { v: CACHE_VERSION, durationSec: meta.durationSec, words: said, sounds, loudness, frozen })
+  await keep(words)
+
+  const facts: RecordingFacts = {
+    path,
+    durationSec: meta.durationSec,
+    // Heard before sound notes were taken out, a kept transcript has them still.
+    words: withoutSoundNotes(words),
+    ...(sounds ? { sounds } : {}),
+    ...(frozen ? { frozen } : {}),
+    ...(loudness ? { loudness } : {})
+  }
+  return { facts, words, cached, keep }
+}
+
 export async function findClips(
   req: ClipFindRequest,
   tools: ClippingTools,
@@ -749,91 +828,29 @@ export async function findClips(
     const of = paths.length > 1 ? ` (${i + 1} of ${paths.length})` : ''
     const share = meta.durationSec / total
     const at = (f: number): number => Math.round((before + share * f) * 0.95 * 100)
-    const kept = await readKept(tools.cacheDir, path)
-    let cached = false
-
     // A recording that is a short already, or under the bar this request set: nothing to hear, and the reply says why.
     if (meta.durationSec < Math.max(MIN_RECORDING_SEC, req.minSec ?? 0)) {
       const facts: RecordingFacts = { path, durationSec: meta.durationSec, words: [] }
       const plan = planRecording(facts, ask, niche)
-      read.push({ facts, plan: { ...plan, none: 'short' }, meta, cached })
+      read.push({ facts, plan: { ...plan, none: 'short' }, meta, cached: false })
       before += share
       continue
     }
 
-    // Every word: from the edit it is already in, kept from before, or heard now.
-    let words = req.known?.[path] ?? kept?.words ?? null
-    if (words) cached = true
-    else {
-      const classic = await readAnalysis(path).catch(() => null)
-      const whole =
-        classic &&
-        (classic.options?.startSec ?? 0) < 0.5 &&
-        Math.abs((classic.options?.endSec ?? meta.durationSec) - meta.durationSec) < 0.5
-      if (whole && classic.transcript.words.length > 0) {
-        words = classic.transcript.words
-        cached = true
-      }
-    }
-    if (!words) {
-      const minutes = Math.max(1, Math.round(meta.durationSec / 60))
-      progress({ stage: `Transcribing ${name}${of}: 0 of ${minutes} minutes`, percent: at(0) })
-      words = await time('transcribing', () =>
-        tools.transcribe(path, meta.durationSec, (f) =>
-          progress({
-            stage: `Transcribing ${name}${of}: ${Math.min(minutes, Math.floor(f * minutes))} of ${minutes} minutes`,
-            percent: at(f * 0.8)
-          })
-        )
-      )
-    }
-    words = [...words].filter((w) => w.text.trim()).sort((a, b) => a.startSec - b.startSec)
-
-    // What it sounds like, and whether the picture stops: kept with the words.
-    let sounds = kept?.sounds ?? null
-    let loudness = kept?.loudness ?? null
-    if (!sounds && meta.hasAudio && words.length > 0) {
-      progress({ stage: `Listening to ${name}${of}`, percent: at(0.82) })
-      try {
-        const heard = await time('listening', () => tools.listen(path, words as TranscriptWord[]))
-        sounds = heard.sounds
-        loudness = heard.loudness
-      } catch (err) {
-        console.warn('[clipping] could not listen to', name, message(err))
-      }
-    }
-    let frozen = kept?.frozen ?? null
-    if (!frozen && meta.width > 0) {
-      progress({ stage: `Watching the picture in ${name}${of}`, percent: at(0.92) })
-      frozen = await time('watching', () => tools.frozen(path, meta.durationSec))
-    }
-    await writeKept(tools.cacheDir, path, {
-      v: CACHE_VERSION,
-      durationSec: meta.durationSec,
-      words,
-      sounds,
-      loudness,
-      frozen
+    const { facts, keep, ...heard } = await hearRecording(path, meta, tools, {
+      name: `${name}${of}`, known: req.known?.[path], time, say: (stage, f) => progress({ stage, percent: at(f) })
     })
-
-    const facts: RecordingFacts = {
-      path,
-      durationSec: meta.durationSec,
-      // Heard before sound notes were taken out, a kept transcript has them still.
-      words: withoutSoundNotes(words),
-      ...(sounds ? { sounds } : {}),
-      ...(frozen ? { frozen } : {}),
-      ...(loudness ? { loudness } : {})
-    }
+    let words = heard.words
+    const cached = heard.cached
     let plan = await time('finding', async () => planRecording(facts, ask, niche))
     // A podcast's voices told apart, so its clips can follow whoever is talking; kept with the words.
     if (plan.profile.id === 'podcast' && tools.speakers && !words.some((w) => w.speaker !== undefined)) {
       progress({ stage: `Telling the voices apart in ${name}${of}`, percent: at(0.95) })
       try {
-        const heard = words
-        const who = await time('telling voices apart', () => (tools.speakers as NonNullable<ClippingTools['speakers']>)(path, heard, () => undefined))
-        words = heard.map((w, i) => (who[i] === null || who[i] === undefined ? w : { ...w, speaker: who[i] as number }))
-        await writeKept(tools.cacheDir, path, { v: CACHE_VERSION, durationSec: meta.durationSec, words, sounds, loudness, frozen })
+        const said = words
+        const who = await time('telling voices apart', () => (tools.speakers as NonNullable<ClippingTools['speakers']>)(path, said, () => undefined))
+        words = said.map((w, i) => (who[i] === null || who[i] === undefined ? w : { ...w, speaker: who[i] as number }))
+        await keep(words)
         facts.words = withoutSoundNotes(words)
         plan = planRecording(facts, ask, niche)
       } catch (err) {

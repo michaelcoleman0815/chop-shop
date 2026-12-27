@@ -188,7 +188,8 @@ export const CLIP_PROFILES: Record<ClipProfileId, ClipProfile> = {
         captions: { preset: 'sermon-quiet', wordsPerScreen: 3, position: 'middle', uppercase: false },
         zoom: 1.45,
         zoomAt: 0,
-        hook: { style: 'card', place: 'middle', sec: 4 },
+        // Over the head: the middle of an upright frame is where the face is.
+        hook: { style: 'card', place: 'top', sec: 4 },
         // The Life Church's own: the room as it looks, a little warm, barely darkened.
         look: { exposure: -0.12, contrast: 0.14, saturation: -0.12, temperature: 0.1, vignette: 0.35, sharpen: 0.25, grain: 0.06 }
       },
@@ -294,9 +295,10 @@ export const CLIP_PROFILES: Record<ClipProfileId, ClipProfile> = {
       {
         name: 'card',
         says: 'a headline card, then small captions',
-        // Colin & Samir's way: the headline mid-frame for the first seconds, then small captions under it.
+        // Colin & Samir's way: a headline card for the first seconds, then small captions. Theirs sits mid-frame, over
+        // a wide shot; in an upright one that is the speaker's face, so it goes above the head.
         captions: { preset: 'clean', wordsPerScreen: 3, position: 'middle', uppercase: false },
-        hook: { style: 'card', place: 'middle', sec: 3 }
+        hook: { style: 'card', place: 'top', sec: 3 }
       }
     ]
   },

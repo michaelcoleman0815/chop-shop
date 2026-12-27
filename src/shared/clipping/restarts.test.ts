@@ -142,6 +142,14 @@ describe('a clip heard again closely', () => {
     expect(heardClosely(first, broken)!.map((w) => w.text).slice(0, 2)).toEqual(['Religion’s-', 'kills'])
   })
 
+  it('ends on the clip’s last word where it is heard again half a second off, not on the word before', () => {
+    const said = line('With God in the middle of it all things are possible.')
+    const last = said.length - 1
+    const later = said.map((w, i) => (i === last ? { ...w, startSec: w.startSec + 0.5, endSec: w.endSec + 0.5 } : w))
+    const after = [...later, { text: 'Amen.', startSec: later[last].endSec + 0.4, endSec: later[last].endSec + 0.7 }]
+    expect(heardClosely(said, after)!.map((w) => w.text).slice(-3)).toEqual(['things', 'are', 'possible.'])
+  })
+
   it('is set aside where it heard something else, or a great deal more', () => {
     expect(heardClosely(first, line('When you get to the end of your rope, tie a knot in it and hang on.', 1, 100))).toBeNull()
     const more = line(Array(30).fill('God saves people.').join(' '), 1, 100).filter((w) => w.startSec <= 104)

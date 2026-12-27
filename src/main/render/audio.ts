@@ -59,6 +59,16 @@ export function voiceFinish(strength: number): string {
   ].join(',')
 }
 
+/**
+ * Sound brought to a loudness, in LUFS, from the label `from` to `to`. loudnorm works in 100 ms frames and looks 3 s
+ * ahead; at the end of sound that is not a whole number of frames it puts those last seconds late by the shortfall.
+ * Given more silence than it looks ahead, it never meets that end, and the silence is cut off after. Silence does not
+ * change the loudness it measures.
+ */
+export function loudnessTo(lufs: number, from: string, to: string, totalSec: number): string {
+  return `[${from}]apad=pad_dur=3.2,loudnorm=I=${lufs}:TP=-1.5:LRA=11,aresample=48000,atrim=duration=${n(totalSec)}[${to}]`
+}
+
 /** A room taken down (render/levels planSound), and the print of it afftdn learns the noise from. */
 export interface RoomClean {
   reduceDb: number

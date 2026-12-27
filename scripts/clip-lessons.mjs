@@ -14,10 +14,14 @@ try {
 } catch {
   // No folder until the first clip.
 }
-const clips = names.map((n) => JSON.parse(readFileSync(join(dir, n), 'utf8')))
+const all = names.map((n) => JSON.parse(readFileSync(join(dir, n), 'utf8')))
+// Whole sermons (main/whole-pick) are kept with the clips, and say nothing about picking a moment.
+const isWhole = (c) => c.profile.endsWith('-whole')
+const clips = all.filter((c) => !isWhole(c))
+const sermons = all.filter(isWhole)
 const verdict = ({ answer: a }) => (!a ? null : a.out ? 'out' : a.changes ? 'changes' : a.approved ? 'approved' : null)
 const heard = clips.filter(verdict)
-console.log(`${clips.length} clips made, ${heard.length} answered`)
+console.log(`${clips.length} clips made, ${heard.length} answered; ${sermons.length} whole sermons made, ${sermons.filter(verdict).length} answered`)
 
 function table(title, of) {
   const rows = new Map()
@@ -40,5 +44,5 @@ table('By the Cutalong that picked it', (c) => c.pick?.version ?? null)
 table('By length, in seconds', (c) => band(c.durationSec, 15))
 table('By how sure it was', (c) => (c.pick ? band(c.pick.score, 10) : null))
 table('By words in the opening line', (c) => (c.pick?.hook ? band(c.pick.hook.split(/\s+/).length, 5) : null))
-const why = heard.flatMap((c) => c.answer.why.filter((w) => w.verdict !== 'approved').map((w) => `  ${w.verdict === 'out' ? 'turned down' : 'to fix'}: “${c.title}”: ${w.text}`))
-if (why.length) console.log(['\nWhy not', ...why].join('\n'))
+const whyNot = (list) => list.flatMap((c) => c.answer.why.filter((w) => w.verdict !== 'approved').map((w) => `  ${w.verdict === 'out' ? 'turned down' : 'to fix'}: “${c.title}”: ${w.text}`))
+for (const [title, why] of [['Why not', whyNot(heard)], ['Why not, of whole sermons', whyNot(sermons.filter(verdict))]]) if (why.length) console.log([`\n${title}`, ...why].join('\n'))

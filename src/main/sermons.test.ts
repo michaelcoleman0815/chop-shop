@@ -20,7 +20,7 @@ function page() {
   const p = {
     asked: [] as string[],
     said: [] as { stage: string; percent: number; n?: number; of?: number }[],
-    clips: [] as { name: string; bytes: string; done: boolean }[],
+    clips: [] as { name: string; bytes: string; done: boolean; full?: boolean }[],
     codes: new Set([CODE]),
     tokens: new Set<string>(),
     sermon: null as Record<string, unknown> | null,
@@ -59,7 +59,7 @@ function page() {
         p.cutOff--
         return new Response(new Uint8Array(p.file.subarray(from, upTo)), { status: 206 })
       } else if (path.endsWith('/clips')) {
-        p.clips.push({ name: sent.name, bytes: '', done: false })
+        p.clips.push({ name: sent.name, bytes: '', done: false, ...(sent.full ? { full: true } : {}) })
         return json({ id: `u${p.clips.length}`, partSize: 4, parts: Math.ceil(sent.size / 4) })
       } else if (/\/part\/\d+$/.test(path)) {
         p.clips[Number(/uploads\/u(\d+)/.exec(path)![1]) - 1].bytes += Buffer.from(init.body as Uint8Array).toString()
@@ -104,6 +104,16 @@ function computer(p: ReturnType<typeof page>, over: Partial<SermonTools> = {}) {
       await mkdir(into, { recursive: true })
       await writeFile(join(into, 'out.mp4'), `clip: ${made.title}`)
       return { path: join(into, 'out.mp4'), width: 1080, height: 1920, durationSec: 41 }
+    },
+    findWhole: async (_path, ask) => {
+      did.push(`cut${ask ? ` ${ask}` : ''}`)
+      return { title: 'Faith is tested', stretches: [{ startSec: 1200, endSec: 2000 }, { startSec: 2060, endSec: 3500 }], reason: 'left out: the sound desk', hook: 'Faith is not real', words: 'Faith is not real until' }
+    },
+    renderWhole: async (_path, cut, into) => {
+      did.push(`render whole ${cut.stretches.length}`)
+      await mkdir(into, { recursive: true })
+      await writeFile(join(into, 'sermon.mp4'), 'the whole sermon')
+      return { path: join(into, 'sermon.mp4'), width: 1920, height: 1080, durationSec: 2240 }
     },
     still: async () => Buffer.from('jpeg'),
     opens: async () => true,
@@ -234,6 +244,66 @@ describe('a sermon from the page', () => {
     ])
   })
 
+  it('makes the whole sermon, alone or after its clips, as the page asked', async () => {
+    for (const make of ['full', 'both'] as const) {
+      const p = page()
+      p.sermon = { ...fromYouTube, make, ask: 'leave the story in' }
+      const c = computer(p)
+      await rm(c.learned, { recursive: true, force: true })
+      await c.worker.opened(LINK)
+      await c.worker.wake()
+      c.worker.stop()
+      expect(p.done).toBe(true)
+      const whole = { name: 'Faith is tested.mp4', bytes: 'the whole sermon', done: true, full: true }
+      expect(p.clips.at(-1)).toEqual(whole)
+      expect(p.clips).toHaveLength(make === 'both' ? 3 : 1)
+      expect(c.did.filter((d) => !d.startsWith('download'))).toEqual(
+        make === 'both' ? ['find the video', 'render Fear is a liar', 'render Walk on the water', 'cut leave the story in', 'render whole 2'] : ['cut leave the story in', 'render whole 2']
+      )
+      const percents = p.said.map((s) => s.percent)
+      expect(percents).toEqual([...percents].sort((a, b) => a - b))
+      expect(p.said.at(-1)).toMatchObject({ stage: 'whole' })
+      expect(p.said.at(-1)?.n).toBeUndefined()
+      expect(percents.every((x) => x >= 0 && x <= 1)).toBe(true)
+      expect(await readdir(join(dir, 'sermons'))).toEqual([])
+      // Kept apart from the clips, with what was left out of it.
+      const kept = (await readMadeClips(c.learned)).filter((m) => m.profile !== 'church')
+      expect(kept).toMatchObject([{ profile: 'church-whole', title: 'Faith is tested', durationSec: 2240, pick: { reason: 'left out: the sound desk', startSec: 1200, endSec: 3500 } }])
+    }
+  })
+
+  it('still makes the whole sermon when no moment stands on its own, and keeps the clips when only it goes wrong', async () => {
+    const none = page()
+    none.sermon = { ...fromYouTube, make: 'both' }
+    const a = computer(none, { find: async () => [] })
+    await a.worker.opened(LINK)
+    await a.worker.wake()
+    a.worker.stop()
+    expect(none.done).toBe(true)
+    expect(none.clips.map((x) => x.name)).toEqual(['Faith is tested.mp4'])
+
+    const p = page()
+    p.sermon = { ...fromYouTube, make: 'both' }
+    let broken = true
+    const c = computer(p)
+    const findWhole = c.tools.findWhole
+    c.tools.findWhole = async (...given) => {
+      if (broken) throw new Error('No sermon was found in it.')
+      return findWhole(...given)
+    }
+    await c.worker.opened(LINK)
+    await c.worker.wake()
+    expect(p.failed).toBe('The clips are here, but the full sermon didn’t work out. No sermon was found in it.')
+    expect(p.clips).toHaveLength(2)
+    // Tried again: only what's missing is made.
+    broken = false
+    p.failed = null
+    await c.worker.wake()
+    c.worker.stop()
+    expect(p.done).toBe(true)
+    expect(c.did.filter((d) => d.startsWith('render'))).toEqual(['render Fear is a liar', 'render Walk on the water', 'render whole 2'])
+  })
+
   it('opened again while connected, keeps the connection it has', async () => {
     const p = page()
     const c = computer(p)
@@ -358,6 +428,17 @@ describe('what the pastors said', () => {
     const clips = await readMadeClips(dir)
     expect(clips.find((c) => c.item === 'a')).toMatchObject({ pick: { hook: 'Fear is a liar, first words' }, answer: { approved: 1 } })
     expect(clips.find((c) => c.item === 'b')).toMatchObject({ title: 'From the laptop', pick: null, answer: { approved: 1 } })
+  })
+
+  it('about a whole sermon is kept from the clips’ picker, and told to whoever cuts the next', async () => {
+    const heard = { sermon: 'Sunday', duration: 2400, approved: 0, changes: 1, out: 0, why: [{ verdict: 'changes' as const, text: 'Take the bit about the bread out' }], at: '2026-12-27T12:00:00.000Z' }
+    await saveAnswers(dir, [{ ...heard, item: 'w', name: 'Faith is tested.mp4', full: true }], 'church')
+    const clips = await readMadeClips(dir)
+    expect(clips[0]).toMatchObject({ profile: 'church-whole', durationSec: 2400 })
+    expect(lessonsFrom(clips, 'church')).toBeNull()
+    const told = lessonsFrom([{ ...clips[0], pick: { ...clip('w', 'x', null).pick!, hook: 'Faith is not real', reason: 'left out: the sound desk' } }], 'church-whole') as string
+    expect(told).toContain('Sent back to be fixed:\n- “Faith is tested” (40 minutes, opening “Faith is not real”, left out: the sound desk): Take the bit about the bread out')
+    expect(told).not.toContain('clips')
   })
 
   it('is told to whoever picks the next one: what to look for, what to leave, and why', () => {

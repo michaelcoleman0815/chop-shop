@@ -62,8 +62,12 @@ const plain = (text: string, most: number): string => {
   return line.length > most ? `${line.slice(0, most - 1).trimEnd()}…` : line
 }
 
+/** Whole sermons are kept with the clips, under a kind of their own: what makes a good clip says nothing about them. */
+export const WHOLE = '-whole'
+
 /** The answers as a picker is told them, newest first; null when there are none yet. */
 export function lessonsFrom(clips: MadeClip[], profile: string): string | null {
+  const whole = profile.endsWith(WHOLE)
   const heard = clips
     .filter((c) => c.profile === profile && c.answer)
     .sort((a, b) => (b.answer as Answer).at.localeCompare((a.answer as Answer).at))
@@ -74,17 +78,22 @@ export function lessonsFrom(clips: MadeClip[], profile: string): string | null {
       .map((c) => {
         const why = (c.answer as Answer).why.filter((w) => w.verdict === verdict).map((w) => plain(w.text, 200))
         const opens = c.pick?.hook ? `, opening “${plain(c.pick.hook, 120)}”` : ''
-        return `- “${plain(c.title, 100)}” (${Math.round(c.durationSec)} s${opens})${why.length ? `: ${why.join(' / ')}` : ''}`
+        const long = whole ? `${Math.round(c.durationSec / 60)} minutes` : `${Math.round(c.durationSec)} s`
+        // What was cut out of a sermon is what an answer to it is about.
+        const cut = whole && c.pick?.reason ? `, ${plain(c.pick.reason, 300)}` : ''
+        return `- “${plain(c.title, 100)}” (${long}${opens}${cut})${why.length ? `: ${why.join(' / ')}` : ''}`
       })
   const parts = [
     ['Approved:', said('approved')],
     ['Turned down, with why:', said('out')],
-    ['Sent back to be fixed, which may be about the edit rather than the moment:', said('changes')]
+    [whole ? 'Sent back to be fixed:' : 'Sent back to be fixed, which may be about the edit rather than the moment:', said('changes')]
   ] as const
   const lists = parts.filter(([, lines]) => lines.length).map(([head, lines]) => [head, ...lines].join('\n'))
   if (!lists.length) return null
   return [
-    'What the people these clips are for said about ones picked before. Lean towards what they approved, leave out what they would turn down again for the same reason, and still judge each moment on its own.',
+    whole
+      ? 'What the people these sermons are for said about ones cut before. Where they wanted something kept or taken out, do the same with anything like it here.'
+      : 'What the people these clips are for said about ones picked before. Lean towards what they approved, leave out what they would turn down again for the same reason, and still judge each moment on its own.',
     ...lists
   ].join('\n')
 }

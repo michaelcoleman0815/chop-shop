@@ -86,7 +86,7 @@ import { probeMedia } from './inspiration/measure'
 import { makeSfx } from './sfx'
 import { heardFrom } from '../shared/vision/offset'
 import { captionMatrix, colorConversion, hasZscale, liveChannel } from './intake'
-import { bedVolume, limiter, roomClean, voiceFinish, voicePolish, type RoomClean } from './render/audio'
+import { bedVolume, limiter, loudnessTo, roomClean, voiceFinish, voicePolish, type RoomClean } from './render/audio'
 import { busChains, effectChains, levelFilters, mixPlan, panFilters, type MixPlan } from './render/mix'
 import type { MixKey } from '../shared/mix'
 import { measureSound, pauseKeys, planSound, printRuns, writePrint, type SoundSpan } from './render/levels'
@@ -2165,14 +2165,7 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     aOut = 'avfx'
   }
   if (sounds && opts.loudness !== null) {
-    // loudnorm works in 100 ms frames and looks 3 s ahead; at the end of sound
-    // that is not a whole number of frames it puts those last seconds late by
-    // the shortfall. Given more silence than it looks ahead, it never meets
-    // that end, and the silence is cut off after. Silence does not change the
-    // loudness it measures.
-    chains.push(
-      `[${aOut}]apad=pad_dur=3.2,loudnorm=I=${opts.loudness}:TP=-1.5:LRA=11,aresample=48000,atrim=duration=${exact(totalSec)}[aloud]`
-    )
+    chains.push(loudnessTo(opts.loudness, aOut, 'aloud', totalSec))
     aOut = 'aloud'
   }
   if (sounds && opts.pauses && opts.pauses.length > 0) {
@@ -2693,7 +2686,7 @@ export async function lutKindOf(path: string): Promise<LutKind> {
  * up to ten minutes of sound.
  */
 const channelMemo = new Map<string, Promise<0 | 1 | null>>()
-async function soundChannelOf(ffmpeg: string, path: string): Promise<0 | 1 | null> {
+export async function soundChannelOf(ffmpeg: string, path: string): Promise<0 | 1 | null> {
   const stat = await platform().files.stat(path)
   if (!stat) return null
   const key = `${path}\u0000${stat.size}\u0000${stat.mtimeMs}`
