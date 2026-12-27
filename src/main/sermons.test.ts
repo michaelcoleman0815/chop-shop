@@ -167,7 +167,12 @@ describe('the file a sermon comes as', () => {
     ]
     for (const [k, head] of good.entries()) expect(startsLikeVideo(head), `good ${k}`).toBe(true)
     const bad = ['', 'G', '#EXTM3U\n#EXTINF:10,\n/Users/someone/Movies/private.mp4', 'ffconcat version 1.0\nfile private.mp4', '<?xml version="1.0"?><MPD/>', 'v=0\no=- 0 0 IN IP4 127.0.0.1', 'RIFF\0\0\0\0WAVE', 'GIF89a']
-    for (const head of bad) expect(startsLikeVideo(Buffer.from(head)), head).toBe(false)
+    // A list written to look like the start of one.
+    const mpd = '--><MPD profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><BaseURL>/Users/someone/private.mp4</BaseURL></MPD>'
+    const g = [...`<!--G${mpd}`.padEnd(1024, ' ')]
+    for (const at of [196, 388]) g[at] = 'G'
+    for (const kind of ['free', 'ftyp', 'mdat', 'wide']) bad.push(`<!--${kind}${mpd}`)
+    for (const head of [...bad, g.join('')]) expect(startsLikeVideo(Buffer.from(head)), head).toBe(false)
   })
 
   it('is never handed to a tool when it’s a list of other files, and isn’t kept', async () => {

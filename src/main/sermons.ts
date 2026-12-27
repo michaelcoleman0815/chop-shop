@@ -133,14 +133,16 @@ export function videoLink(link: string | null): string {
 /**
  * Whether a file starts the way a video does: MP4 and MOV, MKV and WebM, AVI, a camera's or a broadcast's transport
  * stream, MPEG, WMV, MXF or FLV. A list of other files (a playlist) reads as a video too, and would have ffmpeg open
- * whatever is named in it on this computer, so anything else is turned away before a tool reads it.
+ * whatever is named in it on this computer, so anything else is turned away before a tool reads it. Such a list is
+ * text, which never holds a zero byte: the kinds whose marks could be typed into one have to show theirs (an MP4's
+ * first box is under 16 MB, so its size starts with one).
  */
 export function startsLikeVideo(head: Buffer): boolean {
   const word = (from: number, to: number): string => head.toString('latin1', from, to)
   const starts = (...bytes: number[]): boolean => head.length >= bytes.length && bytes.every((b, k) => head[k] === b)
-  const packets = (from: number, size: number): boolean => head[from] === 0x47 && head[from + size] === 0x47 && head[from + 2 * size] === 0x47
+  const packets = (from: number, size: number): boolean => head.includes(0) && head[from] === 0x47 && head[from + size] === 0x47 && head[from + 2 * size] === 0x47
   return (
-    ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].includes(word(4, 8)) ||
+    (head[0] === 0 && ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].includes(word(4, 8))) ||
     starts(0x1a, 0x45, 0xdf, 0xa3) ||
     (word(0, 4) === 'RIFF' && word(8, 12) === 'AVI ') ||
     packets(0, 188) ||
