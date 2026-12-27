@@ -4,7 +4,7 @@ import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { lessonsFrom, verdictOf, type MadeClip } from '../shared/clipping/answers'
 import { readMadeClips, saveAnswers, saveMadeClip } from './clip-answers'
-import { onlyVideo, plainReason, sermons, siteLink, startsLikeVideo, videoLink, type Picked, type SermonTools, type Site } from './sermons'
+import { plainReason, sermons, siteLink, startsLikeVideo, videoLink, type Picked, type SermonTools, type Site } from './sermons'
 
 const SITE = 'https://tlcmedia.cutalong.io'
 const CODE = 'c'.repeat(43)
@@ -106,7 +106,7 @@ function computer(p: ReturnType<typeof page>, over: Partial<SermonTools> = {}) {
       return { path: join(into, 'out.mp4'), width: 1080, height: 1920, durationSec: 41 }
     },
     still: async () => Buffer.from('jpeg'),
-    kinds: async () => ['mov,mp4,m4a,3gp,3g2,mj2', 'mov,mp4,m4a,3gp,3g2,mj2'],
+    opens: async () => true,
     length: async () => 3600,
     learn: { save: (c) => saveMadeClip(learned, c), answers: (h) => saveAnswers(learned, h, 'church') },
     wait: async () => undefined,
@@ -181,7 +181,7 @@ describe('the file a sermon comes as', () => {
     p.file = Buffer.from('#EXTM3U\n#EXTINF:10,\n/Users/someone/Movies/private.mp4\n')
     p.sermon = { ...fromYouTube, from: 'file', link: null, file: { name: 'Sunday.mp4', size: p.file.length }, needsPicture: true }
     let looked = 0
-    const c = computer(p, { kinds: async () => (looked++, ['hls', 'hls']), length: async () => (looked++, 3600), still: async () => (looked++, Buffer.from('jpeg')) })
+    const c = computer(p, { opens: async () => (looked++, true), length: async () => (looked++, 3600), still: async () => (looked++, Buffer.from('jpeg')) })
     await c.worker.opened(LINK)
     await c.worker.wake()
     c.worker.stop()
@@ -190,14 +190,11 @@ describe('the file a sermon comes as', () => {
     expect(await readdir(join(dir, 'sermons'))).toEqual([])
   })
 
-  it('is what every tool here takes it for, however it begins', async () => {
-    for (const good of ['mov,mp4,m4a,3gp,3g2,mj2', 'matroska,webm', 'avi', 'mpegts', 'mpeg', 'asf', 'mxf', 'flv']) expect(onlyVideo([good, good]), good).toBe(true)
-    for (const bad of [[], ['', ''], ['dash', 'dash'], ['mpegts', 'dash'], ['hls', 'mpegts'], ['concat', 'concat'], ['sdp', 'sdp'], ['imf', 'imf'], ['mov,mp4,m4a,3gp,3g2,mj2', '']]) expect(onlyVideo(bad), bad.join()).toBe(false)
-
+  it('is left alone when the tools here don’t take it for a video, however it begins', async () => {
     const p = page()
     p.file = Buffer.from(`${MP4}<MPD><BaseURL>/Users/someone/private.mp4</BaseURL></MPD>`)
     p.sermon = { ...fromYouTube, from: 'file', link: null, file: { name: 'Sunday.mp4', size: p.file.length }, needsPicture: true }
-    const c = computer(p, { kinds: async () => ['mpegts', 'dash'] })
+    const c = computer(p, { opens: async () => false })
     await c.worker.opened(LINK)
     await c.worker.wake()
     c.worker.stop()

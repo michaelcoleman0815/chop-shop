@@ -53,16 +53,23 @@ const still = (path: string, atSec: number, size: number): Promise<Buffer> =>
     child.on('close', (code) => (code === 0 && out.length ? resolve(Buffer.concat(out)) : reject(new Error('No picture could be taken from the video.'))))
   })
 
-/** ffmpeg and ffprobe aren't the same build, and don't know the same kinds of file, so both are asked. */
-export const kinds = (path: string): Promise<string[]> =>
-  Promise.all([
-    new Promise<string>((resolve) =>
-      execFile(FFMPEG_PATH, ['-nostdin', '-hide_banner', '-i', path], { maxBuffer: 16e6 }, (_err, _out, said) => resolve(/^Input #0, (.+), from /m.exec(said)?.[1] ?? ''))
-    ),
-    new Promise<string>((resolve) =>
-      execFile(FFPROBE_PATH, ['-v', 'error', '-show_entries', 'format=format_name', '-of', 'default=nw=1:nk=1', path], (err, out) => resolve(err ? '' : out.trim()))
-    )
+/** Kinds of file that hold their own picture and sound. Playlists and other lists of files aren't among them. */
+const VIDEOS = ['-format_whitelist', 'mov,matroska,avi,mpegts,mpeg,asf,mxf,flv', '-protocol_whitelist', 'file']
+
+/**
+ * Whether both tools take a file for a video. They settle what it is before the list is checked, and refuse it there,
+ * before opening anything it names; opened later without the list, the same file is the same kind. They aren't the same
+ * build and don't know the same kinds, so both are asked.
+ */
+const opens = async (path: string): Promise<boolean> => {
+  const ok = (tool: string, args: string[]): Promise<boolean> =>
+    new Promise((resolve) => execFile(tool, args, { timeout: 60_000, maxBuffer: 16e6 }, (err) => resolve(!err)))
+  const said = await Promise.all([
+    ok(FFMPEG_PATH, ['-nostdin', '-v', 'error', ...VIDEOS, '-i', path, '-map', '0:v:0', '-c', 'copy', '-frames:v', '1', '-f', 'null', '-']),
+    ok(FFPROBE_PATH, ['-v', 'error', ...VIDEOS, '-show_entries', 'format=format_name', path])
   ])
+  return said.every(Boolean)
+}
 
 /**
  * With nobody's sign-in, whatever Settings lends other downloads: whoever pastes the link sees the clips, and a video
@@ -138,7 +145,7 @@ const worker = sermons({
   find,
   render,
   still,
-  kinds,
+  opens,
   length: async (path) => (await probe(path)).durationSec,
   learn: { save: (clip) => saveMadeClip(madeClipsDir(), clip), answers: (heard) => saveAnswers(madeClipsDir(), heard, 'church') },
   awake: (on) => {
