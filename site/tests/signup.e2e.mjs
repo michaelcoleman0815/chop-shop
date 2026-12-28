@@ -25,9 +25,11 @@ const BASE = `http://127.0.0.1:${PORT}`
 // The throwaway store sits in .wrangler/, where Wrangler keeps local state (ignored by git), and goes when the test ends.
 mkdirSync(join(ROOT, '.wrangler'), { recursive: true })
 const STATE = mkdtempSync(join(ROOT, '.wrangler', 'e2e-'))
-const ADDED = config.downloadReady
-  ? 'You’re on the list. One email for each of these as it ships, and nothing else.'
-  : 'You’re on the list. One email when Cutalong is ready, and nothing else.'
+const ADDED = 'You’re on the list. One email when Cutalong is ready, and nothing else.'
+if (config.downloadReady) {
+  console.log('nothing to check: the form is on the page only while downloadReady is false (site.config.mjs)')
+  process.exit(0)
+}
 
 const wrangler = (args) =>
   process.env.WRANGLER ? [process.env.WRANGLER, args] : ['npx', ['--yes', `wrangler@${WRANGLER_VERSION}`, ...args]]

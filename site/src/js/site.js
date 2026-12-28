@@ -2,7 +2,7 @@
 
 const reduce = matchMedia('(prefers-reduced-motion: reduce)')
 
-// ---- The hero's take: the owner's tech gifts Short, playing without sound while it can be seen. Sound is one press away;
+// ---- The Short beside the headline, playing without sound while it can be seen. Sound is one press away;
 // with reduced motion it waits, with the player's own controls, until it is played.
 document.querySelectorAll('[data-take]').forEach((video) => {
   const sound = video.parentElement.querySelector('[data-take-sound]')
@@ -32,8 +32,8 @@ document.querySelectorAll('[data-take]').forEach((video) => {
 
 // ---- The download: the one for the visitor's computer, or a plain answer when Cutalong doesn't run there yet.
 // Without script every button is "Download for Mac" to the releases page. With it, a Mac gets the .dmg itself
-// and a Windows PC the installer, once the latest release carries one; a phone can send the link to its
-// computer; Linux, a Chromebook and an Intel Mac hear where it runs.
+// and a Windows PC the installer; a phone sends the link to a computer; Linux, a Chromebook and an Intel Mac
+// hear where it runs.
 const getBoxes = document.querySelectorAll('[data-get-box]')
 const getLinks = document.querySelectorAll('a[data-get]')
 if (getLinks.length) {
@@ -91,16 +91,12 @@ if (getLinks.length) {
   // Unsigned, Windows asks before the first run: the page says what to press (site.config.mjs windowsSigned).
   const winSigned = document.querySelector('[data-win-signed]')?.dataset.winSigned === 'true'
 
-  const NAMES = { iphone: 'iPhone', ipad: 'iPad', android: 'Android', windows: 'Windows', linux: 'Linux', chromebook: 'Chromebook' }
-  const site = location.origin + '/download'
+  const NAMES = { linux: 'Linux', chromebook: 'a Chromebook' }
+  const site = location.origin + '/'
 
   const setNote = (box, text) => {
     const note = box.querySelector('[data-get-note]')
     if (note) note.textContent = text
-  }
-  const showAlso = (box) => {
-    const also = box.querySelector('[data-get-also]')
-    if (also) also.hidden = false
   }
 
   /** The buttons and notes for a computer it runs on, from a release; false when this computer isn't one of those. */
@@ -110,7 +106,7 @@ if (getLinks.length) {
       // A Windows PC, and a release that has its installer.
       getLinks.forEach((a) => {
         a.href = exe.url
-        a.textContent = a.dataset.get === 'long' ? 'Download for Windows' : 'Download'
+        a.textContent = 'Download for Windows'
       })
       getBoxes.forEach((box) =>
         setNote(box, `Version ${exe.version}, ${exe.mb} MB. For Windows 10 and 11, 64-bit.${winSigned ? '' : ' Windows may ask before it first opens: choose More info, then Run anyway.'}`)
@@ -120,7 +116,6 @@ if (getLinks.length) {
     if (device === 'mac' || device === 'intel-mac' || device === 'other') {
       const dmg = fileFor(release, 'mac')
       if (dmg) getLinks.forEach((a) => (a.href = dmg.url))
-      document.querySelectorAll('[data-get-also]').forEach((a) => dmg && (a.href = dmg.url))
       const facts = dmg ? `Version ${dmg.version}, ${dmg.mb} MB. ` : ''
       getBoxes.forEach((box) =>
         setNote(box, device === 'intel-mac'
@@ -156,7 +151,7 @@ if (getLinks.length) {
     document.addEventListener('visibilitychange', check)
     addEventListener('focus', check)
     addEventListener('pageshow', (e) => e.persisted && check())
-    document.querySelectorAll('a[data-get], a[data-get-also]').forEach((a) =>
+    getLinks.forEach((a) =>
       a.addEventListener('click', (e) => {
         // A plain click on an old lookup waits for a fresh one, at most a few seconds, then downloads what it says.
         if (!stale() || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
@@ -173,30 +168,31 @@ if (getLinks.length) {
     const release = device === 'iphone' || device === 'ipad' || device === 'android' ? null : await latestRelease()
     lookedAt = Date.now()
     if (offer(device, release)) return keepFresh(device)
-    const phone = device === 'iphone' || device === 'ipad' || device === 'android'
-    getLinks.forEach((a) => {
-      const long = a.dataset.get === 'long'
-      if (phone && navigator.share) {
-        // On a phone the useful thing is the link on the Mac: the share sheet sends it there (AirDrop, Messages, mail).
-        a.textContent = long ? 'Send the download to your Mac' : 'Send to Mac'
-        a.addEventListener('click', (e) => {
+    if (device === 'iphone' || device === 'ipad' || device === 'android') {
+      // On a phone the useful thing is this page on the computer, where the button has the right file for it: the
+      // share sheet sends the link there (AirDrop, Messages, mail), and where there is none the button copies it.
+      getLinks.forEach((a) => {
+        const words = navigator.share ? 'Send it to your computer' : 'Copy the link'
+        a.textContent = words
+        a.addEventListener('click', async (e) => {
+          if (!navigator.share && !navigator.clipboard) return
           e.preventDefault()
-          navigator.share({ title: 'Cutalong for Mac', url: site }).catch(() => {})
+          if (navigator.share) return navigator.share({ title: 'Cutalong', url: site }).catch(() => {})
+          await navigator.clipboard.writeText(site).then(() => (a.textContent = 'Link copied'), () => location.assign(a.href))
+          setTimeout(() => (a.textContent = words), 2000)
         })
-      } else {
-        a.textContent = long ? `Tell me when it’s on ${NAMES[device] || 'my computer'}` : 'Get notified'
-        a.href = '#signup'
-        a.dataset.notify = device
-      }
-    })
-    getBoxes.forEach((box) => {
-      setNote(box, phone
-        ? `Cutalong runs on a Mac. The ${NAMES[device]} app is on its way: leave your email below to hear when.`
-        : device === 'windows'
-          ? 'The Windows version is on its way: leave your email below to hear when it is ready.'
-          : `Cutalong runs on a Mac${release && fileFor(release, 'windows') ? ' and on Windows' : ''} for now, so there is nothing to download for ${NAMES[device] || 'this computer'} yet.`)
-      showAlso(box)
-    })
+      })
+      getBoxes.forEach((box) => setNote(box, 'Cutalong runs on a Mac with Apple silicon, or a Windows PC.'))
+      return
+    }
+    if (device === 'windows') {
+      // GitHub didn't answer, so the button stays on the page of downloads and the note says which one to take.
+      getLinks.forEach((a) => (a.textContent = 'Download for Windows'))
+      getBoxes.forEach((box) => setNote(box, 'For Windows 10 and 11, 64-bit. On the next page, choose the file that ends in .exe.'))
+      return keepFresh(device)
+    }
+    getLinks.forEach((a) => (a.textContent = 'See the downloads'))
+    getBoxes.forEach((box) => setNote(box, `Cutalong runs on a Mac with Apple silicon, or a Windows PC. There is nothing for ${NAMES[device]} yet.`))
   })
 }
 
@@ -219,38 +215,7 @@ document.querySelectorAll('[data-copy]').forEach((button) => {
   })
 })
 
-// ---- The header takes a hairline once the page has moved under it.
-const slab = document.querySelector('.slab')
-if (slab) {
-  const mark = () => slab.classList.toggle('is-scrolled', scrollY > 8)
-  addEventListener('scroll', mark, { passive: true })
-  mark()
-}
-
-// ---- The living mark breathes only while it can be seen.
-if ('IntersectionObserver' in window) {
-  document.querySelectorAll('[data-living]').forEach((el) =>
-    new IntersectionObserver(([entry]) => el.classList.toggle('is-asleep', !entry.isIntersecting)).observe(el)
-  )
-}
-
-// ---- Arrivals: each part floats up and settles once, as it comes into view. With less motion the CSS shows it as it is.
-const reveals = document.querySelectorAll('.reveal')
-if (reveals.length && 'IntersectionObserver' in window) {
-  const seen = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue
-        entry.target.classList.add('is-in')
-        seen.unobserve(entry.target)
-      }
-    },
-    { rootMargin: '0px 0px -8% 0px', threshold: 0.12 }
-  )
-  reveals.forEach((el) => seen.observe(el))
-} else reveals.forEach((el) => el.classList.add('is-in'))
-
-// ---- The email list. Wired to the list's Function (functions/api/signup.js), it posts there and shows the reply;
+// ---- The email list, on the page only while there is nothing to download. Wired to the list's Function (functions/api/signup.js), it posts there and shows the reply;
 // without script it posts the ordinary way and the Function answers with a page. Unwired, it sends nothing and says so.
 document.querySelectorAll('form[data-signup]').forEach((form) => {
   const input = form.querySelector('input[type="email"]')
@@ -319,23 +284,4 @@ document.querySelectorAll('form[data-signup]').forEach((form) => {
       say(rest)
     }
   })
-})
-
-// ---- Slots: real captures replace the built stand-ins without touching the layout (Hallmark).
-// hallmarkSlots({ 'hero-loop': 'media/hero.mp4' }) or { 'step-drop': { src: 'media/drop.png', alt: '...' } }
-window.hallmarkSlots = (map) => {
-  for (const [name, value] of Object.entries(map)) {
-    const slot = document.querySelector(`[data-slot="${name}"]`)
-    if (!slot) continue
-    const src = typeof value === 'string' ? value : value.src
-    const media = /\.(mp4|webm|mov)$/i.test(src) ? Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, autoplay: !reduce.matches }) : new Image()
-    media.src = src
-    if (media instanceof HTMLImageElement) media.alt = (typeof value === 'object' && value.alt) || slot.dataset.alt || ''
-    slot.querySelectorAll(':scope > img, :scope > video').forEach((old) => old.remove())
-    slot.prepend(media)
-  }
-}
-document.querySelectorAll('[data-slot] img').forEach((img) => {
-  if (img.complete && !img.naturalWidth) img.remove()
-  else img.addEventListener('error', () => img.remove(), { once: true })
 })

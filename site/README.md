@@ -1,7 +1,7 @@
 # The Cutalong site
 
-The marketing site for Cutalong: a landing page, Privacy and Terms drafts, a 404, and the email list behind the
-“Get notified” buttons. The pages are plain HTML, CSS and JavaScript, built by a small Node script with no
+The marketing site for Cutalong: a landing page, Privacy and Terms drafts, a 404, and an email list for when there is
+nothing to download. The pages are plain HTML, CSS and JavaScript, built by a small Node script with no
 dependencies. The list is one Cloudflare Pages Function, `functions/api/signup.js`.
 
 ## Run it
@@ -38,22 +38,19 @@ Everything you might change is in [`site.config.mjs`](site.config.mjs):
 | Value | What it does | Now |
 | --- | --- | --- |
 | `domain` | The main address. Every absolute URL comes from it: canonical links, Open Graph and Twitter cards, the sitemap, robots.txt. | `cutalong.io` |
-| `downloadReady` | `false` until a signed Cutalong release exists. While it is false, every download button reads “Get notified when it’s ready” and leads to the email field, `/download` goes there too, and no page links to the releases. | `false` |
+| `downloadReady` | `true` while there is a release to download. `false` turns every download button into “Get notified when it’s ready”, swaps the closing download for the email form, sends `/download` there, and links to no releases. | `true` |
 | `downloadUrl` | Where every “Download for Mac” goes once `downloadReady` is true, and where `/download` redirects then. | the latest GitHub release |
 | `signupAction` | Where the email form posts. `/api/signup` is the list's Function. An `https://` address posts to an email provider instead. Empty means the form sends nothing and says so. | `/api/signup` |
 | `signupField` | The field name the form sends the address as, and the one the Function reads (`email`, or what a provider expects). | `email` |
 | `contactEmail` | The address in the footer, the legal drafts and the list's replies. | `hello@cutalong.io` |
 | `owner` | The name in the footer and the legal drafts. | from `electron-builder.yml` |
 | `requires` | What the current release needs, for the structured data. | macOS 14 or later, Apple silicon |
-| `crew` | The crew's names and the one line each says for itself under “Meet your crew”. The hero's working rows and credit line use the names too. They are proposals: rename one here and every page follows. Keep each line to work the app really does. | Echo, Snip, Quill, Scout, Tint, Reel |
 
 The form's `action` also feeds the content security policy's `form-action`, so a provider's address works without
 editing headers.
 
-When the release is ready, set `downloadReady: true` and deploy. The download buttons come back, and the form, its
-reply and the Privacy draft switch from “when Cutalong is ready” to the list under Being built now. People who signed
-up before were promised one email, when Cutalong is ready: send it, and ask before you write to them about anything
-else.
+While `downloadReady` is `true` the page has no email form. The addresses people left before are still kept, and the
+Function still answers; the Privacy draft says so.
 
 ## The install lines
 
@@ -197,44 +194,23 @@ in the Privacy draft before anyone else signs in.
 The Function's tests run its statements on SQLite itself, so they need Node 22 or later
 (`node --test tests/account.test.mjs`).
 
-## Real visuals
+## The app's picture
 
-The app is being redesigned, so the page shows HTML stand-ins of the app inside slots. Each slot is an element with
-`data-slot`; drop an image or video into it, or call `hallmarkSlots({ name: 'file' })`, and the stand-in steps aside
-without moving the layout. The hero’s pause button stays, and works for a video. The loop starts at the visitor’s
-first scroll, pointer move, touch or key, so a page left alone (and Lighthouse) sees its last frame, still.
+`src/media/editor.webp` (2240 × 1400) and `editor-phone.webp` (1064 × 980) show the released app, never a drawing of
+it. Take them again when the editor's look changes, once that look is in the release people download: open the app's own
+window (or its renderer in a browser) in dark, at 1360 × 850 and 760 × 700, drop in some of the owner's footage, run
+`/tighten`, and picture the editor at twice its size. Then run `npm run images`, which puts the same picture on the
+social cards, and update the words in its `alt` if the reply says something else.
 
-| Slot | What belongs there | Size |
-| --- | --- | --- |
-| `hero-loop` | A 10 to 20 second loop of the redesigned editor: a request typed, the crew at work, the new version on its coloured pages | 2400 × 1240 |
-| `step-drop`, `step-say`, `step-refine` | The three steps: a drop being sorted, the composer with the slash menu, a picked stretch with a note | 1200 × 900 |
-| `job-raw`, `job-clips`, `job-vlog`, `job-brand`, `job-upload` | The editor with a command, the clips `/clipping` found, a vlog's story, the Brand page, the files beside an export | 2400 × 1500 |
-
-Keep a loop under 2 MB (H.264 MP4, or WebM), muted, with a poster frame. The hero's stickers, its time badge and
-Snip on the strip sit outside the slot, so they stay over a capture; take them out of `src/index.html` if the capture
-shows the same thing.
-
-## Shapes, the crew and the fonts
-
-`npm run shapes` redraws everything on the page that is drawn by code rather than kept as a picture: the living mark
-(`src/img/living-a.svg` and `living-b.svg`, a soft blob in two layers that turn against each other), the scalloped
-sticker edge, the three brand-avatar shapes, and the crew, one SVG partial each in `src/partials/crew-*.html`. The crew
-take their colours from the page (`--crew-*` in `src/css/tokens.css`): the revision pastels, with coral for Snip alone,
-because coral is the cut. Their names come from `crew` in the config, never from the partials.
-
-The faces are Figtree (headings and everything you read on the page), Source Serif 4 (what you read in the product,
-and one italic accent in a heading) and JetBrains Mono (timecode and file names), all self-hosted. Source Serif 4 is
-three subsets of the variable font, cut to Latin with fonttools at fixed optical sizes: text roman and italic, and the
-display italic at weight 440 for the accents. `src/fonts/SourceSerif4-OFL.txt` is its licence.
+The faces are Figtree and JetBrains Mono (the commands), both self-hosted.
 
 ## Images, checks and tests
 
 ```bash
 npm run images       # redraws the favicons, app icons and social cards from the mark (needs Playwright)
-npm run shapes       # redraws the living mark, the sticker edge, the avatar shapes and the crew
 npm run check        # screenshots at 1440, 1024, 768 and 390, light and dark, and a keyboard pass (needs Playwright)
 npm test             # the list's Function: valid, invalid, missing, honeypot, a KV failure, with a fake KV
-npm run test:e2e     # the form against the real Function under wrangler pages dev (needs Playwright; runs Wrangler with npx)
+npm run test:e2e     # the form against the real Function under wrangler pages dev, while downloadReady is false (needs Playwright; runs Wrangler with npx)
 ```
 
 `check` and `test:e2e` find Playwright in `site/node_modules` or a global install (`npm i --no-save playwright`), and

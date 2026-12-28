@@ -1,5 +1,5 @@
 // Looks at the built site the way a visitor would: full-page screenshots at 1440, 1024, 768 and 390, light and dark,
-// and checks that fail loudly: sideways scroll, console errors, focus you cannot see, and the email field and questions by keyboard.
+// and checks that fail loudly: sideways scroll, console errors, focus you cannot see, and the copy buttons by keyboard.
 //
 //   npm run serve   (in another terminal), then
 //   npm run check [-- --url http://localhost:4321 --out .checks]
@@ -33,7 +33,7 @@ const problems = []
 
 for (const scheme of ['light', 'dark']) {
   for (const width of WIDTHS) {
-    // Screenshots show the page at rest: the hero's loop holds its last frame under reduced motion.
+    // Screenshots show the page at rest: the Short waits on its first frame under reduced motion.
     const page = await browser.newPage({ viewport: { width, height: width < 600 ? 844 : 900 }, colorScheme: scheme, reducedMotion: 'reduce' })
     page.on('pageerror', (e) => problems.push(`${scheme} ${width}: ${e.message}`))
     page.on('console', (m) => m.type() === 'error' && !/favicon|404 \(Not Found\)/.test(m.text()) && problems.push(`${scheme} ${width}: ${m.text()}`))
@@ -60,7 +60,8 @@ for (const scheme of ['light', 'dark']) {
   }
 }
 
-// Keyboard: every stop shows a focus ring, "Get notified" reaches the email field, a question opens with Enter.
+// Keyboard: every stop shows a focus ring, "Get notified" reaches the email field while there is one, and Enter on Copy
+// copies the line beside it (or selects it, where the browser refuses the clipboard).
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
 await page.goto(BASE + '/', { waitUntil: 'networkidle' })
 const stops = []
@@ -87,9 +88,14 @@ if (await notify.count()) {
   await page.waitForTimeout(200)
   if ((await page.evaluate(() => document.activeElement?.id)) !== 'signup') problems.push('keyboard: Enter on "Get notified" did not reach the email field')
 }
-await page.focus('.qa summary')
-await page.keyboard.press('Enter')
-if (!(await page.evaluate(() => document.querySelector('.qa details').open))) problems.push('keyboard: Enter did not open the first question')
+const copy = page.locator('[data-copy]').first()
+if (await copy.count()) {
+  await copy.focus()
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(200)
+  const said = await page.evaluate(() => document.querySelector('[data-copy]').textContent)
+  if (!/Copied|Selected/.test(said)) problems.push('keyboard: Enter on Copy did nothing')
+}
 await browser.close()
 
 console.log(`checked ${PAGES.length} pages at ${WIDTHS.join(', ')}, light and dark; ${stops.length} keyboard stops; screenshots in ${OUT}`)
