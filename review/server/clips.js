@@ -164,10 +164,13 @@ async function removeJob(env, db, files, j) {
 }
 
 // Run with the page's other tidying: rows as old as a review gets, uploads nobody finished, and the files of sermons
-// that didn't work out. A few at a time, to stay within what one request may do.
+// that didn't work out. A few at a time, to stay within what one request may do. A sermon stays for as long as any of its
+// clips do: one that's sent has config.keepDays from then, however long ago its sermon was added.
 export async function tidyClips(env, db, files) {
   const old = await db.all(
-    `SELECT id, upload_id FROM clip_jobs WHERE (created_at < ? AND COALESCE(seen_at, created_at) < ?) OR (status = 'uploading' AND seen_at < ?) LIMIT 3`,
+    `SELECT j.id, j.upload_id FROM clip_jobs j WHERE (j.created_at < ? AND COALESCE(j.seen_at, j.created_at) < ?
+        AND NOT EXISTS (SELECT 1 FROM requests r JOIN items i ON i.request_id = r.id WHERE r.id = j.request_id OR r.sermon_id = j.id))
+      OR (j.status = 'uploading' AND j.seen_at < ?) LIMIT 3`,
     since((config.keepDays || 30) * DAY), since(DAY), since(DAY)
   )
   for (const j of old) await removeJob(env, db, files, j)
@@ -198,7 +201,7 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
   const CHANGEABLE = `r.sent_at IS NULL AND EXISTS (SELECT 1 FROM clip_edits e JOIN computers c ON c.id = e.computer_id AND c.removed_at IS NULL WHERE e.version_id = v.id)`
 
   const shapeClip = (c, length) => ({
-    id: c.id, version: c.version, name: c.name, duration: c.duration, whole: c.position === WHOLE_PLACE,
+    id: c.id, version: c.version, name: c.name, duration: c.duration, whole: c.position === WHOLE_PLACE, from: c.sent_at || c.review_at,
     // How far into the sermon it starts, 0 to 1, from a Cutalong that says.
     at: c.from_sec !== null && length ? Math.min(1, Math.max(0, c.from_sec / length)) : null,
     review: c.sent_at ? c.review : null, answer: c.sent_at ? answer(c.said ? c.said.split(',') : [], c.asked) : null,
@@ -215,6 +218,8 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
     // Said once here, whichever page asks: a sermon nothing has been heard about for a while.
     quiet: ['working', 'uploading'].includes(j.status) && j.seen_at < since(ON_MS), why: j.why, clips,
     requestId: j.review_id || null, sent: clips.length > 0 && clips.every((c) => c.review), canRetry: Boolean(j.link || j.file_ready), hasThumb: Boolean(j.has_thumb), by: j.by_name || null,
+    // What its days until it deletes itself count from: when the ones still waiting were made, or, once they've all been sent, when the first were.
+    goesFrom: (clips.some((c) => !c.review) ? clips.filter((c) => !c.review) : clips).map((c) => c.from).sort()[0] || null,
     createdAt: j.created_at, finishedAt: j.finished_at
   })
 
@@ -228,7 +233,7 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
         LEFT JOIN people p ON p.id = j.created_by
         WHERE j.status != 'done' OR EXISTS (SELECT 1 FROM requests r JOIN items i ON i.request_id = r.id WHERE ${OF_SERMON}) ORDER BY j.created_at DESC LIMIT 60`],
       [COMPUTERS],
-      [`SELECT j.id AS sermon, r.id AS review, r.sent_at, i.id, i.position, i.from_sec, v.id AS version, v.name, v.duration,
+      [`SELECT j.id AS sermon, r.id AS review, r.sent_at, r.created_at AS review_at, i.id, i.position, i.from_sec, v.id AS version, v.name, v.duration,
           (SELECT GROUP_CONCAT(d.verdict) FROM decisions d JOIN reviewers rv ON rv.request_id = r.id AND rv.person_id = d.person_id WHERE d.version_id = v.id) AS said,
           (SELECT COUNT(*) FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL WHERE rv.request_id = r.id) AS asked,
           ${CHANGEABLE} AS can_ask,

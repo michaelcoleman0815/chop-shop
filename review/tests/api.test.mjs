@@ -2247,6 +2247,54 @@ test('a computer that goes quiet: the sermon waits for it, then goes to another,
   }
 })
 
+test('a clip that’s sent has 14 days from then, on the Clips page as well; one that never is has them from when it was made', async () => {
+  const { env, lead, connect, sermons, age, done } = await clipsWorld()
+  try {
+    const mac = await connect()
+    const { id } = await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })
+    await mac.api('POST', '/api/computer/next', { json: { version: '0.7.9' } })
+    for (const [k, name] of ['Fear is a liar.mp4', 'Walk on the water.mp4'].entries()) assert.equal((await mac.clip(id, name, { position: k + 1 })).ok, true)
+    await mac.api('POST', `/api/computer/sermons/${id}/done`, { json: {} })
+    let [s] = await sermons()
+    const [fear, water] = s.clips
+    const to = [(await lead.api('GET', '/api/people')).people.find((p) => p.name === 'Pastor Dave').id]
+    const sent = await lead.api('POST', `/api/clips/${id}/send`, { json: { items: [fear.id], to } })
+    const file = (c) => env.FILES.head(`v/${c.version}/original`)
+    // With one still waiting it's that one's days that are counted, even if the other was sent longer ago.
+    await age('requests', 'sent_at', 5 * 24 * 60, `id = '${sent.id}'`)
+    await age('requests', 'created_at', 24 * 60, `id = '${s.requestId}'`)
+    assert.ok(Math.abs(Date.now() - Date.parse((await sermons())[0].goesFrom) - 24 * 3600 * 1000) < 60000)
+    // As it is some days on: the sermon added and its clips made 15 days ago, and one of them sent 2 days ago.
+    const DAYS = 24 * 60
+    const later = async (days) => {
+      await age('clip_jobs', 'created_at', 15 * DAYS)
+      await age('clip_jobs', 'seen_at', 15 * DAYS)
+      await age('items', 'created_at', 15 * DAYS)
+      await age('requests', 'created_at', 15 * DAYS, `id = '${s.requestId}'`)
+      await age('requests', 'sent_at', days * DAYS, `id = '${sent.id}'`)
+      await env.DB.prepare("DELETE FROM settings WHERE key = 'reminded_at'").run()
+      await browser(env).api('POST', '/api/daily')
+    }
+    await later(2)
+    ;[s] = await sermons()
+    assert.deepEqual(s.clips.map((c) => [c.name, c.review]), [['Fear is a liar.mp4', sent.id]], 'the one that was sent is still here, with its sermon')
+    assert.ok(Math.abs(Date.now() - Date.parse(s.goesFrom) - 2 * DAYS * 60000) < 60000, 'and its days count from when it was sent')
+    assert.ok(await file(fear))
+    assert.equal(await file(water), null, 'the one that never was has gone')
+    await later(13)
+    assert.equal((await sermons()).length, 1)
+    // Fourteen days after it was sent, all of it has gone.
+    s.requestId = 'none'
+    await later(14.01)
+    assert.deepEqual(await sermons(), [])
+    assert.equal((await lead.api('GET', `/api/requests/${sent.id}`)).status, 404)
+    assert.equal(await file(fear), null)
+    assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM clip_jobs').first()).n, 0, 'the sermon with it')
+  } finally {
+    await done()
+  }
+})
+
 test('sermons are cleared up: old rows, uploads nobody finished, and files that weren’t needed', async () => {
   const { env, lead, connect, sermons, age, done } = await clipsWorld()
   try {

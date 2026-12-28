@@ -7,7 +7,7 @@ import { h, icon, api, link, go, menu, toast, problem, confirmBox, plural, fill,
 import { whole as picture, cover, sign } from './media.js'
 import { drawSide, standsLine } from './side.js'
 import { askForKey } from './settings.js'
-import { tellDialog, teamItem } from './team.js'
+import { goesIn, goesNote, tellDialog, teamItem } from './team.js'
 import { prepare, inParts, patiently, keepAwake, kindOf, typeOf, usable } from './upload.js'
 
 // What was asked for last time is what's asked for next time.
@@ -110,6 +110,12 @@ function says(s, computers) {
 // The day it was added, unless two were that day: then what each is called.
 const nameOf = (s) => (data.sermons.filter((x) => day(x.createdAt) === day(s.createdAt)).length > 1 ? s.title : day(s.createdAt))
 const isSent = (s) => s.clips.some((c) => c.review)
+// Clips delete themselves like a review does: this long after they were sent, or made if they never were. Only worth a
+// word once that's close.
+function goesSoon(s, keepDays) {
+  const goes = s.goesFrom && s.status !== 'working' ? goesIn({ createdAt: s.goesFrom }, keepDays) : null
+  return goes?.soon ? (isSent(s) && !s.sent ? `What isn’t sent deletes ${goes.words}` : `Deletes ${goes.words}`) : ''
+}
 // Being changed right now, so it isn't sent yet.
 const changing = (c) => ['waiting', 'working'].includes(c.ask?.status)
 
@@ -316,12 +322,14 @@ export async function clipsPage(app) {
   const draw = () => shift(list, () => {
     const now = data.sermons.map((s) => {
       const stands = place(s, data.computers)
-      const key = JSON.stringify([nameOf(s), stands, s.hasThumb, !s.hasThumb && s.clips.map((c) => c.version)])
+      const soon = goesSoon(s, app.keepDays)
+      const key = JSON.stringify([nameOf(s), stands, soon, s.hasThumb, !s.hasThumb && s.clips.map((c) => c.version)])
       const had = cards.get(s.id)
       if (had?.key === key) return had.el
       const el = link(`/clips/${s.id}`, { class: 'rev', dataset: { key: s.id } },
         s.hasThumb ? h('span', { class: 'cover', 'aria-hidden': 'true' }, picture(`/api/clips/${s.id}/thumb`)) : cover(s.clips.filter((c) => !c.whole).map((c) => c.version), true),
-        h('span', { class: 'rev-line' }, h('b', null, nameOf(s)), standsLine(stands)))
+        h('span', { class: 'rev-line' }, h('b', null, nameOf(s)), standsLine(stands)),
+        soon ? h('span', { class: 'goes-soon' }, soon) : null)
       cards.set(s.id, { key, el })
       return el
     })
@@ -428,7 +436,8 @@ export async function sermonPage(app, id) {
     now.canRetry && ['failed', 'stopped'].includes(now.status) ? { label: 'Try again', icon: 'refresh', run: retry } : null,
     now.status === 'working' ? { label: 'Stop', icon: 'stop', run: () => ask(() => api.post(`/api/clips/${id}/stop`)) } : null,
     now.status === 'uploading' ? { label: 'Stop', icon: 'stop', run: drop } : null,
-    !['working', 'uploading'].includes(now.status) ? { label: 'Take it off this page', icon: 'trash', run: drop } : null
+    !['working', 'uploading'].includes(now.status) ? { label: 'Take it off this page', icon: 'trash', run: drop } : null,
+    now.goesFrom ? goesNote({ createdAt: now.goesFrom }, app.keepDays, isSent(now) && !now.sent ? 'What isn’t sent deletes itself' : 'Deletes itself') : null
   ].filter(Boolean))
   const marks = h('div', { class: 'talk-line' })
   const wires = document.createElementNS(SVG, 'svg')
@@ -580,8 +589,9 @@ export async function sermonPage(app, id) {
       fill(title, name)
       fill(sub, s.title)
     }
-    // Once there's something to look at, the clips speak for themselves.
-    const words = s.status === 'done' ? '' : says(s, computers)
+    // Once there's something to look at, the clips speak for themselves, until they're about to go.
+    const soon = s.status === 'done' ? goesSoon(s, app.keepDays) : ''
+    const words = s.status === 'done' ? soon : says(s, computers)
     if (line.textContent !== words) {
       // Only its number going up isn't news.
       const same = line.textContent.replace(/\d+/g, '') === words.replace(/\d+/g, '')
@@ -589,7 +599,7 @@ export async function sermonPage(app, id) {
       line.hidden = !words
       if (was && !same) arrive(line)
     }
-    line.dataset.bad = s.status === 'failed' ? '1' : ''
+    line.dataset.bad = s.status === 'failed' || soon ? '1' : ''
 
     const working = (s.status === 'uploading' && (sending.has(id) || !s.quiet)) || (s.status === 'working' && !s.quiet)
     const share = sending.get(id)?.part ?? s.percent

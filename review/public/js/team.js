@@ -15,11 +15,18 @@ import { mightMakeCopies, makeCopy, tellNotMade, CantCopy } from './phone.js'
 const phone = window.matchMedia('(max-width: 47.99rem)')
 
 // When a review deletes itself (config.keepDays after it was sent, or started), in words: "in 11 days".
-function goesIn(r, keepDays) {
+export function goesIn(r, keepDays) {
   if (!keepDays) return null
   const from = Date.parse(r.sentAt || r.createdAt)
   const days = Math.max(0, Math.ceil((from + keepDays * 24 * 3600 * 1000 - Date.now()) / (24 * 3600 * 1000)))
   return { days, words: days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`, soon: days <= 3 }
+}
+// The same as the last line of a menu, with the day it is.
+export function goesNote(r, keepDays, what = 'Deletes itself') {
+  const goes = goesIn(r, keepDays)
+  const day = goes && new Date(Date.parse(r.sentAt || r.createdAt) + keepDays * 24 * 3600 * 1000)
+    .toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+  return goes ? { note: `${what} ${goes.days <= 1 ? goes.words : `on ${day}`}, to keep storage free.` } : null
 }
 
 // How far one pastor has got: their initial in a ring that fills as they answer, green once they've sent their answers,
@@ -1266,9 +1273,6 @@ export async function teamRequest(app, id) {
   // The less frequent things, behind ⋯.
   function menuItems() {
     const sent = Boolean(data.request.sentAt)
-    const goes = goesIn(data.request, app.keepDays)
-    const day = goes && new Date(Date.parse(data.request.sentAt || data.request.createdAt) + app.keepDays * 24 * 3600 * 1000)
-      .toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
     const list = [
       { label: 'Add photos and videos', icon: 'upload', run: () => picker.click() },
       canFolder ? { label: 'Add a whole folder', icon: 'folder', run: () => folder.click() } : null,
@@ -1284,7 +1288,7 @@ export async function teamRequest(app, id) {
       '-',
       sent ? { label: data.request.archivedAt ? 'Bring back' : 'Put away', icon: 'archive', run: putAway } : null,
       { label: 'Delete this review', icon: 'trash', danger: true, run: deleteReview },
-      goes ? { note: `Deletes itself ${goes.words === 'today' || goes.words === 'tomorrow' ? goes.words : `on ${day}`}, to keep storage free.` } : null
+      goesNote(data.request, app.keepDays)
     ].filter(Boolean)
     // No rule at the start or end, nor two together.
     return list.filter((item, k) => item !== '-' || (k > 0 && k < list.length - 1 && list[k - 1] !== '-' && !list[k + 1]?.note))
