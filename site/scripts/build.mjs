@@ -24,6 +24,7 @@ const OUT = resolve(ROOT, outArg >= 0 ? args[outArg + 1] : 'dist')
 const config = (await import(pathToFileURL(join(ROOT, 'site.config.mjs')).href)).default
 check(/^[a-z0-9.-]+\.[a-z]{2,}$/.test(config.domain), `domain "${config.domain}" should look like cutalong.io`)
 check(typeof config.downloadReady === 'boolean', 'downloadReady should be true or false')
+check(typeof config.accountsReady === 'boolean', 'accountsReady should be true or false')
 check(/^https:\/\//.test(config.downloadUrl), 'downloadUrl should be an https:// address')
 check(!config.signupAction || /^(https:\/\/|\/[a-z])/.test(config.signupAction), 'signupAction should be empty, a path like /api/signup, or https://')
 check(/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(config.contactEmail), 'contactEmail should be an address')

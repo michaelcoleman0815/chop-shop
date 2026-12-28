@@ -1,6 +1,6 @@
 # The Cutalong site
 
-The marketing site for Cutalong: a landing page, Privacy and Terms drafts, a 404, and an email list for when there is
+The marketing site for Cutalong: a landing page, Privacy and Terms, a 404, and an email list for when there is
 nothing to download. The pages are plain HTML, CSS and JavaScript, built by a small Node script with no
 dependencies. The list is one Cloudflare Pages Function, `functions/api/signup.js`.
 
@@ -42,15 +42,16 @@ Everything you might change is in [`site.config.mjs`](site.config.mjs):
 | `downloadUrl` | Where every “Download for Mac” goes once `downloadReady` is true, and where `/download` redirects then. | the latest GitHub release |
 | `signupAction` | Where the email form posts. `/api/signup` is the list's Function. An `https://` address posts to an email provider instead. Empty means the form sends nothing and says so. | `/api/signup` |
 | `signupField` | The field name the form sends the address as, and the one the Function reads (`email`, or what a provider expects). | `email` |
-| `contactEmail` | The address in the footer, the legal drafts and the list's replies. | `hello@cutalong.io` |
-| `owner` | The name in the footer and the legal drafts. | from `electron-builder.yml` |
+| `contactEmail` | The address in the footer, Privacy, Terms and the list's replies. It has to be able to receive mail: Privacy promises an answer within 30 days. | `hello@cutalong.io` |
+| `accountsReady` | Whether signing in to an account works. `false`, Privacy says it isn't switched on; `true`, it says what an account holds. | `false` |
+| `owner` | The name in the footer, Privacy and Terms. | from `electron-builder.yml` |
 | `requires` | What the current release needs, for the structured data. | macOS 14 or later, Apple silicon |
 
 The form's `action` also feeds the content security policy's `form-action`, so a provider's address works without
 editing headers.
 
 While `downloadReady` is `true` the page has no email form. The addresses people left before are still kept, and the
-Function still answers; the Privacy draft says so.
+Function still answers; Privacy says so.
 
 ## The install lines
 
@@ -153,7 +154,7 @@ To remove an address on request, delete it under **KV Pairs**, or run
 `npx wrangler@4.156.2 kv key delete --namespace-id <id> --remote "name@example.com"`. Addresses are stored in lower case.
 
 If you send the ready email through a mailing service, importing the list gives that service the addresses: name it in
-the Privacy draft first.
+Privacy first.
 
 ## Accounts
 
@@ -188,8 +189,8 @@ copies saving at once never lose each other's changes. The Function makes its ta
 5. **Redeploy**, as for the email list. The Function is live from the production branch's latest deployment.
 6. **Try it.** In Cutalong's Settings, open **Account**, type your address, and sign in with the code that arrives.
 
-Until then, signing in says “Accounts aren’t switched on yet” and keeps nothing. Name Resend and the account storage
-in the Privacy draft before anyone else signs in.
+Until then, signing in says “Accounts aren’t switched on yet” and keeps nothing. Set
+`accountsReady` to `true` before anyone else signs in: Privacy then says what an account holds and names Resend.
 
 The Function's tests run its statements on SQLite itself, so they need Node 22 or later
 (`node --test tests/account.test.mjs`).
@@ -217,11 +218,10 @@ npm run test:e2e     # the form against the real Function under wrangler pages d
 Chrome through `CHROME_PATH`. `test:e2e` uses a throwaway store under `.wrangler/`, or a Wrangler you name with
 `WRANGLER=/path/to/wrangler`.
 
-## The legal drafts
+## Privacy and Terms
 
-`src/privacy.html` and `src/terms.html` are drafts, marked as drafts on the page, for the owner to review with a lawyer.
-They are not legal advice. They describe what the app does today (local processing, keys sealed in the keychain, the
-services it calls only with your keys, the update check against GitHub Releases, the one-time transcription model
-download) and the email list (kept on Cloudflare, used only to say when Cutalong is ready, removed on request). Their
-dashed blanks are decisions still open: the date they take effect, Cutalong’s price, a liability cap and the governing
-law.
+`src/privacy.html` and `src/terms.html` say in plain words what the app and the site do. They were checked against the
+app's code for 0.7.9 (28 December 2026) and haven't been reviewed by a lawyer. When a release changes what leaves the
+computer, what it keeps, or how it updates, change the page with it and its “Last updated” date. A change to look out
+for: a new service or B-roll site, a new kind of thing sent to Claude, and accounts being switched on
+(`accountsReady`). A dashed blank (`class="fill"`) is a decision still open; neither page should go live with one.

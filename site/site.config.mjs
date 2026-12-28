@@ -25,10 +25,14 @@ export default {
   signupAction: '/api/signup',
   signupField: 'email',
 
-  // The address for questions, printed in the footer, the legal drafts and the list's replies.
+  // Whether signing in to an account works (README, "Accounts"). False, Privacy says it isn't switched on yet;
+  // true, it says what an account holds and who sends the code. Set it true before anyone else can sign in.
+  accountsReady: false,
+
+  // The address for questions, printed in the footer, Privacy, Terms and the list's replies.
   contactEmail: 'hello@cutalong.io',
 
-  // Who publishes the site and the app, for the footer and the legal drafts.
+  // Who publishes the site and the app, for the footer, Privacy and Terms.
   // Taken from the copyright line in electron-builder.yml.
   owner: 'Michael Coleman',
 

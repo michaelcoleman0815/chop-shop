@@ -1,4 +1,4 @@
-/* The Cutalong site: a landing page in four parts, the two legal drafts and the 404. */
+/* The Cutalong site: a landing page in four parts, Privacy, Terms and the 404. */
 @import url("./tokens.css");
 @import url("./base.css");
 
@@ -93,7 +93,7 @@
 .footer-links a { display: inline-flex; min-height: 44px; align-items: center; color: var(--color-ink-2); }
 .footer-legal { margin-left: auto; color: var(--color-muted); }
 
-/* ---------- The legal drafts and the 404 ---------- */
+/* ---------- Privacy, Terms and the 404 ---------- */
 
 .doc { padding-block: var(--space-2xl) var(--space-3xl); }
 .doc-body { max-width: 42rem; }
@@ -102,9 +102,10 @@
 .doc-body h2 { font-size: var(--text-xl); letter-spacing: -0.03em; margin: var(--space-2xl) 0 var(--space-sm); }
 .doc-body p, .doc-body li { color: var(--color-ink-2); }
 .doc-body p + p { margin-top: var(--space-sm); }
+.doc-body ul + p { margin-top: var(--space-md); }
 .doc-body ul { display: grid; gap: var(--space-xs); padding-left: var(--space-lg); margin-top: var(--space-sm); }
+.doc-body h2 { scroll-margin-top: var(--space-lg); }
 .doc-body strong { color: var(--color-ink); font-weight: 650; }
-.doc-draft { margin-bottom: var(--space-lg); padding: var(--space-md) var(--space-lg); border-radius: var(--radius-md); background: var(--color-card); box-shadow: inset 0 0 0 1px var(--color-rule-mid); }
 .doc-meta { margin-bottom: var(--space-xl); font-size: var(--text-sm); }
 .fill { border-bottom: 1.5px dashed var(--color-rule-strong); }
 .doc-missing .container { display: grid; gap: var(--space-lg); justify-items: start; }

@@ -1,6 +1,6 @@
 <!--page
 title: Privacy, Cutalong
-description: How Cutalong and this site handle your footage, your keys and your information. A draft for review.
+description: What Cutalong keeps on your computer, what it sends to Claude and other services, and what this site knows about you.
 -->
 <!doctype html>
 <html lang="en">
@@ -13,61 +13,76 @@ description: How Cutalong and this site handle your footage, your keys and your 
   <div class="container doc-grid">
     <article class="doc-body" aria-labelledby="doc-title">
       <h1 id="doc-title">Privacy</h1>
-      <p class="doc-draft" role="note"><strong>Draft for review.</strong> This policy is a draft for the owner to review with a lawyer before it takes effect. It is not legal advice.</p>
-      <p class="doc-meta">Last updated: <span class="fill" data-fill="date">date it takes effect</span></p>
+      <p class="doc-meta">Last updated: December 28, 2026</p>
 
-      <p>Cutalong is a video editor for the Mac, made by {{owner}}. In this policy “I” means him, the person who publishes Cutalong and this site, and “you” means you. Questions go to <a href="mailto:{{contactEmail}}">{{contactEmail}}</a>.</p>
+      <p>Cutalong is a video editor for Mac and Windows, made by {{owner}}. This page covers the app and this site. “I” means {{owner}}, and “you” means you. Questions go to <a href="mailto:{{contactEmail}}">{{contactEmail}}</a>.</p>
 
       <h2>The short version</h2>
       <ul>
-        <li>Your footage stays on your Mac. Cutalong transcribes it with whisper.cpp and renders it with ffmpeg, both on your Mac.</li>
-        <li>I never receive your footage, your projects, your keys or anything you type. Cutalong has no account and sends nothing to me.</li>
-        <li>Cutalong talks to other services only with keys you add: Claude through your own Anthropic key, and optional services through theirs.</li>
-        <li>Neither the app nor this site uses analytics, tracking or advertising.</li>
-        <li>{{^downloadReady}}If you leave your email address on this site, it is stored on Cloudflare, used only to tell you when Cutalong is ready, and deleted when you ask.{{/downloadReady}}{{#downloadReady}}This site no longer asks for your email address. If you left it when there was a form, it is stored on Cloudflare, used only for the emails that form promised, and deleted when you ask.{{/downloadReady}}</li>
+        <li>Your footage stays on your computer, where Cutalong cuts and exports it. Its sound leaves only if you add a key for a service that writes down words.</li>
+        <li>I don’t get your footage, your projects, your keys or what you type. {{^accountsReady}}The one exception is a <a href="#church">church’s review page</a>.{{/accountsReady}}{{#accountsReady}}The exceptions are a <a href="#church">church’s review page</a> and, if you make one, <a href="#accounts">an account</a>.{{/accountsReady}}</li>
+        <li>When you edit with Claude, the words of your video and small stills from it go to Anthropic. You can switch the stills off.</li>
+        <li>There are no ads, no tracking and no analytics, and I never sell anything about you.</li>
       </ul>
 
-      <h2>What stays on your Mac</h2>
-      <p>Your footage, the words transcribed from it, your edits and every version of them, your brands, presets and never lists, and what Cutalong learns about how you edit are all stored in the app’s folder on your Mac. You can see, change or forget what it has learned on the Brand page, and you can delete all of it by deleting that folder.</p>
-      <p>To play your files in the editor, Cutalong runs a small web server that only your Mac can reach (127.0.0.1), behind a token made each time it starts.</p>
+      <h2>What stays on your computer</h2>
+      <p>Your footage, the words written down from it, your edits and every version of them, your exports, your brands and presets, and what Cutalong has learned about how you edit. They’re in Cutalong’s own folder, in the Cutalong folder inside Movies on a Mac or Videos on Windows, and in any folder you pick for exports. Delete them there and they’re gone.</p>
+      <p>Cutalong finds faces to keep you in the frame, and tells voices apart to know when the speaker changes. Both happen on your computer, and it doesn’t work out who anyone is. Claude is told only where a face is in the picture and which voice is talking, as speaker 1 or speaker 2.</p>
+      <p>Each key you add is locked by your computer’s own key storage and sent only to the service it belongs to{{^accountsReady}}, never to me{{/accountsReady}}.</p>
 
-      <h2>Your keys</h2>
-      <p>Your Anthropic API key, and any key you add for another service, is sealed with your Mac’s keychain and stored on your Mac. Each key is sent only to the service it belongs to, and never to me.</p>
-
-      <h2>What goes to Anthropic</h2>
-      <p>When you have added your Anthropic key, Cutalong sends Claude what it needs to turn your words into edits: the transcript, the edit, and what you ask for. It never sends your footage. Two settings send a little more, and each can be switched off in Settings:</p>
+      <h2>What goes to Claude</h2>
+      <p>With your Anthropic key, Cutalong sends Claude what it needs to plan an edit: what you ask for and your recent chat with it, the words of your video, your files’ names and lengths, the edit so far, your brand’s notes, and what it has learned about how you like to edit. It never sends the video itself or its sound.</p>
+      <p>Two more things are on until you turn them off in Settings, under AI:</p>
       <ul>
-        <li><strong>Let Claude see frames from my footage.</strong> For a vlog, Claude sees three small stills from each moment, to say what is in it. This is on unless you turn it off.</li>
-        <li><strong>Let Claude write titles, descriptions and tags.</strong> At export, Claude reads the words of the video to write three titles, the description’s opening and the tags. This is on unless you turn it off; without it, they are made on your Mac.</li>
+        <li><strong>See frames from your footage.</strong> Small stills go with each plan, so Claude can see what it’s editing. With this off, words Cutalong reads off a screen recording or a picture of a page still go, as text.</li>
+        <li><strong>Write titles, descriptions and tags.</strong> When you export, Claude reads the words of the video to write them.</li>
       </ul>
-      <p>Anthropic handles these requests as your provider, under your agreement with Anthropic and its privacy policy, and bills your account for them.</p>
+      <p><strong>From Claude Code,</strong> Claude reads the words and the edit, and looks at stills to check its work. That goes to Anthropic under your Claude plan, and the two switches above don’t cover it.</p>
+      <p>Anthropic handles all of this under <a href="https://www.anthropic.com/legal/privacy">its own privacy policy</a>. If you pick a model you run yourself, such as one in Ollama, it plans your edits instead. While an Anthropic key is still saved, Claude also reads your messages and writes your titles. Remove the key to stop that.</p>
 
-      <h2>Optional services, only with your keys</h2>
-      <p>Nothing is sent to these until you add a key for them, and one switch in Settings turns them all off.</p>
+      <h2>Other AI services</h2>
+      <p>These get nothing until you add your own key for them. One switch in Settings, under Services, stops them all.</p>
       <ul>
-        <li><strong>Deepgram and AssemblyAI</strong> hear the sound of a recording, to transcribe every word. When AssemblyAI has finished, Cutalong asks it to delete what it still holds from that job.</li>
-        <li><strong>Google Gemini</strong> sees short excerpts of a recording, with their sound, to judge a take.</li>
-        <li><strong>Artlist</strong> is searched for music, with credentials your Artlist account manager gives you.</li>
+        <li><strong>Deepgram or AssemblyAI</strong> gets the sound of each recording you bring in, to write down its words. Cutalong doesn’t ask each time. To have a key and still do this on your computer, choose that in Settings, under Words. Cutalong asks Deepgram not to keep it or learn from it, and has AssemblyAI delete its copy once the words are back.</li>
+        <li><strong>Google Gemini</strong> gets the prompts, pictures or script for anything you have it make. On a free Gemini key, Google may use what it gets to improve its products, and people there may see it.</li>
+        <li><strong>fal.ai</strong> gets the prompts for pictures and clips you ask it to make, and the pictures it made to go on from. It never gets your footage.</li>
+        <li><strong>ElevenLabs</strong> gets the script it reads aloud, and nothing else.</li>
       </ul>
-      <p>Each of these handles what it receives under its own terms and privacy policy. A model you run on your Mac through Ollama keeps everything on your Mac.</p>
 
-      <h2>Other requests from your Mac</h2>
+      <h2>Sites Cutalong fetches from</h2>
       <ul>
-        <li><strong>Links you paste,</strong> and <span class="mono">/broll</span> searches, are fetched from the site they point to (YouTube, for example), which sees the request come from your Mac.</li>
-        <li><strong>The transcription model</strong> downloads from Hugging Face the first time it is needed.</li>
-        <li><strong>The update check</strong> reads the latest release from GitHub Releases 4 seconds after Cutalong opens and every 6 hours after that. An update downloads only when you choose to download it.</li>
+        <li><strong>B-roll and sounds.</strong> The words being searched for go to the places searched: YouTube, Openverse, Wikimedia Commons, NASA, the Internet Archive, Steam and Bluesky. With your own keys, also Pexels, Pixabay, Unsplash, GIPHY and Freesound. After planning an edit, Cutalong may search for up to three moments by itself. If you turn on looking on the web, Claude does that search, with the line being said and what the video is about.</li>
+        <li><strong>Links you paste</strong> are opened from the site they’re on.</li>
+        <li><strong>Your browser’s sign-in.</strong> Some sites, such as YouTube, only give a video to someone signed in. You can let Cutalong use the sign-in from your browser for links and B-roll. That’s off unless you choose it, and each site gets only its own.</li>
+        <li><strong>Speech and voice models</strong> come from Hugging Face and GitHub, and map pictures from NASA and GitHub, the first time you need them.</li>
+        <li><strong>Updates</strong> come from GitHub. Cutalong checks when it opens and every 6 hours.</li>
       </ul>
-      <p>These sites see your IP address and what was asked for, as any website does, under their own policies.</p>
+      <p>Each of these sees your IP address and what was asked for, as any website does, and handles it under its own policy.</p>
+
+      <h2 id="church">Church review pages</h2>
+      <p>Some churches have a review page on a cutalong.io address, where their team looks over photos, clips and sermons before they go out. Unlike the app, that page keeps things: the photos, videos, voice notes and answers put there, and the names, phone numbers and email addresses of the team. After a wrong sign-in code, it also keeps the IP address it came from, for at least a day, to stop anyone guessing.</p>
+      <p>They’re stored on Cloudflare for that church. I run the page, so I could open them, and I do that only to keep it working. The page passes on only what a job needs: to Claude, with the church’s key, to compare photos and pick clips; to Google Drive, to bring files in and save them; to Resend or Twilio, to send emails and texts; and to the maker of your browser, to show a notification you turned on. The team can also make a link to approved photos that opens without signing in, so anyone who has it can see them.</p>
+      <p>If you connect Cutalong to one of these pages, the page learns your computer’s name and Cutalong’s version. Cutalong gets sermons from it, and what the team said about earlier clips, without names, to pick better ones. It sends back the finished videos with their titles and words, and asks Claude through it, which sends the sermon’s words and stills. Cutalong then starts with your computer and works with no window open, until you turn that off in Settings.</p>
+      <p>To see, correct or remove something about you on a review page, ask that church’s media team, or write to me.</p>
+
+      <h2 id="accounts">Accounts</h2>
+      {{^accountsReady}}<p>Settings has a place to sign in to a Cutalong account. Accounts aren’t switched on yet. If you try, your address goes to this site, which turns it away and doesn’t keep it. This page will say what an account holds before they’re switched on.</p>{{/accountsReady}}{{#accountsReady}}<p>An account is optional. It carries your keys, settings, brands and presets to each computer you sign in on. Your footage and projects never go to it.</p>
+      <p>I keep your email address, and those things encrypted, on Cloudflare. The key that opens them is on Cloudflare too, so this protects them from someone who copies the database, not from me. I don’t open them. Resend sends the email with your sign-in code. A sign-in lasts a year, or until you sign out. To delete your account and everything in it, write to me.</p>{{/accountsReady}}
 
       <h2>This website</h2>
-      <p>This site is a set of static pages hosted on Cloudflare Pages, with one small program, also on Cloudflare, that keeps the email list. Cloudflare handles each request, and may keep the IP address and request details in its logs, under Cloudflare’s privacy policy. The site sets no cookies, runs no analytics, and loads no fonts or scripts from anyone else.{{#downloadReady}} The download link goes to GitHub Releases.{{/downloadReady}}</p>
-      <p>{{^downloadReady}}If you leave your email address in the form on the home page, it is stored{{/downloadReady}}{{#downloadReady}}The home page used to have a form for your email address. If you left yours there, it is stored{{/downloadReady}} on Cloudflare, in Workers KV under my Cloudflare account, with the time you left it and which part of the page took you to the form. Nothing else is kept with it. It is used only {{^downloadReady}}to tell you when Cutalong is ready{{/downloadReady}}{{#downloadReady}}for the emails the form promised{{/downloadReady}}. To have it removed, write to <a href="mailto:{{contactEmail}}">{{contactEmail}}</a> and I will delete it.</p>
+      <p>The site sets no cookies and has no analytics. It doesn’t track anyone, so it does nothing different when a browser asks not to be tracked. Cloudflare hosts it, and may keep your IP address and request in its logs under <a href="https://www.cloudflare.com/privacypolicy/">its own policy</a>. To offer the right download, your browser asks GitHub for the latest version, so GitHub sees your IP address too.</p>
+      <p>{{^downloadReady}}If you leave your email address on the home page, I keep it on Cloudflare with the time and the button you used or the device you were on, and use it only to tell you when Cutalong is ready.{{/downloadReady}}{{#downloadReady}}The home page used to have a form for your email address. If you left yours, I keep it on Cloudflare with the time and the button you used or the device you were on, and use it only for the emails that form promised.{{/downloadReady}}</p>
+      <p>If you write to me, I keep your message so I can answer it.</p>
 
-      <h2>Your choices</h2>
-      <p>You can turn off each setting above, remove any key, or delete Cutalong’s folder to remove everything it stored. For anything this site or the list holds about you, write to <a href="mailto:{{contactEmail}}">{{contactEmail}}</a> and I will answer within 30 days.</p>
+      <h2>Your rights</h2>
+      <p>You can ask me what I hold about you, and to correct it, send you a copy or delete it. Write to <a href="mailto:{{contactEmail}}">{{contactEmail}}</a>, and I’ll answer within 30 days. I keep an email address or a message until you ask me to delete it or I no longer need it for what you sent it for.</p>
+      <p>Cloudflare may store and handle all of this in the United States and other countries. Depending on where you live, you may also be able to complain to your data protection authority.</p>
+
+      <h2>Children</h2>
+      <p>The app and this site aren’t meant for children under 13, and I don’t knowingly collect anything from them. If a child has sent me something, tell me and I’ll delete it.</p>
 
       <h2>Changes</h2>
-      <p>If this policy changes, the new version will be posted here with its date.</p>
+      <p>If this changes, the new version will be here with its date.</p>
     </article>
   </div>
 </main>
