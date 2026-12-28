@@ -8,7 +8,7 @@
 // Either size ends the same way: what was approved, what needs changes and what hasn't been looked at, with a
 // way to look at those, then Send my answers.
 
-import { h, icon, api, link, go, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl, confirmBox, backCloses } from './ui.js'
+import { h, icon, api, link, go, toast, problem, ago, firstName, kindWord, clock, fill, fileUrl, confirmBox, backCloses, arrive, shut } from './ui.js'
 import { notifyCard } from './notify.js'
 import { folderList } from './folders.js'
 import { keepFiling } from './filing.js'
@@ -429,7 +429,8 @@ export async function pastorReview(app, id, itemId) {
   }))
 
   // `order` is the items to step through: all of them, or the ones still without an answer.
-  function showItem(i, order = everyIndex()) {
+  // `by`: which way it came from, the next one (1) or the one before (-1).
+  function showItem(i, order = everyIndex(), by = 0) {
     stopCurrent()
     const item = items[i]
     const word = kindWord(item.kind)
@@ -470,7 +471,7 @@ export async function pastorReview(app, id, itemId) {
         if (box.draft() && !(await box.sendNote())) return
         if (gone) return
         const next = order[at + 1]
-        if (next !== undefined) showItem(next, order)
+        if (next !== undefined) showItem(next, order, 1)
         else finish()
       } finally {
         moving = false
@@ -480,7 +481,7 @@ export async function pastorReview(app, id, itemId) {
     const following = order[at + 1]
     const next = h('button', { type: 'button', class: `btn ${following === undefined ? 'btn-primary' : 'btn-quiet'} btn-block`, onclick: forward },
       following === undefined ? 'Finish' : `Next ${kindWord(items[following].kind)}`, icon('right', 20))
-    const back = at > 0 ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => showItem(order[at - 1], order) }, icon('left', 20), 'Back') : null
+    const back = at > 0 ? h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => showItem(order[at - 1], order, -1) }, icon('left', 20), 'Back') : null
 
     // On a computer the answers sit beside it, so it can be as tall as the window; on a phone they're underneath.
     lay(topBar(title, progress, steps, { duo: shape(item.current, item.kind) < 0.8 ? 'duo-tall' : 'duo-wide' }),
@@ -494,6 +495,7 @@ export async function pastorReview(app, id, itemId) {
         h('div', { class: `step-nav${back ? '' : ' one'}` }, back, next))
     )
     reflect()
+    if (by) arrive(view.el.firstChild, { x: 24 * by, ms: 240 })
     window.scrollTo({ top: 0 })
     stopCurrent = () => {
       gone = true
@@ -616,15 +618,31 @@ export async function pastorReview(app, id, itemId) {
     const checked = v === 'approved'
     const word = kindWord(item.kind)
     const state = checked ? 'approved' : v === 'changes' ? 'needs changes' : v === 'out' ? 'not approved' : 'not answered'
-    const el = h('div', { class: 'cull-tile', dataset: { v: v || '' }, style: { '--shape': shape(item.current, item.kind) } },
-      h('button', { type: 'button', class: 'cull-open', 'aria-label': `${capital(word)} ${k + 1}, ${state}. See it bigger`, onclick: () => openLarge(k) },
+    const says = `${capital(word)} ${k + 1}, ${state}. See it bigger`
+    const drawn = checked ? icon('check', 18) : v === 'changes' ? icon('pencil', 15) : v === 'out' ? icon('x', 15) : null
+    const said = item.current.notes.length ? h('span', { class: 'tag tag-notes' }, icon('message', 12), String(item.current.notes.length)) : null
+    const old = tiles.get(item.id)
+    // Answered where it is, so the circle fills and the picture draws in rather than blinking to another one.
+    if (old && old.dataset.version === item.current.id) {
+      const [open, check, mark] = ['.cull-open', '.cull-check', '.check-mark'].map((part) => old.querySelector(part))
+      open.setAttribute('aria-label', says)
+      check.setAttribute('aria-pressed', String(checked))
+      old.querySelector('.tag-notes')?.remove()
+      if (said) check.before(said)
+      if (old.dataset.v !== (v || '')) {
+        old.dataset.v = v || ''
+        fill(mark, drawn)
+        arrive(drawn, { scale: 0.6 })
+      }
+      return old
+    }
+    const el = h('div', { class: 'cull-tile', dataset: { v: v || '', version: item.current.id }, style: { '--shape': shape(item.current, item.kind) } },
+      h('button', { type: 'button', class: 'cull-open', 'aria-label': says, onclick: () => openLarge(k) },
         thumb(item.current, item.kind)),
       item.kind === 'video' && item.current.duration ? h('span', { class: 'tag' }, clock(item.current.duration)) : null,
-      item.current.notes.length ? h('span', { class: 'tag tag-notes' }, icon('message', 12), String(item.current.notes.length)) : null,
+      said,
       h('button', { type: 'button', class: 'cull-check', 'aria-pressed': String(checked), 'aria-label': `Approve ${word} ${k + 1}`, onclick: () => toggle(item, k) },
-        h('span', { class: 'check-mark', 'aria-hidden': 'true' },
-          checked ? icon('check', 18) : v === 'changes' ? icon('pencil', 15) : v === 'out' ? icon('x', 15) : null)))
-    const old = tiles.get(item.id)
+        h('span', { class: 'check-mark', 'aria-hidden': 'true' }, drawn)))
     if (old) old.replaceWith(el)
     tiles.set(item.id, el)
     return el
@@ -707,7 +725,7 @@ export async function pastorReview(app, id, itemId) {
     const current = () => items[list[pos]]
     const answers = h('div')
 
-    function draw() {
+    function draw(by = 0) {
       view?.stop()
       box?.stop()
       clearTimeout(timer)
@@ -733,6 +751,7 @@ export async function pastorReview(app, id, itemId) {
       const next = items[list[pos + 1]]
       if (next?.kind === 'photo') preload.src = fileUrl(next.current.id, next.current.view ? 'view' : 'original')
       dlg.scrollTop = 0
+      if (by) arrive(view.el.firstChild, { x: 24 * Math.sign(by), ms: 220 })
     }
 
     // The ones around this one, small, to jump to with a finger or the mouse. The arrows, and Previous and Next, do
@@ -774,7 +793,7 @@ export async function pastorReview(app, id, itemId) {
 
     // One step at a time: a second swipe while a note saves is ignored, not counted twice.
     let moving = false
-    async function step(by) {
+    async function step(by, { still = false } = {}) {
       if (moving || closed) return
       if (box.pending()) return box.nudge()
       moving = true
@@ -783,7 +802,7 @@ export async function pastorReview(app, id, itemId) {
         const to = pos + by
         if (closed || !by || to < 0 || to >= list.length) return
         pos = to
-        draw()
+        draw(still ? 0 : by)
       } finally {
         moving = false
       }
@@ -806,8 +825,7 @@ export async function pastorReview(app, id, itemId) {
       clearTimeout(timer)
       view?.stop()
       box?.stop()
-      if (dlg.open) dlg.close()
-      dlg.remove()
+      shut(dlg)
       stopCurrent = () => {}
       tiles.get(current().id)?.scrollIntoView({ block: 'center' })
       tiles.get(current().id)?.querySelector('.cull-open')?.focus({ preventScroll: true })
@@ -830,8 +848,9 @@ export async function pastorReview(app, id, itemId) {
     })
     dlg.addEventListener('keydown', (event) => {
       if (event.target.closest('textarea, input')) return
-      if (event.key === 'ArrowRight') step(1)
-      if (event.key === 'ArrowLeft') step(-1)
+      // As fast as they're pressed, so nothing slides.
+      if (event.key === 'ArrowRight') step(1, { still: true })
+      if (event.key === 'ArrowLeft') step(-1, { still: true })
     })
     dlg.addEventListener('cancel', (event) => {
       event.preventDefault()
@@ -841,6 +860,7 @@ export async function pastorReview(app, id, itemId) {
     document.body.append(dlg)
     dlg.showModal()
     draw()
+    arrive(view.el.firstChild, { scale: 0.97, ms: 220 })
     release = backCloses(() => close('back'))
     stopCurrent = () => close('leave')
   }

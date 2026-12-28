@@ -3,7 +3,7 @@
 // Cutalong makes them (server/clips.js), on a computer this page opens it on and connects by itself. Each sermon's
 // clips are a review that hasn't been sent to anyone yet.
 
-import { h, icon, api, link, menu, toast, problem, confirmBox, plural, fill, fileUrl, clock, ApiError } from './ui.js'
+import { h, icon, api, link, menu, toast, problem, confirmBox, plural, fill, fileUrl, clock, ApiError, arrive, shift } from './ui.js'
 import { whole as picture } from './media.js'
 import { askForKey } from './settings.js'
 import { prepare, inParts, patiently, keepAwake, kindOf, typeOf, usable } from './upload.js'
@@ -151,7 +151,7 @@ function sermonRow(id, { look }) {
     now.status === 'uploading' ? { label: 'Stop', icon: 'stop', run: drop } : null,
     !['working', 'uploading'].includes(now.status) ? { label: 'Take it off this page', icon: 'trash', run: drop } : null
   ].filter(Boolean))
-  const el = h('li', { class: 'sermon' }, h('div', { class: 'sermon-head' }, pic, h('div', { class: 'sermon-words' }, title, line), act, more), bar, h('div', { class: 'made' }, full, clips))
+  const el = h('li', { class: 'sermon', dataset: { key: id } }, h('div', { class: 'sermon-head' }, pic, h('div', { class: 'sermon-words' }, title, line), act, more), bar, h('div', { class: 'made' }, full, clips))
 
   async function ask(run, words) {
     try {
@@ -184,7 +184,12 @@ function sermonRow(id, { look }) {
     if (was?.title !== s.title) fill(title, s.title)
     if (s.hasThumb && !was?.hasThumb) fill(pic, picture(`/api/clips/${id}/thumb`))
     const words = says(s, computers)
-    if (line.textContent !== words) fill(line, words)
+    if (line.textContent !== words) {
+      // Only its number going up isn't news.
+      const same = line.textContent.replace(/\d+/g, '') === words.replace(/\d+/g, '')
+      fill(line, words)
+      if (was && !same) arrive(line)
+    }
 
     const going = (s.status === 'uploading' && (sending.has(id) || !s.quiet)) || (s.status === 'working' && !s.quiet)
     const share = Math.round((sending.get(id)?.part ?? s.percent) * 100)
@@ -198,6 +203,7 @@ function sermonRow(id, { look }) {
     if (act.dataset.shows !== todo) {
       act.dataset.shows = todo
       fill(act, todo ? next[todo]() : null)
+      if (was) arrive(act.firstChild, { scale: 0.96 })
     }
 
     // The full sermon, wide, ahead of its clips. Both have room kept for what's still to come.
@@ -207,6 +213,7 @@ function sermonRow(id, { look }) {
     if ((full.dataset.shows || '') !== shows) {
       full.dataset.shows = shows
       fill(full, whole ? clipTile(s.requestId, whole) : shows ? h('span', { class: 'clip-pic clip-coming', 'aria-hidden': 'true' }) : null)
+      if (was) arrive(full.firstChild, { ms: 260 })
     }
     full.hidden = !shows
 
@@ -219,9 +226,11 @@ function sermonRow(id, { look }) {
       tiles.delete(version)
     }
     short.forEach((c, k) => {
-      if (!tiles.has(c.version)) tiles.set(c.version, h('li', null, clipTile(s.requestId, c)))
+      const fresh = !tiles.has(c.version)
+      if (fresh) tiles.set(c.version, h('li', null, clipTile(s.requestId, c)))
       const tile = tiles.get(c.version)
       if (clips.children[k] !== tile) clips.insertBefore(tile, clips.children[k] || null)
+      if (fresh && was) arrive(tile, { ms: 260 })
     })
     while (clips.children.length > short.length + coming) clips.lastChild.remove()
     while (clips.children.length < short.length + coming) clips.append(h('li', { class: 'clip-coming', 'aria-hidden': 'true' }, h('span', { class: 'clip-pic' })))
@@ -263,36 +272,41 @@ export async function clipsPage(app) {
         // Not kept in a private window.
       }
       chosen()
-    } }, h('span', { class: 'box', 'aria-hidden': 'true' }), name)
+    } }, h('span', { class: 'box', 'aria-hidden': 'true' }, icon('check', 15)), name)
     return { chip, what }
   })
   const choose = h('div', { class: 'chips sermon-makes', role: 'group', 'aria-label': 'What to make' }, chips.map((c) => c.chip))
   function chosen() {
     for (const { chip, what } of chips) {
-      const on = making === what || making === 'both'
-      chip.setAttribute('aria-pressed', String(on))
-      fill(chip.querySelector('.box'), on ? icon('check', 15) : null)
+      chip.setAttribute('aria-pressed', String(making === what || making === 'both'))
     }
-    fill(make, { clips: 'Make clips', full: 'Make sermon', both: 'Make both' }[making])
+    const words = h('span', null, { clips: 'Make clips', full: 'Make sermon', both: 'Make both' }[making])
+    const was = make.textContent
+    fill(make, words)
+    if (was) arrive(words, { ms: 160 })
   }
   const bar = h('form', { class: 'sermon-add', novalidate: true, onsubmit: (event) => {
     event.preventDefault()
-    if (!make.disabled) add(() => api.post('/api/clips', { link: url.value, make: making }))
+    const pasted = url.value
+    if (!make.disabled) add(() => api.post('/api/clips', { link: pasted, make: making }))
   } }, url, h('button', { type: 'button', class: 'btn btn-plain btn-icon', 'aria-label': 'Choose a video instead', title: 'Choose a video', onclick: () => pick.click() }, icon('upload', 22)), make, pick)
-  const form = h('div', { class: 'sermon-new' }, bar, choose)
+  const form = h('div', { class: 'sermon-new', dataset: { key: 'new' } }, bar, choose)
   const ready = () => { make.disabled = !url.value.trim() }
 
+  // The field is clear for the next one as soon as it's pressed, and has the link back if it didn't take.
   async function add(run) {
-    make.disabled = true
+    const pasted = url.value
+    url.value = ''
+    ready()
     try {
       await run()
-      url.value = ''
       await look()
       if (!data.computers.some((c) => c.on) && desk.matches) openCutalong()
     } catch (error) {
+      if (!url.value) url.value = pasted
+      ready()
       problem(error)
     }
-    ready()
   }
   function take(files) {
     const video = usable(files).find((f) => kindOf(f) === 'video')
@@ -312,7 +326,8 @@ export async function clipsPage(app) {
     }
   }, 'Add your Claude key')
 
-  function render() {
+  const render = () => shift(el, redraw)
+  function redraw() {
     const { sermons, computers, claude } = data
     const seen = new Set()
     sermons.forEach((s, k) => {
@@ -384,7 +399,7 @@ export async function clipsPage(app) {
   for (const [type, run] of Object.entries(dragging)) window.addEventListener(type, run)
   document.addEventListener('visibilitychange', back)
 
-  const el = h('main', { class: 'page wide stack-lg clips-page', id: 'main' }, h('div', { class: 'page-head' }, h('h1', null, 'Clips'), form, key), list, overlay)
+  const el = h('main', { class: 'page wide stack-lg clips-page', id: 'main' }, h('div', { class: 'page-head' }, h('h1', { dataset: { key: 'title' } }, 'Clips'), form, key), list, overlay)
   chosen()
   ready()
   render()

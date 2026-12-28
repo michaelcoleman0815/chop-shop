@@ -1,7 +1,7 @@
 // What the media team sees: every review and where it stands, a page per review to drop files in and send
 // it, a page per photo or video with every answer and note, and the list of people.
 
-import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill, menu } from './ui.js'
+import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill, menu, arrive, shut } from './ui.js'
 import { notifyCard } from './notify.js'
 import { viewer, thumb, cover, whole, shape, sameShape, atWords } from './media.js'
 import { upload, dropped, usable, keepAwake, patiently, kindOf, RAW, lookAt } from './upload.js'
@@ -900,10 +900,7 @@ export async function teamRequest(app, id) {
     const dlg = h('dialog', { 'aria-labelledby': 'drive-title' })
     const input = h('input', { class: 'input', id: 'drive-link', type: 'text', inputmode: 'url', spellcheck: 'false', autocomplete: 'off', placeholder: 'https://drive.google.com/drive/folders/…' })
     const found = h('div', { class: 'stack', role: 'status' })
-    const close = () => {
-      if (dlg.open) dlg.close()
-      dlg.remove()
-    }
+    const close = () => shut(dlg)
     const lookButton = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Look in the folder')
     async function look(link) {
       lookButton.disabled = true
@@ -1408,6 +1405,7 @@ export async function teamRequest(app, id) {
               show = k
               history.replaceState(null, '', `/r/${id}${showQuery()}`)
               renderItems()
+              arrive(items)
             }
           }, label, h('b', null, String(groups[k].length))))),
         h('div', { class: 'row tabs-save' }, saveStatus,

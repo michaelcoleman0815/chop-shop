@@ -2,7 +2,7 @@
 // sermon's best moments.
 // The key goes to the server and stays there (server/keys.js); this page only ever learns its last four characters.
 
-import { h, icon, api, toast, problem, dialog, confirmBox, menu, fill } from './ui.js'
+import { h, icon, api, toast, problem, dialog, confirmBox, menu, fill, shift } from './ui.js'
 import { peopleSection } from './team.js'
 import { notifyCard } from './notify.js'
 
@@ -59,18 +59,19 @@ export async function settingsPage(app) {
     }
   }
 
-  function render() {
+  const render = () => shift(beside, redraw)
+  function redraw() {
     const words = !claude.on ? 'Picks the best photos and makes the clips'
       : claude.here ? `Key ending in ${claude.end}` : 'Its key is set in Cloudflare'
     fill(beside,
-      h('section', { class: 'filing', 'aria-label': 'Claude' },
+      h('section', { class: 'filing', 'aria-label': 'Claude', dataset: { key: 'claude' } },
         h('span', { class: `folder-mark${claude.on ? ' is-check' : ''}`, 'aria-hidden': 'true' }, icon(claude.on ? 'check' : 'spark', 24)),
         h('div', { class: 'folder-words' }, h('b', null, claude.on ? 'Claude is on' : 'Claude'), h('span', { class: 'muted small' }, words)),
         h('div', { class: 'folder-actions' }, claude.here
           ? menu('More for Claude', () => [{ label: 'Change the key', icon: 'edit', run: put }, '-', { label: 'Take the key out', icon: 'trash', danger: true, run: remove }])
           : h('button', { type: 'button', class: 'btn btn-quiet', onclick: put }, claude.on ? 'Change' : 'Add a key'))),
       // The computers Cutalong makes the clips on. The Clips page connects them; this is where one is let go.
-      ...computers.map((c) => h('section', { class: 'filing', 'aria-label': 'Cutalong' },
+      ...computers.map((c) => h('section', { class: 'filing', 'aria-label': 'Cutalong', dataset: { key: c.id } },
         h('span', { class: `folder-mark${c.on ? ' is-check' : ''}`, 'aria-hidden': 'true' }, icon(c.on ? 'check' : 'scissors', 24)),
         h('div', { class: 'folder-words' }, h('b', null, 'Cutalong'), h('span', { class: 'muted small' }, c.on ? `Open on ${c.name}` : c.name)),
         h('div', { class: 'folder-actions' }, menu('More for Cutalong', () => [{ label: 'Disconnect', icon: 'out', danger: true, run: () => disconnect(c) }])))),

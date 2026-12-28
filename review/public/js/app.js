@@ -29,6 +29,10 @@ let app = null
 let current = null
 let drawing = 0
 
+// What the bars were last drawn with. Drawn once and then kept, so the place you press changes under your finger rather
+// than the whole bar being swapped for another.
+let drawn = ''
+
 function bar() {
   const here = location.pathname
   const team = app.me?.role === 'team'
@@ -41,20 +45,31 @@ function bar() {
     team ? ['/settings', 'Settings', 'sliders', here === '/settings'] : null
   ].filter(Boolean)
   const several = places.length > 1
-  // A review takes the whole screen: its own bar has the way back.
-  document.body.dataset.on = gated ? 'gate' : /^\/(r|review)\//.test(here) ? (team && here.startsWith('/r/') ? 'team-review' : 'review') : 'list'
-  document.body.classList.toggle('has-tabbar', several && document.body.dataset.on === 'list')
-  document.body.classList.toggle('has-side', several && document.body.dataset.on !== 'review')
-  fill(tabbar, places.map(([to, name, shape, on]) => link(to, { 'aria-current': on ? 'page' : null }, icon(shape, 24), h('span', null, name))))
-  fill(top, h('div', { class: 'top-row' },
-    link('/', { class: 'brand', 'aria-label': `${app.team} review, home` }, mark(28), h('span', { class: 'brand-name' }, app.team), h('span', { class: 'brand-sub' }, 'review')),
-    several ? h('nav', { class: 'nav', 'aria-label': 'Main' },
-      places.map(([to, name, shape, on]) => link(to, { 'aria-current': on ? 'page' : null, class: to === '/settings' ? 'nav-last' : null }, icon(shape, 21), h('span', null, name)))) : null,
-    app.me ? menu('You', () => [
-      { note: app.me.name },
-      { label: 'Sign out', icon: 'out', run: signOut }
-    ], { face: initial(app.me.name), name: app.me.name }) : null
-  ))
+  const now = JSON.stringify([app.team, app.me?.name, places.map(([to]) => to)])
+  if (now !== drawn) {
+    drawn = now
+    fill(tabbar, places.map(([to, name, shape]) => link(to, null, icon(shape, 24), h('span', null, name))))
+    fill(top, h('div', { class: 'top-row' },
+      link('/', { class: 'brand', 'aria-label': `${app.team} review, home` }, mark(28), h('span', { class: 'brand-name' }, app.team), h('span', { class: 'brand-sub' }, 'review')),
+      several ? h('nav', { class: 'nav', 'aria-label': 'Main' },
+        places.map(([to, name, shape]) => link(to, { class: to === '/settings' ? 'nav-last' : null }, icon(shape, 21), h('span', null, name)))) : null,
+      app.me ? menu('You', () => [
+        { note: app.me.name },
+        { label: 'Sign out', icon: 'out', run: signOut }
+      ], { face: initial(app.me.name), name: app.me.name }) : null
+    ))
+  }
+  for (const a of [...tabbar.children, ...top.querySelectorAll('.nav a')]) {
+    if (places.some(([to, , , on]) => on && to === a.getAttribute('href'))) a.setAttribute('aria-current', 'page')
+    else a.removeAttribute('aria-current')
+  }
+  // Which bars the page has, put on with the page itself: until it's ready, the one before keeps its own.
+  return () => {
+    // A review takes the whole screen: its own bar has the way back.
+    document.body.dataset.on = gated ? 'gate' : /^\/(r|review)\//.test(here) ? (team && here.startsWith('/r/') ? 'team-review' : 'review') : 'list'
+    document.body.classList.toggle('has-tabbar', several && document.body.dataset.on === 'list')
+    document.body.classList.toggle('has-side', several && document.body.dataset.on !== 'review')
+  }
 }
 
 async function signOut() {
@@ -110,27 +125,54 @@ async function view() {
 // that's showing until the next one is ready, with a thin line along the top if that takes a moment.
 const QUICK = new Set(['/', '/clips', '/folders', '/settings'])
 
-function show(result) {
+// How a page arrives (app.css, data-enter): into something, back out of it, or across to another place. A page drawn
+// again a moment later, with what the server says, picks the movement up where the first one had got to.
+const level = (path) => (QUICK.has(path) ? 0 : /^\/(r|review)\/[^/]+$/.test(path) ? 1 : 2)
+let at = ''
+let entered = 0
+function way() {
+  const [from, to] = [level(at), level(location.pathname)]
+  return to > from ? 'in' : to < from ? 'back' : to === 2 ? 'step' : 'across'
+}
+
+function show(result, how) {
   current?.stop?.()
   current = result instanceof Node ? null : result
-  fill(body, result instanceof Node ? result : result.el)
+  const el = result instanceof Node ? result : result.el
+  const since = Math.round(performance.now() - entered)
+  if (how && since < 240) {
+    el.dataset.enter = how
+    el.style.setProperty('--since', `${-since}ms`)
+    setTimeout(() => delete el.dataset.enter, 400)
+  }
+  bar()()
+  fill(body, el)
   document.title = `${app.team} review`
 }
 
-async function draw() {
+async function draw({ how = '', top: toTop = false } = {}) {
   const mine = ++drawing
-  bar()
+  at = location.pathname
+  const bars = bar()
   let shown = false
+  const first = (result) => {
+    entered = performance.now()
+    show(result, how)
+    if (toTop) window.scrollTo({ top: 0 })
+    shown = true
+  }
   if (app.me && QUICK.has(location.pathname) && !needsGate(app)) {
     const quick = await fromMemory(view)
     if (quick && mine === drawing) {
-      show(quick)
-      shown = true
+      first(quick)
     } else {
       quick?.stop?.()
     }
   }
-  if (!shown && !body.firstChild) fill(body, h('main', { class: 'page', id: 'main' }))
+  if (!shown && !body.firstChild) {
+    bars()
+    fill(body, h('main', { class: 'page', id: 'main' }))
+  }
   if (!shown) document.body.classList.add('busy')
   const before = changes()
   let result
@@ -144,7 +186,7 @@ async function draw() {
       h('h1', { class: 'h-small' }, error.status === 404 ? 'Not here any more' : 'That didn’t open'),
       h('p', { class: 'lead' }, error.message),
       h('div', { class: 'row' }, link('/', { class: 'btn btn-quiet' }, icon('left', 20), 'Go to the start'),
-        h('button', { type: 'button', class: 'btn btn-primary', onclick: draw }, 'Try again')))
+        h('button', { type: 'button', class: 'btn btn-primary', onclick: () => draw() }, 'Try again')))
   }
   if (mine !== drawing) {
     result?.stop?.()
@@ -157,16 +199,18 @@ async function draw() {
     if (failed) problem(failed)
     return
   }
-  const y = shown ? window.scrollY : 0
-  show(result)
-  if (shown) window.scrollTo({ top: y })
+  if (!shown) return first(result)
+  const y = window.scrollY
+  show(result, how)
+  window.scrollTo({ top: y })
 }
 
 setNavigator((to, { replace = false } = {}) => {
   if (replace) history.replaceState(null, '', to)
   else history.pushState(null, '', to)
-  window.scrollTo({ top: 0 })
-  draw()
+  const how = way()
+  // The arrow keys go from photo to photo as fast as they're pressed.
+  draw({ how: how === 'step' ? '' : how, top: true })
 })
 
 document.addEventListener('click', (event) => {
@@ -176,10 +220,10 @@ document.addEventListener('click', (event) => {
   if (url.origin !== location.origin) return
   event.preventDefault()
   history.pushState(null, '', url.pathname + url.search)
-  window.scrollTo({ top: 0 })
-  draw()
+  draw({ how: way(), top: true })
 })
-window.addEventListener('popstate', () => backForOverlay() || draw())
+// Swiping back on a phone moves the page itself, so it isn't moved again.
+window.addEventListener('popstate', (event) => backForOverlay() || draw({ how: event.hasUAVisualTransition ? '' : way() }))
 
 function mount() {
   fill(foot, `${app.team} review · on `, h('a', { href: 'https://cutalong.io', rel: 'noopener' }, 'cutalong'))

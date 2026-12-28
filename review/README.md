@@ -294,9 +294,10 @@ underneath, in a review of their own that nobody has been sent yet.
 announcements and anything off the subject taken out, as wide as it was filmed. It goes first in the review. It needs
 Cutalong 0.7.7 or later; an older one leaves it waiting, and the page says to update.
 
-Cutalong makes them, so it has to be open on a computer. Pressing the button on a computer that has it opens it and
-connects the two; there's nothing to set up, and from then on it picks up sermons added from anywhere, a phone
-included, whenever it's open. Settings shows which computers are connected and can disconnect one.
+Cutalong makes them, on a computer that has it. Pressing the button there once connects the two, and there's nothing
+to set up. From then on, with Cutalong 0.7.8 or later, it waits without a window and starts with the computer, so a
+sermon added from anywhere, a phone included, just starts. The computer has to be on and awake. An older Cutalong has
+to be open. Settings shows which computers are connected and can disconnect one.
 
 - Claude picks the moments, and where the sermon starts and ends, with the key in Settings, for roughly $0.50 to $1 a sermon (an estimate). The key stays here: Cutalong's questions go through this page
   (`/api/computer/claude`), and only while it has a sermon to clip.

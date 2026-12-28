@@ -66,6 +66,7 @@
   --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
   --fast: 120ms;
   --base: 200ms;
+  --sheet: 320ms;
 
   --gutter: 16px;
   /* What the way round the page takes: a bar's height along the top, or a sidebar's width down the left. */
@@ -159,6 +160,22 @@ body {
 }
 #view { flex: 1 0 auto; display: flex; flex-direction: column; }
 #view > main { width: 100%; }
+
+/* A page arriving: into something from the right, back out of it from the left, and up a little between places. Its bars
+   only fade, so what's fixed in them stays where it is. */
+[data-enter] { animation: page 200ms var(--ease-enter) var(--since, 0ms) backwards; }
+[data-enter]:not([data-enter='step']) > :not(.pbar, .rbar, .drop-overlay) { animation: from-below 240ms var(--ease-enter) var(--since, 0ms) backwards; }
+[data-enter='in'] > :not(.pbar, .rbar, .drop-overlay) { animation-name: from-right; }
+[data-enter='back'] > :not(.pbar, .rbar, .drop-overlay) { animation-name: from-left; }
+[data-enter='step'] { animation: none; }
+[data-enter='step'] .frame { animation: fade 160ms var(--ease-enter) backwards; }
+#view:has(> [data-enter='in'], > [data-enter='back']) { overflow-x: clip; }
+@keyframes fade { from { opacity: 0; } }
+/* Never from nothing: a page that starts at none is a black frame between two pages. */
+@keyframes page { from { opacity: 0.4; } }
+@keyframes from-below { from { transform: translateY(8px); } }
+@keyframes from-right { from { transform: translateX(16px); } }
+@keyframes from-left { from { transform: translateX(-16px); } }
 img, video, svg { display: block; max-width: 100%; }
 button, input, textarea, select { font: inherit; color: inherit; }
 a { color: inherit; text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
@@ -247,7 +264,10 @@ h3 { font-weight: 700; font-size: 1.0625rem; line-height: 1.3; }
   .tabbar a {
     display: grid; justify-items: center; align-content: center; gap: 3px; flex: 1 1 0; max-width: 140px; min-height: 52px;
     border-radius: var(--radius-md); color: var(--color-muted); text-decoration: none; font-weight: 600; font-size: 0.75rem;
+    transition: color var(--fast) var(--ease);
   }
+  .tabbar svg { transition: stroke-width var(--fast) var(--ease), transform var(--fast) var(--ease); }
+  .tabbar a:active svg { transform: scale(0.92); }
   .tabbar a[aria-current='page'] { color: var(--color-ink); }
   .tabbar a[aria-current='page'] svg { stroke-width: 2.4; }
   .has-tabbar .foot { padding-bottom: calc(88px + var(--safe-bottom)); }
@@ -329,7 +349,7 @@ body.busy::before { opacity: 1; transition-delay: 0.3s; animation: busy 1.1s lin
   min-height: 48px; padding: 0 20px; border: 0; border-radius: var(--radius-pill);
   font-weight: 650; font-size: 1rem; letter-spacing: -0.006em; text-decoration: none; white-space: nowrap;
   cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: manipulation;
-  transition: background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease), opacity var(--base) var(--ease);
 }
 .btn:active { transform: scale(0.97); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
@@ -412,7 +432,9 @@ body.busy::before { opacity: 1; transition-delay: 0.3s; animation: busy 1.1s lin
   display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px 0 12px;
   border: 0; border-radius: var(--radius-pill); background: var(--color-card); box-shadow: inset 0 0 0 1.5px var(--color-rule-mid);
   font-weight: 600; font-size: 1rem; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), transform var(--fast) var(--ease);
 }
+.chip:active { transform: scale(0.97); }
 .chip-plain { padding: 0 14px; background: var(--color-well); box-shadow: none; font-size: 0.9375rem; }
 .chip[aria-pressed='true'] { background: var(--color-ink); color: var(--color-on-ink); box-shadow: none; }
 .chip[aria-pressed='true'] .muted { color: inherit; opacity: 0.7; }
@@ -551,6 +573,9 @@ body.busy::before { opacity: 1; transition-delay: 0.3s; animation: busy 1.1s lin
 .sermon-makes .chip { padding: 0 16px 0 10px; background: none; box-shadow: none; color: var(--color-muted); font-size: 0.9375rem; }
 .sermon-makes .chip[aria-pressed='true'] { background: none; color: var(--color-ink); }
 .sermon-makes .chip[aria-pressed='true'] .box { background: var(--color-ink); color: var(--color-on-ink); }
+.sermon-makes .box { transition: background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.sermon-makes .box svg { transition: opacity var(--fast) var(--ease), transform var(--base) var(--ease-enter); }
+.sermon-makes .chip[aria-pressed='false'] .box svg { opacity: 0; transform: scale(0.6); }
 
 /* Before the first one, the field is the page. */
 @media (min-width: 48rem) {
@@ -598,6 +623,7 @@ body.busy::before { opacity: 1; transition-delay: 0.3s; animation: busy 1.1s lin
 .clip-pic video.on { opacity: 1; }
 .clip-time { position: absolute; z-index: 1; right: 8px; bottom: 8px; padding: 2px 7px; border-radius: 999px; background: oklch(0% 0 0 / 0.6); color: oklch(100% 0 0); font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .clip-name { padding: 0 2px; font-size: 0.9375rem; font-weight: 600; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.clip-pic { transition: transform var(--fast) var(--ease); }
 .clip:active .clip-pic { transform: scale(0.985); }
 .clip:focus-visible { outline: 2px solid var(--color-pick); outline-offset: 4px; }
 
@@ -679,6 +705,8 @@ body.busy::before { opacity: 1; transition-delay: 0.3s; animation: busy 1.1s lin
 
 /* ---------- Saying what should change ---------- */
 
+.composer { transition: opacity var(--base) var(--ease-enter), transform var(--base) var(--ease-enter); }
+@starting-style { .composer { opacity: 0; transform: translateY(8px); } }
 .composer { display: grid; gap: 14px; padding: 18px; border-radius: var(--radius-xl); background: var(--color-well); scroll-margin: 80px 0 24px; }
 .composer .textarea, .composer .btn-quiet { background: var(--color-card); }
 .where { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -801,7 +829,10 @@ dialog.lightbox {
   padding: var(--safe-top) 0 var(--safe-bottom);
   background: var(--color-stage); color: var(--color-ink); overflow-y: auto; overscroll-behavior: contain;
 }
-dialog.lightbox[open] { animation: none; display: flex; flex-direction: column; }
+dialog.lightbox:is([open], [data-leaving]) { display: flex; flex-direction: column; }
+/* The photo comes up on its own dark, never through the photos under it. */
+dialog.lightbox[open], dialog.lightbox[open]::backdrop { animation: none; }
+dialog.lightbox[data-leaving] { animation-name: fade-away; }
 dialog.lightbox::backdrop { background: var(--color-stage); }
 .lb-top { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; padding: 0 16px 0 6px; }
 .lb-close { color: var(--color-ink); }
@@ -833,7 +864,7 @@ dialog.lightbox::backdrop { background: var(--color-stage); }
 .lb-panel .answer-out[aria-pressed='true'] { background: var(--out); }
 @media (min-width: 48rem) { .lb-panel { max-width: 460px; padding-bottom: 20px; } }
 @media (min-width: 62rem) {
-  dialog.lightbox:has(.composer:not([hidden]), .note)[open] { display: grid; grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
+  dialog.lightbox:has(.composer:not([hidden]), .note):is([open], [data-leaving]) { display: grid; grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
   .lightbox:has(.composer:not([hidden]), .note) :is(.lb-top, .lb-stage, .lb-strip) { grid-column: 1; min-height: 0; }
   .lightbox:has(.composer:not([hidden]), .note) .lb-top { min-height: 56px; }
   .lightbox:has(.composer:not([hidden]), .note) .lb-panel { grid-column: 2; grid-row: 1 / -1; overflow-y: auto; margin: 0; padding: 20px; background: var(--color-paper); border-left: 1px solid var(--color-rule); }
@@ -936,9 +967,12 @@ dialog.lightbox::backdrop { background: var(--color-stage); }
 @media (hover: hover) and (pointer: fine) { .filters button:hover { color: var(--color-ink); } }
 .drop-overlay {
   position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; pointer-events: none;
+  transition: opacity 140ms var(--ease), display 140ms allow-discrete;
   background: color-mix(in oklch, var(--color-paper) 88%, transparent);
   outline: 3px dashed var(--color-ink); outline-offset: -18px;
 }
+.drop-overlay[hidden] { opacity: 0; }
+@starting-style { .drop-overlay:not([hidden]) { opacity: 0; } }
 .drop-overlay > div { display: grid; justify-items: center; gap: 12px; font-weight: 700; font-size: 1.375rem; }
 .drop-overlay svg { width: 40px; height: 40px; }
 .rbar-dock { display: none; }
@@ -977,9 +1011,15 @@ dialog.lightbox::backdrop { background: var(--color-stage); }
   width: max-content; min-width: 240px; max-width: min(340px, calc(100vw - 2 * var(--gutter))); max-height: calc(100dvh - 160px); padding: 6px;
   overflow-y: auto; overscroll-behavior: contain;
   border-radius: var(--radius-lg); background: var(--color-card); box-shadow: var(--shadow-float), 0 0 0 1px var(--color-rule);
+  transform-origin: 100% 0; transition: opacity 150ms var(--ease-enter), transform 150ms var(--ease-enter), display 150ms allow-discrete;
 }
-.menu-list.menu-start { right: auto; left: 0; }
-.menu-list.menu-up { top: auto; bottom: calc(100% + 6px); }
+.menu-list.menu-start { right: auto; left: 0; transform-origin: 0 0; }
+.menu-list.menu-up { top: auto; bottom: calc(100% + 6px); transform-origin: 100% 100%; }
+.menu-list.menu-start.menu-up { transform-origin: 0 100%; }
+/* It grows out of its button, and goes quicker than it came. */
+.menu-list[hidden] { opacity: 0; transform: scale(0.98); transition-duration: 100ms; pointer-events: none; }
+@starting-style { .menu-list:not([hidden]) { opacity: 0; transform: scale(0.95); } }
+.menu-list[data-still] { transition: none; }
 .menu-list button {
   display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 12px; border: 0; border-radius: 10px;
   background: transparent; color: var(--color-ink); font: inherit; font-weight: 600; font-size: 1rem; text-align: left; cursor: pointer;
@@ -1056,6 +1096,14 @@ dialog {
 }
 dialog::backdrop { background: oklch(10% 0 0 / 0.5); }
 dialog[open] { animation: rise var(--base) var(--ease-enter); }
+dialog[open]::backdrop { animation: fade var(--base) var(--ease); }
+/* Shut, and on its way out (ui.js, shut). */
+dialog[data-leaving] { animation: sink 140ms var(--ease-enter) forwards; pointer-events: none; }
+dialog[data-leaving]::backdrop { animation: fade-away 140ms var(--ease) forwards; }
+@keyframes fade-away { to { opacity: 0; } }
+@keyframes sink { to { transform: translateY(8px); opacity: 0; } }
+@keyframes sheet { from { transform: translateY(100%); } }
+@keyframes sheet-away { to { transform: translateY(100%); } }
 @keyframes rise { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
 .dialog-body { display: grid; gap: 20px; padding: 24px; }
 .dialog-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
@@ -1063,6 +1111,9 @@ dialog.wide { width: min(920px, calc(100vw - 24px)); }
 /* On a phone a dialog comes up from the bottom, where the thumb is. */
 @media (max-width: 34rem) {
   dialog:not(.lightbox) { width: 100vw; max-width: none; margin: auto 0 0; border-radius: var(--radius-2xl) var(--radius-2xl) 0 0; }
+  dialog:not(.lightbox)[open] { animation: sheet var(--sheet) var(--ease-enter); }
+  dialog:not(.lightbox)[data-leaving] { animation: sheet-away var(--base) var(--ease); animation-fill-mode: forwards; }
+  dialog:not(.lightbox)[data-leaving]::backdrop { animation-duration: var(--base); }
   .dialog-body { padding: 24px 20px calc(20px + var(--safe-bottom)); }
   .dialog-actions .btn { flex: 1 1 auto; }
 }
@@ -1240,8 +1291,11 @@ dialog:has(.dupe-sheet) .dialog-body { max-height: calc(100dvh - 24px); grid-tem
 /* Beside a sidebar, in the corner, clear of the page's own buttons. */
 @media (min-width: 48rem) { body.has-side:not(:has(dialog[open])) .toasts { left: var(--side); justify-items: end; padding: 0 var(--gutter); } }
 /* At the top where the bottom is taken: a pastor's Send and answers, and a dialog's buttons. */
-body[data-on='review'] .toasts, body:has(dialog[open]) .toasts { inset: calc(68px + var(--safe-top)) 0 auto; }
-.toast { display: inline-flex; align-items: center; gap: 10px; max-width: 520px; padding: 14px 20px; border-radius: var(--radius-xl); background: var(--color-ink); color: var(--color-on-ink); font-weight: 600; box-shadow: var(--shadow-float); animation: rise var(--base) var(--ease-enter); }
+body[data-on='review'] .toasts, body:has(dialog[open]) .toasts { --from: -10px; inset: calc(68px + var(--safe-top)) 0 auto; }
+.toast { display: inline-flex; align-items: center; gap: 10px; max-width: 520px; padding: 14px 20px; border-radius: var(--radius-xl); background: var(--color-ink); color: var(--color-on-ink); font-weight: 600; box-shadow: var(--shadow-float); transition: opacity 180ms var(--ease-enter), transform 180ms var(--ease-enter); }
+/* In from the nearest edge, and out the same way. */
+.toast[data-leaving] { opacity: 0; transform: translateY(var(--from, 10px)); }
+@starting-style { .toast { opacity: 0; transform: translateY(var(--from, 10px)); } }
 .toast svg { flex: none; }
 .toast.bad { background: var(--out); color: #fff; }
 
@@ -1336,6 +1390,9 @@ body:has(.welcome) > .foot { display: none; }
   .sermon-add { min-height: 56px; padding: 0 5px 0 18px; }
   .sermon-add .btn-primary { padding: 0 16px; }
   .sermon-add:not(:has(.btn-primary:disabled)) .btn-icon, .sermon-add .btn-primary:disabled { display: none; }
+  /* One takes the other's place as the link goes in. */
+  .sermon-add .btn { transform-origin: 100% 50%; transition-duration: var(--fast), var(--fast), var(--base), var(--base); transition-timing-function: var(--ease-enter); }
+  @starting-style { .sermon-add .btn { opacity: 0; transform: scale(0.94); } }
   .sermons { gap: 28px; }
   .sermon { gap: 12px; }
   .sermon-head { gap: 14px; }
@@ -1359,8 +1416,14 @@ body:has(.welcome) > .foot { display: none; }
   .person-actions > .btn-small svg { display: none; }
 }
 
+/* Less motion: nothing travels or grows. What would have moved into place fades there instead. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
+  :is(dialog[open], .step-page), dialog[open]::backdrop { animation: fade 160ms linear !important; }
+  [data-enter] { animation: page 160ms linear !important; }
+  :is(dialog, dialog.lightbox)[data-leaving], dialog[data-leaving]::backdrop { animation: fade-away 120ms linear forwards !important; }
+  [data-enter] > * { animation: none !important; }
+  .toast, .menu-list { transform: none !important; transition: opacity 120ms linear !important; }
 }
 
 /* On a phone the bars are plain. Blurring what passes under them is work the phone redoes every frame, and with a

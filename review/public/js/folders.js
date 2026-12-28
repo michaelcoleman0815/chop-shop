@@ -2,7 +2,7 @@
 // kept (Google Drive, mostly). Everyone signed in can open them or copy the links to send on; the media team adds,
 // changes and removes them. Only the links live here: what's in the folders, and who can open them, stays in Drive.
 
-import { h, icon, api, toast, problem, dialog, confirmBox, copy, fill, menu } from './ui.js'
+import { h, icon, api, toast, problem, dialog, confirmBox, copy, fill, menu, shift, fold } from './ui.js'
 import { filingRow, backFromGoogle } from './filing.js'
 
 const PLACES = [[/(^|\.)google\.com$/, 'Google Drive'], [/(^|\.)dropbox\.com$/, 'Dropbox'], [/(^|\.)icloud\.com$/, 'iCloud'], [/(^|\.)(1drv\.ms|sharepoint\.com|live\.com)$/, 'OneDrive']]
@@ -47,7 +47,7 @@ async function sendAll(app, folders) {
 }
 
 export function folderList(folders, { edit = null, remove = null, side = false } = {}) {
-  return h('ul', { class: `folders${side ? ' folders-side' : ''}` }, folders.map((f) => h('li', { class: 'folder' },
+  return h('ul', { class: `folders${side ? ' folders-side' : ''}` }, folders.map((f) => h('li', { class: 'folder', dataset: { key: f.id } },
     h('a', { class: 'folder-open', href: f.url, target: '_blank', rel: 'noopener noreferrer' },
       h('span', { class: `folder-mark is-${kindOfFolder(f.name)}`, 'aria-hidden': 'true' }, icon(kindOfFolder(f.name), 24)),
       h('span', { class: 'folder-words' },
@@ -122,13 +122,19 @@ export async function foldersPage(app) {
     if (!(await confirmBox(`Take ${f.name} off this page?`, 'Only the link goes. The folder and everything in it stay where they are.', 'Take it off', { danger: true }))) return
     try {
       await api.del(`/api/folders/${f.id}`)
+      if (window.matchMedia?.('(max-width: 47.99rem)').matches) await fold(root.querySelector(`[data-key="${f.id}"]`))
       await reload()
     } catch (error) {
       problem(error)
     }
   }
 
-  function render() {
+  const keyed = (el, key) => {
+    if (el) el.dataset.key = key
+    return el
+  }
+  const render = () => shift(root, redraw)
+  function redraw() {
     fill(root,
       h('div', { class: 'page-head' },
         h('h1', null, 'Folders'),
@@ -143,11 +149,11 @@ export async function foldersPage(app) {
             : `When ${app.team} adds a folder, it shows here.`),
           team ? h('button', { type: 'button', class: 'btn btn-primary', onclick: add }, icon('plus', 20), 'Add a folder') : null),
       // When someone asks for them: every link in one message.
-      folders.length > 1 ? h('button', { type: 'button', class: 'btn btn-quiet folders-send', onclick: () => sendAll(app, folders) }, icon('share', 20), 'Send all the links') : null,
-      team ? filingRow(app, async () => {
+      folders.length > 1 ? h('button', { type: 'button', class: 'btn btn-quiet folders-send', dataset: { key: 'send' }, onclick: () => sendAll(app, folders) }, icon('share', 20), 'Send all the links') : null,
+      team ? keyed(filingRow(app, async () => {
         app.filing = (await api.get('/api/me')).filing
         render()
-      }) : null)
+      }), 'filing') : null)
   }
   render()
   return root

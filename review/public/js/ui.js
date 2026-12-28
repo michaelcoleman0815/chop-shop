@@ -225,6 +225,73 @@ export const api = {
 export const fileUrl = (versionId, which = 'original', download = false) =>
   `/api/files/${encodeURIComponent(versionId)}/${which}${download ? '?download=1' : ''}`
 
+// ---------- Moving things ----------
+
+// What script moves, on the same curves as app.css. Nothing travels far or bounces, and with Reduce Motion on things
+// only fade.
+const still = window.matchMedia('(prefers-reduced-motion: reduce)')
+const ENTER = 'cubic-bezier(0.22, 1, 0.36, 1)'
+const MOVE = 'cubic-bezier(0.2, 0, 0, 1)'
+
+// Something that wasn't there a moment ago fades in, from a little way off if it says so.
+export function arrive(el, { x = 0, y = 0, scale = 1, ms = 200, pseudoElement } = {}) {
+  if (!el?.animate || document.hidden) return
+  const frames = { opacity: [0, 1] }
+  if (!still.matches && (x || y || scale !== 1)) frames.transform = [`translate(${x}px, ${y}px) scale(${scale})`, 'none']
+  el.animate(frames, { duration: ms, easing: ENTER, pseudoElement })
+}
+
+// Makes a change to a list and lets it settle: whatever is still there slides from where it was to where it is, and
+// what's new fades in. Things are told apart by data-key, so drawing the list again from nothing works too.
+export function shift(root, change) {
+  const keyed = () => [...root.querySelectorAll('[data-key]')]
+  const before = root.isConnected && !document.hidden ? new Map(keyed().map((el) => [el.dataset.key, el.getBoundingClientRect()])) : null
+  change()
+  if (!before) return
+  for (const el of keyed()) {
+    for (const going of el.getAnimations()) if (going.id === 'shift') going.cancel()
+    const was = before.get(el.dataset.key)
+    const now = el.getBoundingClientRect()
+    if (!now.height) continue
+    if (!was?.height) arrive(el, { y: 8, ms: 240 })
+    else if (!still.matches && Math.hypot(was.left - now.left, was.top - now.top) > 1) {
+      el.animate({ transform: [`translate(${was.left - now.left}px, ${was.top - now.top}px)`, 'none'] }, { id: 'shift', duration: 280, easing: MOVE })
+    }
+  }
+}
+
+// A row going from a list drawn as one card: it closes up, and the card with it.
+export async function fold(el) {
+  if (!el?.animate || document.hidden) return
+  el.style.setProperty('overflow', 'hidden')
+  const frames = still.matches ? { opacity: [1, 0] } : { height: [`${el.offsetHeight}px`, '0px'], opacity: [1, 0] }
+  await el.animate(frames, { duration: 220, easing: MOVE, fill: 'forwards' }).finished.catch(() => {})
+}
+
+// A picture that took a moment to come fades in; one the browser already had is just there.
+export function softly(img, behind = null) {
+  const asked = performance.now()
+  img.addEventListener('load', () => {
+    if (performance.now() - asked < 80) return
+    arrive(img, { ms: 240 })
+    if (behind) arrive(behind, { ms: 240, pseudoElement: '::before' })
+  }, { once: true })
+  return img
+}
+
+// Closes a dialog. It's shut at once, so the page under it is in use again straight away; what's still on screen for a
+// moment is only its picture going back the way it came (app.css, data-leaving).
+export function shut(el) {
+  if (el.open) el.close()
+  if (!el.isConnected || !el.showPopover || document.hidden || 'leaving' in el.dataset) return el.remove()
+  el.dataset.leaving = ''
+  el.inert = true
+  el.popover = 'manual'
+  el.showPopover()
+  el.addEventListener('animationend', (event) => event.target === el && el.remove())
+  setTimeout(() => el.remove(), 500)
+}
+
 // ---------- A menu from a button ----------
 
 // The less frequent actions, behind one button: `items()` is read each time it opens, so it's always current.
@@ -275,7 +342,9 @@ export function menu(label, items, { face = '', name = '' } = {}) {
       }
     }, item.icon ? icon(item.icon, 18) : null, item.label)
   }
-  button.addEventListener('click', () => {
+  button.addEventListener('click', (event) => {
+    // Opened from the keyboard, it's just there.
+    list.toggleAttribute('data-still', !event.detail)
     if (!list.hidden) return close()
     fill(list, ...items().map(build))
     list.classList.remove('menu-start', 'menu-up')
@@ -347,14 +416,19 @@ export function toast(message, { bad = false, ms = 3200 } = {}) {
   }
   // Over an open dialog or a full-screen photo too: opened again, it goes on top of whatever opened since.
   if (toastRoot.showPopover) {
-    if (toastRoot.matches(':popover-open')) toastRoot.hidePopover()
-    toastRoot.showPopover()
+    const open = toastRoot.matches(':popover-open')
+    const under = open && document.querySelector('dialog:is([open], [data-leaving])')
+    if (under) toastRoot.hidePopover()
+    if (under || !open) toastRoot.showPopover()
   }
   const el = h('div', { class: `toast${bad ? ' bad' : ''}` }, bad ? null : icon('check', 20), message)
   // Something that worked clears what went wrong before it.
   if (!bad) toastRoot.querySelectorAll('.bad').forEach((old) => old.remove())
   toastRoot.append(el)
-  setTimeout(() => el.remove(), bad ? ms + 2000 : ms)
+  setTimeout(() => {
+    el.dataset.leaving = ''
+    setTimeout(() => el.remove(), 180)
+  }, bad ? ms + 2000 : ms)
 }
 
 export function problem(error) {
@@ -367,8 +441,7 @@ export function dialog(title, content, { actions = [], wide = false } = {}) {
     const heading = h('h2', { id: `d-${Math.random().toString(36).slice(2)}` }, title)
     const el = h('dialog', { 'aria-labelledby': heading.id, class: wide ? 'wide' : '' })
     const close = (value) => {
-      if (el.open) el.close()
-      el.remove()
+      shut(el)
       resolve(value)
     }
     const buttons = actions.map((a) => h('button', {

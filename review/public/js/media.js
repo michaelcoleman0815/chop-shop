@@ -2,7 +2,7 @@
 // Tapping a photo zooms in where it was tapped, and dragging moves around it; tapping again zooms out. Showing a
 // spot is never a tap on the picture by accident: "Show the spot" lays a layer over it that takes one tap.
 
-import { h, icon, fileUrl, size, clock, fill } from './ui.js'
+import { h, icon, fileUrl, size, clock, fill, softly } from './ui.js'
 
 export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } = {}) {
   const v = item.current ? item.current : item
@@ -242,7 +242,7 @@ function zoomable(frame, img) {
 
 // A small picture for lists: the thumbnail made at upload, or an icon when there isn't one.
 export function thumb(version, kind, alt = '') {
-  if (version?.thumb) return h('img', { src: fileUrl(version.id, 'thumb'), alt, loading: 'lazy', decoding: 'async' })
+  if (version?.thumb) return softly(h('img', { src: fileUrl(version.id, 'thumb'), alt, loading: 'lazy', decoding: 'async' }))
   return icon(kind === 'video' ? 'video' : kind === 'photo' ? 'image' : 'file', 32)
 }
 
@@ -259,6 +259,7 @@ export function whole(src, { small = src, onerror = null } = {}) {
     }
   })
   const box = h('span', { class: 'whole', style: { '--pic': `url("${small}")` } }, img)
+  softly(img, small === src ? box : null)
   return box
 }
 
@@ -298,7 +299,7 @@ export function mosaic(versionIds = []) {
   const n = Math.min(4, versionIds.length)
   if (!n) return h('div', { class: 'mosaic empty', 'aria-hidden': 'true' }, icon('image', 28))
   return h('div', { class: `mosaic${n === 1 ? ' one' : n === 3 ? ' three' : ''}`, 'aria-hidden': 'true' },
-    versionIds.slice(0, n).map((vid) => h('img', { src: fileUrl(vid, 'thumb'), alt: '', loading: 'lazy', decoding: 'async' })))
+    versionIds.slice(0, n).map((vid) => softly(h('img', { src: fileUrl(vid, 'thumb'), alt: '', loading: 'lazy', decoding: 'async' }))))
 }
 
 export const atWords = (t) => (t === null || t === undefined ? '' : `at ${clock(t)}`)
