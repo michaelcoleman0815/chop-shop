@@ -1171,7 +1171,6 @@ test('a link to what’s approved opens only that, with no sign-in, until it’s
     // Nothing to give out yet, nobody but the team gives it out, and a short key isn't one.
     assert.equal((await lead.api('POST', path, { json: { key } })).status, 409)
     for (const b of people) await say(b, both, 'approved')
-    await say(dave, one, 'approved')
     await say(dave, change, 'approved')
     await say(ruth, change, 'changes')
     assert.equal((await dave.api('POST', path, { json: { key } })).status, 403)
@@ -1184,7 +1183,7 @@ test('a link to what’s approved opens only that, with no sign-in, until it’s
     // The key itself isn't kept.
     assert.ok(!JSON.stringify((await env.DB.prepare('SELECT * FROM shares').all()).results).includes(key))
 
-    // Someone with no sign-in sees the one everybody approved, and nothing about who or what was said.
+    // Someone with no sign-in sees the approved one, and nothing about who or what was said.
     const editor = browser(env)
     const seen = await editor.api('GET', `/api/shared/${key}`)
     assert.equal(seen.title, 'Baptism')
@@ -1202,8 +1201,8 @@ test('a link to what’s approved opens only that, with no sign-in, until it’s
     assert.equal((await editor.call('GET', `/api/requests/${r.id}`)).status, 401)
     assert.equal((await editor.call('GET', `/api/files/${both}/original`)).status, 401)
 
-    // It follows the answers: one more approved comes in, and one somebody goes back on goes.
-    await say(ruth, one, 'approved')
+    // It follows the answers: one more approved comes in, without waiting for everyone, and one somebody goes back on goes.
+    await say(dave, one, 'approved')
     assert.deepEqual((await editor.api('GET', `/api/shared/${key}`)).items.map((i) => i.current.id), [both, one])
     await say(dave, both, 'changes')
     assert.deepEqual((await editor.api('GET', `/api/shared/${key}`)).items.map((i) => i.current.id), [one])

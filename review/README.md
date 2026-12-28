@@ -30,8 +30,8 @@ out, and approve them.
   is still set in Drive (*Share → Anyone with the link*). Link to a folder that stays (the one each Sunday's folder goes
   inside) and the link never needs sending again.
 - **Share** on a review gives out a link to what's approved, for someone who doesn't sign in: whoever edits the photos.
-  A phone opens its own Share sheet, a computer copies the link. It shows only what everyone asked has approved, as it
-  stands when it's opened, with **Download all** for the originals, and nothing about who was asked or what they said.
+  A phone opens its own Share sheet, a computer copies the link. It shows what's been approved so far, by anyone
+  asked, and nothing that somebody turned down or wants changed, as it stands when it's opened, with **Download all** for the originals, and nothing about who was asked or what they said.
   **Stop sharing it** in the review's menu turns its links off, and they go when the review does, or when whoever gave
   them out leaves the media team. Putting a review away leaves them working.
 - **Approved photos file themselves in Google Drive**, once it's connected (below): when the last pastor sends their

@@ -1591,13 +1591,14 @@ function serveVersion(request, env, url, v, which, keep) {
 
 // ---------- What's approved, for someone who doesn't sign in ----------
 
-// The newest version of everything in a review that everyone asked has approved, with no one against it: the same ones
-// its Approved tab shows, and the only ones a link given out ever opens. Someone changing their mind takes theirs out.
+// The newest version of everything in a review that someone asked has approved, with no one against it: the only ones a
+// link given out ever opens. It doesn't wait for everyone, since whoever edits the photos can start on what there is; the
+// rest join as they're approved, and one somebody turns down or wants changed goes.
 const ASKED = 'SELECT rv.person_id FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL WHERE rv.request_id = i.request_id'
 const approved = (also = '') => `FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT} ${also}
-  WHERE i.request_id = ? AND EXISTS (${ASKED})
+  WHERE i.request_id = ?
   AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.verdict != 'approved')
-  AND NOT EXISTS (${ASKED} AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.person_id = rv.person_id))`
+  AND EXISTS (${ASKED} AND EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.person_id = rv.person_id AND d.verdict = 'approved'))`
 const MOST_SHARES = 50
 
 // The page makes the key itself, so it can hand the link to the phone's Share sheet the moment the button is pressed;

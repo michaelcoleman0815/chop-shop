@@ -1024,8 +1024,9 @@ export async function teamRequest(app, id) {
   // Everything showing, whatever's picked to look at.
   const getWords = h('span')
   const get = h('button', { type: 'button', class: 'btn btn-quiet hero-get', onclick: () => save(groupsOf()[show]) }, icon('download', 20), getWords)
-  // The approved ones, for someone who isn't on the page: whoever edits the photos.
-  const give = h('button', { type: 'button', class: 'btn btn-quiet hero-share', 'aria-label': 'Share what’s approved', title: 'Share what’s approved', onclick: () => share(app, data.request) }, icon('share', 20), h('span', null, 'Share'))
+  // The approved ones, for someone who isn't on the page: whoever edits the photos. Always there once it's sent.
+  const giveWords = h('span')
+  const give = h('button', { type: 'button', class: 'btn btn-quiet hero-share', title: 'Share what’s approved', onclick: () => (givable().length ? share(app, data.request) : toast('Nothing here is approved yet.', { bad: true })) }, icon('share', 20), giveWords)
   const acts = h('div', { class: 'acts' })
   const say = h('div', { class: 'hero-say' })
   const hero = h('header', { class: 'hero' }, heroPic, say)
@@ -1050,7 +1051,10 @@ export async function teamRequest(app, id) {
     const cleared = groupsOf().fine.length
     // Beside a button that already downloads the approved ones, it says it's all of them.
     const taking = cleared > 0 && action.step?.icon === 'download'
-    give.hidden = !cleared
+    const giving = givable().length
+    give.hidden = !data.request.sentAt
+    giveWords.textContent = giving ? `Share ${giving}` : 'Share'
+    give.setAttribute('aria-label', giving ? `Share the ${giving} approved` : 'Share what’s approved')
     get.hidden = !list.length || (taking && show === 'all' && cleared === list.length)
     getWords.textContent = show !== 'all' ? `Download ${list.length}` : taking ? `Download all ${list.length}` : 'Download'
   }
@@ -1362,6 +1366,9 @@ export async function teamRequest(app, id) {
     for (const item of data.items) groups[groupOf(item, data.reviewers)].push(item)
     return groups
   }
+  // What a link given out opens (server/app.js): approved by someone asked, with no one against it.
+  const givable = () => data.items.filter((i) => ['fine', 'some'].includes(standing(i, data.reviewers)) &&
+    data.reviewers.some((p) => i.current.decisions.some((d) => d.by === p.id && d.verdict === 'approved')))
   const showQuery = () => (show !== 'all' ? `?show=${show}` : '')
 
   // The whole photo and nothing else: what's been said is a sign on its corner, and a clip has its length.

@@ -1018,8 +1018,7 @@ audio { width: 100%; min-width: 0; height: 44px; }
   .hero .acts > :is(.rbar-action, .act:not(.act-full)):not(:empty, [hidden]) { flex: 1 1 auto; }
   .hero .acts > :is(.rbar-action, .act) .btn { width: 100%; }
   .hero-get { display: none; }
-  .hero-share { flex: none; width: 52px; padding: 0; }
-  .hero-share span { display: none; }
+  .hero .acts > .hero-share { flex: 0 0 auto; padding: 0 18px; }
   .shared-page .hero .acts > .btn { flex: 1 1 auto; }
   /* Over the picture here, so on a ground of its own, as the way back is. */
   .shared-from { top: calc(14px + var(--safe-top)); left: 14px; min-height: 44px; padding: 0 17px 0 13px; border-radius: var(--radius-pill); background: #0007; color: #fff; font-size: 1rem; }
@@ -1061,6 +1060,10 @@ audio { width: 100%; min-width: 0; height: 44px; }
   .clip .tick svg { width: 16px; height: 16px; }
   .clip > .sign { left: 7px; bottom: 7px; }
   .clip .time { right: 8px; bottom: 7px; font-size: 0.875rem; }
+}
+@media (max-width: 379px) {
+  .hero .acts > .hero-share, .hero .acts > :is(.rbar-action, .act) .btn { padding: 0 13px; }
+  .hero .acts > .rbar-action .btn svg { display: none; }
 }
 
 /* A menu from a button: the less frequent actions. */
