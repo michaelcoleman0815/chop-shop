@@ -70,7 +70,6 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
     let copy = Boolean(v.phone)
     const video = h('video', {
       src: fileUrl(v.id, copy ? 'phone' : 'original'),
-      controls: true,
       playsinline: true,
       preload: 'metadata',
       poster: v.view ? fileUrl(v.id, 'view') : null,
@@ -93,7 +92,7 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
     video.setAttribute('playsinline', '')
     video.setAttribute('aria-label', v.name)
     media = video
-    frame.append(video)
+    frame.append(video, playBar(video, frame, v.duration))
     stage.append(frame)
   } else {
     stage.append(h('div', { class: 'file-card' },
@@ -191,6 +190,67 @@ export function viewer(item, { onPoint = null, onPin = null, maxHeight = 0.62 } 
   }
 }
 
+// A video's own bar along its foot: play, where it is, how long it is, and full screen. A tap on the video itself plays or
+// stops it. While it plays the bar gets out of the way of the picture (and of a clip's captions) until the pointer moves.
+function playBar(video, frame, length) {
+  const symbol = h('span', { class: 'ctl-symbol' }, icon('play', 24))
+  const play = h('button', { type: 'button', class: 'ctl-play', 'aria-label': 'Play', onclick: () => toggle() }, symbol)
+  const place = h('input', { type: 'range', class: 'ctl-place', min: '0', max: '1000', step: '1', value: '0', 'aria-label': 'Where it is', oninput: () => {
+    const all = whole()
+    if (all) video.currentTime = (place.value / 1000) * all
+    draw()
+  } })
+  const time = h('span', { class: 'ctl-time' })
+  const sound = h('button', { type: 'button', class: 'ctl-sound', 'aria-label': 'Sound off', onclick: () => (video.muted = !video.muted) }, icon('sound', 22))
+  const full = h('button', { type: 'button', class: 'ctl-full', 'aria-label': 'Full screen', onclick: () => {
+    if (document.fullscreenElement) document.exitFullscreen()
+    else if (frame.requestFullscreen) frame.requestFullscreen().catch(() => {})
+    // An iPhone only puts the video itself full screen, with its own controls.
+    else video.webkitEnterFullscreen?.()
+  } }, icon('full', 21))
+  const bar = h('div', { class: 'ctl' }, play, place, time, sound, full)
+  const whole = () => (Number.isFinite(video.duration) && video.duration) || length || 0
+  const toggle = () => (video.paused ? video.play().catch(() => {}) : video.pause())
+  let going = 0
+  let hush = 0
+  function draw() {
+    const all = whole()
+    const part = all ? Math.min(1, video.currentTime / all) : 0
+    place.style.setProperty('--part', `${part * 100}%`)
+    if (document.activeElement !== place || !video.paused) place.value = String(Math.round(part * 1000))
+    place.setAttribute('aria-valuetext', clock(video.currentTime))
+    const words = video.currentTime > 0.05 ? `${clock(video.currentTime)} / ${clock(all)}` : clock(all)
+    if (time.textContent !== words) time.textContent = words
+  }
+  const run = () => {
+    draw()
+    going = video.paused || !frame.isConnected ? 0 : requestAnimationFrame(run)
+  }
+  const wake = () => {
+    clearTimeout(hush)
+    delete frame.dataset.quiet
+    if (!video.paused) hush = setTimeout(() => !bar.querySelector(':focus-visible') && (frame.dataset.quiet = '1'), 1600)
+  }
+  const turned = () => {
+    fill(symbol, icon(video.paused ? 'play' : 'pause', 24))
+    play.setAttribute('aria-label', video.paused ? 'Play' : 'Pause')
+    frame.dataset.playing = video.paused ? '' : '1'
+    if (!video.paused && !going) run()
+    wake()
+  }
+  for (const type of ['play', 'pause', 'ended']) video.addEventListener(type, turned)
+  for (const type of ['loadedmetadata', 'seeked', 'durationchange']) video.addEventListener(type, draw)
+  video.addEventListener('volumechange', () => {
+    fill(sound, icon(video.muted ? 'mute' : 'sound', 22))
+    sound.setAttribute('aria-label', video.muted ? 'Sound on' : 'Sound off')
+  })
+  video.addEventListener('click', toggle)
+  frame.addEventListener('pointermove', wake)
+  bar.addEventListener('focusin', wake)
+  draw()
+  return bar
+}
+
 // Tap to zoom in at that spot (2.5 times), drag to look around, tap again to zoom out. Pinching still works too.
 function zoomable(frame, img) {
   const SCALE = 2.5
@@ -263,22 +323,45 @@ export function whole(src, { small = src, onerror = null } = {}) {
   return box
 }
 
-// A review's cover in a list, every picture in it whole: four photos from across it, or vertical clips side by side,
-// or its one picture. One on its own shows the screen-sized picture over its thumbnail, so it's sharp on a phone and
-// never blank.
-export function cover(versionIds = [], tall = false) {
-  if (!versionIds.length) return h('div', { class: 'cover empty-cover', 'aria-hidden': 'true' }, icon('image', 34))
-  const small = (vid) => fileUrl(vid, 'thumb')
-  const beside = tall && versionIds.length > 1 ? Math.min(3, versionIds.length) : 0
-  const pics = beside || versionIds.length >= 4
-    ? versionIds.slice(0, beside || 4).map((vid) => whole(beside ? fileUrl(vid, 'view') : small(vid), { small: small(vid) }))
-    : whole(fileUrl(versionIds[0], 'view'), {
-      small: small(versionIds[0]),
-      onerror: (event) => {
-        if (!event.target.src.endsWith('/thumb')) event.target.src = small(versionIds[0])
-      }
-    })
-  return h('div', { class: `cover${beside ? ` tall-${beside}` : Array.isArray(pics) ? ' of-4' : ''}`, 'aria-hidden': 'true' }, pics)
+// A review's cover in a list: its first picture, whole and in its own shape, or vertical clips side by side. The
+// screen-sized picture goes over its thumbnail, so it's sharp on a phone and never blank. `little` is the one in the
+// sidebar, which the thumbnail is enough for.
+export function cover(versionIds = [], tall = false, { shape: ratio = 0, little = false } = {}) {
+  if (!versionIds.length) return h('span', { class: 'cover empty-cover', 'aria-hidden': 'true' }, icon('image', little ? 20 : 34))
+  const pic = (vid) => whole(fileUrl(vid, little ? 'thumb' : 'view'), {
+    small: fileUrl(vid, 'thumb'),
+    onerror: (event) => {
+      if (!event.target.src.endsWith('/thumb')) event.target.src = fileUrl(vid, 'thumb')
+    }
+  })
+  const beside = tall ? Math.min(3, versionIds.length) : 1
+  return h('span', { class: `cover${beside > 1 ? ` tall-${beside}` : ''}`, style: !tall && ratio ? { '--shape': String(Math.min(2, Math.max(1.2, ratio))) } : null, 'aria-hidden': 'true' },
+    versionIds.slice(0, beside).map(pic))
+}
+
+// Where one photo or clip stands, as a small round sign on its corner: approved, approved by some of the people asked,
+// a change asked for, or turned down. A blue dot while nobody has answered.
+const SIGNS = { fine: ['yes', 'check'], some: ['part', 'check'], changes: ['wants', 'message'], out: ['no', 'x'] }
+export function sign(state, words = '') {
+  const said = words ? h('span', { class: 'visually-hidden' }, words) : null
+  if (!SIGNS[state]) return h('span', { class: 'sign wait', title: words || null }, said)
+  return h('span', { class: `sign ${SIGNS[state][0]}`, title: words || null }, icon(SIGNS[state][1], 15), said)
+}
+
+// A finger going left or right across the picture: on to the next, or back. A zoomed photo, showing a spot and a video's
+// own bar take the touch instead.
+export function swipes(el, view, step) {
+  let from = null
+  el.addEventListener('touchstart', (event) => {
+    from = event.touches.length > 1 || event.target.closest('.tap-layer, .zoomed, .ctl') ? null : { x: event.touches[0].clientX, y: event.touches[0].clientY }
+  }, { passive: true })
+  el.addEventListener('touchend', (event) => {
+    if (!from || view()?.zoomed()) return (from = null)
+    const dx = event.changedTouches[0].clientX - from.x
+    const dy = event.changedTouches[0].clientY - from.y
+    from = null
+    if (Math.abs(dx) > 60 && Math.abs(dy) < 60) step(dx < 0 ? 1 : -1)
+  })
 }
 
 // How wide a photo or video is for its height, for rows that show each one whole. Kept within reason, so one
@@ -292,14 +375,6 @@ export const shape = (version, kind) => {
 export function sameShape(items) {
   const all = items.map((i) => Number(shape(i.current, i.kind)))
   return all.length && Math.max(...all) / Math.min(...all) < 1.1 ? String(all[0]) : ''
-}
-
-// Up to four thumbnails, for a review in a list.
-export function mosaic(versionIds = []) {
-  const n = Math.min(4, versionIds.length)
-  if (!n) return h('div', { class: 'mosaic empty', 'aria-hidden': 'true' }, icon('image', 28))
-  return h('div', { class: `mosaic${n === 1 ? ' one' : n === 3 ? ' three' : ''}`, 'aria-hidden': 'true' },
-    versionIds.slice(0, n).map((vid) => softly(h('img', { src: fileUrl(vid, 'thumb'), alt: '', loading: 'lazy', decoding: 'async' }))))
 }
 
 export const atWords = (t) => (t === null || t === undefined ? '' : `at ${clock(t)}`)

@@ -120,8 +120,8 @@ try {
   await shot(team, '03-people')
 
   // A review with two photos and a video.
-  await team.getByRole('link', { name: 'Reviews' }).click()
-  await team.getByRole('button', { name: 'New review' }).click()
+  await team.getByRole('link', { name: 'Reviews', exact: true }).first().click()
+  await team.getByRole('button', { name: 'New review' }).first().click()
   await team.getByLabel('What this review is called').fill('Sunday, December 7')
   await shot(team, '04-review-new')
   await team.locator('#pick').setInputFiles([join(media, 'choir.jpg'), join(media, 'greeting-team.jpg'), join(media, 'welcome-video.mp4')])
@@ -166,17 +166,19 @@ try {
   await dave.goto(daveLink.replace(/^https?:\/\/[^/]+/, base))
   // Notifications first: nothing else until they're on, then straight on to the review.
   await dave.getByRole('heading', { name: 'Turn on notifications' }).waitFor()
-  assert.equal(await dave.getByText('Photo 1 of 3').count(), 0)
+  assert.equal(await dave.locator('.one-count').count(), 0)
   await shot(dave, '06a-pastor-notifications')
   await dave.getByRole('button', { name: 'Turn on notifications' }).click()
-  await dave.getByText('Photo 1 of 3').waitFor()
+  const at = (n, of = 3) => dave.locator('.one-count', { hasText: `${n} of ${of}` }).waitFor()
+  await at(1)
   assert.deepEqual(davePhone.inbox().map((m) => m.title), ['Notifications are on'])
   await dave.locator('.frame img').waitFor()
   await dave.waitForFunction(() => document.querySelector('.frame img')?.complete)
   await shot(dave, '06-pastor-first-photo')
 
+  // An answer goes on to the next one.
   await dave.getByRole('button', { name: 'Approve' }).click()
-  await dave.getByText('Photo 2 of 3').waitFor()
+  await at(2)
   await dave.waitForFunction(() => document.querySelector('.frame img')?.complete)
 
   // Tapping the photo only zooms in, and again zooms out: no answer, no spot.
@@ -187,67 +189,68 @@ try {
   await dave.locator('.frame:not(.zoomed)').waitFor()
   assert.equal(await dave.getByText('Spot shown').count(), 0)
 
-  // Needs changes asks what should change, and Done waits for an answer; Cancel puts it back.
-  await dave.getByRole('button', { name: 'Needs changes' }).click()
-  const done = dave.getByRole('button', { name: 'Save note', exact: true })
-  assert.equal(await done.isDisabled(), true)
-  // Moving on with nothing said doesn't quietly drop it: it says what's missing.
-  await dave.getByRole('button', { name: 'Next video' }).click()
-  await dave.getByText('Say what should change first, or tap Cancel.').waitFor()
-  await dave.getByText('Photo 2 of 3').waitFor()
-  await dave.getByRole('button', { name: 'Cancel' }).click()
-  assert.equal(await dave.getByRole('button', { name: 'Needs changes' }).getAttribute('aria-pressed'), 'false')
-  assert.equal(await dave.getByRole('textbox', { name: 'What should change?' }).isVisible(), false)
+  // Change asks what should change, and Send waits for an answer; closing it leaves no answer.
+  const change = dave.getByRole('button', { name: 'Change', exact: true })
+  const sheet = dave.locator('dialog.why')
+  const send = sheet.getByRole('button', { name: 'Send', exact: true })
+  await change.click()
+  await sheet.getByRole('heading', { name: 'What should change?' }).waitFor()
+  assert.equal(await send.isDisabled(), true)
+  await sheet.getByRole('button', { name: 'Close' }).click()
+  await sheet.waitFor({ state: 'detached' })
+  assert.equal(await change.getAttribute('aria-pressed'), 'false')
+  await at(2)
 
   // Then for real: show the spot, and say what should change.
-  await dave.getByRole('button', { name: 'Needs changes' }).click()
-  await dave.getByRole('button', { name: 'Show the spot' }).click()
-  await dave.getByText('Tap the spot').waitFor()
+  await change.click()
+  await sheet.getByRole('button', { name: 'Show the spot' }).click()
+  await dave.locator('.one-tap').getByText('Tap the spot').waitFor()
   const layer = await dave.locator('.tap-layer').boundingBox()
   await dave.locator('.tap-layer').click({ position: { x: layer.width * 0.7, y: layer.height * 0.3 } })
-  await dave.getByText('Spot shown').waitFor()
-  await dave.getByRole('textbox', { name: 'What should change?' }).fill('Please crop out the boy on the right, his family asked us not to post him.')
+  await sheet.getByText('Spot shown').waitFor()
+  await sheet.getByRole('textbox', { name: 'What should change?' }).fill('Please crop out the boy on the right, his family asked us not to post him.')
   await shot(dave, '07-pastor-marks-a-spot')
-  await done.click()
-  await dave.getByText('Your notes on this photo').waitFor()
-  assert.equal(await dave.getByRole('button', { name: 'Needs changes' }).getAttribute('aria-pressed'), 'true')
+  await send.click()
+  await at(3)
 
-  // A voice note too.
-  await dave.getByRole('button', { name: 'Add another note' }).click()
-  await dave.getByRole('button', { name: 'Record a voice note' }).click()
-  await dave.getByRole('button', { name: 'Stop' }).waitFor()
+  // Back to it, for a voice note too.
+  await dave.locator('.one-count').click()
+  await dave.getByRole('heading', { name: '1 to go' }).waitFor()
+  await dave.getByRole('link', { name: 'Photo 2: change asked for' }).click()
+  await dave.locator('.quote', { hasText: 'Please crop out the boy' }).waitFor()
+  assert.equal(await change.getAttribute('aria-pressed'), 'true')
+  await change.click()
+  await sheet.getByRole('button', { name: /voice note/i }).click()
+  await sheet.getByRole('button', { name: 'Stop' }).waitFor()
   await dave.waitForTimeout(1600)
   await shot(dave, '08-pastor-recording')
-  await dave.getByRole('button', { name: 'Stop' }).click()
-  await dave.getByText(/Your voice note/).waitFor()
-  await done.click()
-  await dave.locator('.note audio').waitFor()
-  await shot(dave, '09-pastor-notes')
-
-  await dave.getByRole('button', { name: 'Next video' }).click()
-  await dave.getByText('Video 3 of 3').waitFor()
+  await sheet.getByRole('button', { name: 'Stop' }).click()
+  await send.click()
+  await at(3)
   await dave.locator('video').waitFor()
   await dave.waitForFunction(() => document.querySelector('video')?.readyState >= 1)
   await shot(dave, '10-pastor-video')
+  // The last answer finishes it.
   await dave.getByRole('button', { name: 'Approve' }).click()
-  await dave.getByRole('heading', { name: 'Thank you, Pastor Dave.' }).waitFor()
+  await dave.getByRole('heading', { name: 'Thank you, Pastor Dave' }).waitFor()
+  await dave.getByText('2 approved, 1 change').waitFor()
   await shot(dave, '11-pastor-done')
 
-  await dave.getByRole('link', { name: 'Back to the list' }).click()
-  await dave.getByRole('heading', { name: 'Hello, Pastor Dave.' }).waitFor()
+  await dave.getByRole('link', { name: 'Done' }).click()
+  await dave.getByText('Sunday, December 7').waitFor()
   await shot(dave, '12-pastor-home')
 
   // ---------- The team sees the answers ----------
   await team.goto(reviewUrl)
   // Each pastor's progress, in the bar; the next step is reminding whoever hasn't finished.
   await team.locator('.progress-chip', { hasText: 'Pastor Ruth' }).getByText('0 of 3').waitFor()
-  await team.locator('.rbar').getByRole('button', { name: 'Remind Pastor Ruth' }).waitFor()
+  await team.locator('.hero').getByRole('button', { name: 'Remind Pastor Ruth' }).waitFor()
   await shot(team, '13-team-answers')
   await team.goto(base)
   await team.getByText('Sunday, December 7').waitFor()
   await shot(team, '14-team-reviews')
   await team.goto(reviewUrl)
-  await team.locator('a.item', { hasText: 'greeting-team.jpg' }).click()
+  await team.locator('a.item').nth(1).click()
   await team.getByText('Please crop out the boy on the right').waitFor()
   await team.waitForFunction(() => document.querySelector('.frame img')?.complete)
   assert.equal(await team.locator('.pin').count(), 1)
@@ -258,13 +261,12 @@ try {
   await team.getByText('Version 2', { exact: true }).waitFor({ timeout: 30000 })
   await team.getByText('Earlier versions').waitFor()
   await dave.goto(base)
-  await dave.getByText('One review is waiting for you.').waitFor()
-  await dave.getByText('Continue: 2 of 3').waitFor()
+  await dave.getByText('2 of 3').waitFor()
   await shot(dave, '16-pastor-fixed-version-waiting')
 
-  // ---------- A Sunday: 30 photos at once, culled in a grid ----------
+  // ---------- A Sunday: 30 photos at once, answered one at a time ----------
   await team.goto(base)
-  await team.getByRole('button', { name: 'New review' }).click()
+  await team.getByRole('button', { name: 'New review' }).first().click()
   await team.getByLabel('What this review is called').fill('Sunday photos, December 14')
   const shots30 = Array.from({ length: 30 }, (_, k) => join(media, 'sunday', `IMG_${4101 + k}.jpg`))
   await team.locator('#pick').setInputFiles(shots30)
@@ -272,8 +274,7 @@ try {
   await shot(team, '20-team-bulk-uploading')
   await team.getByRole('heading', { name: '30 photos' }).waitFor({ timeout: 90000 })
   await team.locator('a.item').nth(29).waitFor()
-  assert.equal(await team.locator('.items.compact').count(), 1)
-  assert.deepEqual(await team.locator('.item-name').evaluateAll((els) => els.slice(0, 3).map((e) => e.textContent)), ['IMG_4101.jpg', 'IMG_4102.jpg', 'IMG_4103.jpg'], 'camera order')
+  assert.deepEqual(await team.locator('a.item').evaluateAll((els) => els.slice(0, 3).map((e) => e.title)), ['IMG_4101', 'IMG_4102', 'IMG_4103'], 'camera order')
   await team.getByRole('button', { name: 'Next', exact: true }).click()
   await team.getByRole('button', { name: 'Pastor Ruth Okafor' }).click()
   await team.getByRole('button', { name: 'Next', exact: true }).click()
@@ -288,28 +289,15 @@ try {
 
   await dave.goto(base)
   await dave.getByText('Sunday photos, December 14').click()
-  await dave.getByText('Tap the circle on each photo you approve').waitFor()
-  await dave.locator('.cull-open img').nth(5).waitFor()
-  // Check all, then untick the two that shouldn't go out.
-  await dave.getByRole('button', { name: 'Check all' }).click()
-  await dave.getByText('30 of 30').waitFor()
-  await dave.getByRole('button', { name: 'Approve photo 3', exact: true }).click()
-  await dave.getByRole('button', { name: 'Approve photo 7' }).click()
-  await dave.getByText('28 of 30').waitFor()
-  assert.equal(await dave.getByRole('button', { name: 'Approve photo 3', exact: true }).getAttribute('aria-pressed'), 'false')
-  await dave.waitForTimeout(3500) // the note toasts from earlier have gone
-  await shot(dave, '21-pastor-grid', { full: false })
-  // A closer look at the fourth, which needs a change.
-  await dave.getByRole('button', { name: 'Photo 4, approved. See it bigger' }).click()
-  await dave.getByText('4 of 30').waitFor()
-  await dave.waitForFunction(() => document.querySelector('.lightbox .frame img')?.complete)
+  await at(1, 30)
+  await dave.waitForFunction(() => document.querySelector('.frame img')?.complete)
   await dave.waitForTimeout(800) // the photo decodes after it loads
-  await shot(dave, '22-pastor-full-screen', { full: false })
+  await shot(dave, '21-pastor-one', { full: false })
 
-  // A finger swiping across the photo moves to the next one; it doesn't zoom in.
+  // A finger swiping across the photo moves to the next one; it doesn't zoom in, and it isn't an answer.
   const swipe = async (from, to) => {
     const cdp = await dave.context().newCDPSession(dave)
-    const box = await dave.locator('.lightbox .frame img').boundingBox()
+    const box = await dave.locator('.frame img').boundingBox()
     const y = box.y + box.height / 2
     const x0 = box.x + box.width * from
     const x1 = box.x + box.width * to
@@ -319,94 +307,62 @@ try {
     await cdp.detach()
   }
   await swipe(0.8, 0.15)
-  await dave.getByText('5 of 30').waitFor()
-  assert.equal(await dave.locator('.lightbox .frame.zoomed').count(), 0)
+  await at(2, 30)
+  assert.equal(await dave.locator('.frame.zoomed').count(), 0)
   await swipe(0.15, 0.8)
-  await dave.getByText('4 of 30').waitFor()
-  assert.equal(await dave.locator('.lightbox .frame.zoomed').count(), 0)
+  await at(1, 30)
 
-  // A note left typed is saved on the way to the next photo, once, however fast the next taps come.
-  await dave.locator('.lightbox').getByRole('button', { name: 'Needs changes' }).click()
-  await dave.locator('.lightbox textarea').fill('Too dark, can you brighten it?')
-  await dave.locator('.lb-count').click()
-  await dave.keyboard.press('ArrowRight')
-  await dave.keyboard.press('ArrowRight')
-  await dave.keyboard.press('ArrowRight')
-  await dave.getByText('5 of 30').waitFor()
-  await dave.waitForTimeout(600)
-  assert.equal(await dave.locator('.lb-count').innerText(), '5 of 30', 'one step, not three')
-  await swipe(0.15, 0.8)
-  await dave.getByText('4 of 30').waitFor()
-  await dave.locator('.lightbox .note').waitFor()
-  assert.equal(await dave.locator('.lightbox .note').count(), 1, 'the note was saved once')
-  // The phone's Back closes the full-screen photo and stays on the review.
-  await dave.goBack()
-  await dave.locator('.lightbox').waitFor({ state: 'detached' })
-  await dave.getByText('27 of 30').waitFor()
-  assert.match(dave.url(), /\/r\/\w+$/)
-  await dave.waitForTimeout(3500)
-  await shot(dave, '23-pastor-grid-marked', { full: false })
-  // Sending shows what's answered and what isn't, with a way to look at the ones not checked.
-  await dave.locator('.finish-bar').getByRole('button', { name: 'Send my answers' }).click()
-  await dave.getByRole('heading', { name: 'Almost done' }).waitFor()
-  assert.equal(await dave.locator('.tally-line').innerText().then((t) => t.replace(/\s+/g, ' ')), '27 approved 1 needs changes 2 not answered')
-  await dave.getByText('2 photos are not answered. If you send now, they won’t go out.').waitFor()
-  await shot(dave, '23a-pastor-summary')
-  await dave.getByRole('button', { name: 'Look at the 2' }).click()
-  await dave.getByText('1 of 2 to look at').waitFor()
-  await dave.getByRole('button', { name: 'All photos' }).click()
-  await dave.locator('.lightbox').waitFor({ state: 'detached' })
-  await dave.waitForTimeout(300) // its step comes off the history
-  assert.match(dave.url(), /\/r\/\w+$/)
-  await dave.locator('.finish-bar').getByRole('button', { name: 'Send my answers' }).click()
-  await dave.locator('.summary').getByRole('button', { name: 'Send my answers' }).click()
-  await dave.getByRole('heading', { name: 'Thank you, Pastor Dave.' }).waitFor()
-  await dave.getByText('27 approved').waitFor()
+  // Every photo: no to the third, with why; a change on the fourth; the rest approved.
+  for (let n = 1; n <= 30; n++) {
+    await at(n, 30)
+    if (n === 3 || n === 4) {
+      await dave.getByRole('button', { name: n === 3 ? 'No' : 'Change', exact: true }).click()
+      await sheet.getByRole('textbox').fill(n === 3 ? 'His eyes are shut' : 'Too dark, can you brighten it?')
+      if (n === 3) await shot(dave, '22-pastor-why', { full: false })
+      await send.click()
+    } else await dave.getByRole('button', { name: 'Approve' }).click()
+    // Part way, all of them small: what's been said, and what's left.
+    if (n === 6) {
+      await at(7, 30)
+      await dave.locator('.one-count').click()
+      await dave.getByRole('heading', { name: '24 to go' }).waitFor()
+      assert.equal(await dave.getByRole('link', { name: /: approved$/ }).count(), 4)
+      await shot(dave, '23-pastor-all', { full: false })
+      await dave.getByRole('button', { name: 'Look at the other 24' }).click()
+    }
+  }
+  await dave.getByRole('heading', { name: 'Thank you, Pastor Dave' }).waitFor()
+  await dave.getByText('28 approved, 1 change, 1 no').waitFor()
   await shot(dave, '24-pastor-bulk-done')
 
   await team.goto(bulkUrl)
-  await team.getByRole('button', { name: /^Approved/ }).waitFor()
-  assert.equal(await team.getByRole('button', { name: /^Approved/ }).textContent(), 'Approved27')
-  assert.equal(await team.getByRole('button', { name: /^Needs changes/ }).textContent(), 'Needs changes1')
-  await team.getByRole('button', { name: /^Not approved/ }).click()
-  assert.equal(await team.locator('a.item').count(), 2)
-  // The download follows the tab, and the tab is in the address, so a photo and back keeps it.
-  await team.getByRole('button', { name: 'Download these 2' }).waitFor()
+  const word = (name) => team.locator('.sort').getByRole('button', { name })
+  assert.equal(await word(/^Approved/).textContent(), 'Approved28')
+  assert.equal(await word(/^Changes/).textContent(), 'Changes1')
+  await word(/^No/).click()
+  assert.equal(await team.locator('a.item').count(), 1)
+  // The word is in the address, so a photo and back keeps it.
   assert.match(team.url(), /\?show=out$/)
-  await team.locator('a.item').nth(1).click()
-  await team.getByText('2 of 2 not approved').waitFor()
-  await team.keyboard.press('ArrowLeft')
-  await team.getByText('1 of 2 not approved').waitFor()
-  await team.locator('a.back').click()
-  await team.getByRole('button', { name: /^Not approved/, pressed: true }).waitFor()
-  assert.equal(await team.locator('a.item').count(), 2)
-  await team.getByRole('button', { name: /^All/ }).click()
+  await team.locator('a.item').click()
+  await team.getByText('His eyes are shut').waitFor()
+  await team.keyboard.press('Escape')
+  await team.locator('.sort').getByRole('button', { name: /^No/, pressed: true }).waitFor()
+  await word(/^All/).click()
   // Everyone has answered: the next step is taking the approved ones.
-  await team.locator('.rbar').getByRole('button', { name: 'Download 27 approved' }).waitFor()
-  await team.getByRole('button', { name: 'Download all 30' }).waitFor()
+  await team.locator('.hero').getByRole('button', { name: /Download 28/ }).waitFor()
   await shot(team, '25-team-bulk-answers')
 
-  // Dave changes his mind after sending: unchecking opens the review again, and it isn't Done until he sends
-  // again. Meanwhile the team sees him as not finished, with Remind as the next step.
-  await dave.getByRole('button', { name: 'Look at them again' }).click()
-  await dave.getByRole('button', { name: 'Uncheck all' }).click()
-  await dave.getByText('0 of 30').waitFor()
-  await dave.getByRole('button', { name: 'Check all' }).click()
-  await dave.getByText('27 of 30').waitFor()
-  await dave.locator('.finish-bar').getByRole('button', { name: 'Send my answers' }).waitFor()
-  assert.equal(await dave.locator('.finish-bar').getByRole('button', { name: 'Done' }).count(), 0)
+  // Dave changes his mind after sending: the team sees the new answer.
+  await dave.getByRole('link', { name: 'Photo 3: not approved' }).click()
+  await dave.getByRole('button', { name: 'Approve' }).click()
+  await dave.getByRole('heading', { name: 'Thank you, Pastor Dave' }).waitFor()
   await team.reload()
-  await team.locator('.progress-chip', { hasText: 'Pastor Dave' }).getByText('30 of 30').waitFor()
-  await team.locator('.rbar').getByRole('button', { name: 'Remind Pastor Dave' }).waitFor()
-  await dave.locator('.finish-bar').getByRole('button', { name: 'Send my answers' }).click()
-  await dave.getByRole('heading', { name: 'Thank you, Pastor Dave.' }).waitFor()
-  await team.reload()
-  await team.locator('.progress-chip', { hasText: 'Pastor Dave' }).getByText('Done').waitFor()
-  await team.locator('.rbar').getByRole('button', { name: 'Download 27 approved' }).waitFor()
+  await word(/^Approved/).waitFor()
+  assert.equal(await word(/^Approved/).textContent(), 'Approved29')
 
   // ---------- Straight from the photographer's Google Drive folder ----------
   await team.goto(base)
-  await team.getByRole('button', { name: 'New review' }).click()
+  await team.getByRole('button', { name: 'New review' }).first().click()
   await team.getByLabel('What this review is called').fill('Baptism Sunday')
   await team.getByRole('button', { name: 'From Google Drive' }).click()
   await team.getByText(sa.email).waitFor()
@@ -417,9 +373,8 @@ try {
   await team.getByRole('button', { name: 'Bring in all 7' }).click()
   await team.getByText('7 files brought in from Google Drive.').waitFor({ timeout: 60000 })
   await team.locator('a.item').nth(6).waitFor()
-  assert.deepEqual(await team.locator('.item-name').evaluateAll((els) => els.map((e) => e.textContent)),
-    ['DSC_0810.jpg', 'DSC_0820.jpg', 'DSC_0830.jpg', 'DSC_0840.jpg', 'DSC_0850.jpg', 'DSC_0860.jpg', 'DSC_0900.mp4'])
-  await team.waitForFunction(() => [...document.querySelectorAll('.item-pic img')].length === 7 && [...document.querySelectorAll('.item-pic img')].every((i) => i.complete && i.naturalWidth > 0))
+  assert.deepEqual(await team.locator('a.item').evaluateAll((els) => els.map((e) => e.title)), ['DSC_0810', 'DSC_0820', 'DSC_0830', 'DSC_0840', 'DSC_0850', 'DSC_0860', 'DSC_0900'])
+  await team.waitForFunction(() => [...document.querySelectorAll('a.item img')].length === 7 && [...document.querySelectorAll('a.item img')].every((i) => i.complete && i.naturalWidth > 0))
   await shot(team, '27-team-drive-in')
   // Looking again says they're all here already.
   await team.getByRole('button', { name: 'From Google Drive' }).click()

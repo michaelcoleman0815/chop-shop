@@ -1588,6 +1588,62 @@ test('a sermon goes from a link to a review full of clips, made by a connected c
   }
 })
 
+test('the clips that are ticked go to the pastors, and the rest wait on the Clips page', async () => {
+  const { env, lead, pastor, connect, sermons, done } = await clipsWorld()
+  try {
+    const mac = await connect()
+    const { id } = await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01', make: 'both' } })
+    await mac.api('POST', '/api/computer/next', { json: { version: '0.7.8' } })
+    // Where each came from in the sermon, from a Cutalong that says; one from before that says nothing about it.
+    assert.equal((await mac.clip(id, 'Fear is a liar.mp4', { position: 1, start: 600, length: 2400 })).ok, true)
+    assert.equal((await mac.clip(id, 'Walk on the water.mp4', { position: 2, start: 1800, length: 2400 })).ok, true)
+    assert.equal((await mac.clip(id, 'Ask for more.mp4', { position: 3 })).ok, true)
+    assert.equal((await mac.clip(id, 'Faith is tested.mp4', { full: true })).ok, true)
+    assert.equal((await mac.api('POST', `/api/computer/sermons/${id}/done`, { json: {} })).ok, true)
+    let [s] = await sermons()
+    assert.deepEqual(s.clips.map((c) => [c.name, c.whole, c.at, c.review, c.answer]), [
+      ['Faith is tested.mp4', true, null, null, null], ['Fear is a liar.mp4', false, 0.25, null, null], ['Walk on the water.mp4', false, 0.75, null, null], ['Ask for more.mp4', false, null, null, null]
+    ])
+    const [whole, fear, water, more] = s.clips.map((c) => c.id)
+
+    // They aren't among the reviews until they're sent, and nobody but the media team can send them.
+    const titles = async (who) => (await who.api('GET', '/api/requests')).requests.map((r) => r.title)
+    assert.deepEqual(await titles(lead), [])
+    const to = [(await lead.api('GET', '/api/people')).people.find((p) => p.name === 'Pastor Dave').id]
+    const send = (json, who = lead) => who.api('POST', `/api/clips/${id}/send`, { json })
+    assert.equal((await send({ items: [fear], to }, pastor)).status, 403)
+    assert.equal((await send({ items: [], to })).error, 'nothing')
+    assert.equal((await send({ items: [fear], to: [] })).error, 'nobody')
+    assert.equal((await send({ items: [fear], to: ['somebody-else'] })).error, 'nobody')
+    assert.equal((await send({ items: [fear, 'not-one-of-them'], to })).error, 'gone')
+    assert.deepEqual(await titles(lead), [], 'nothing was made by any of those')
+
+    // Two of them: a review of their own, sent.
+    const first = await send({ items: [fear, more], to })
+    assert.deepEqual([first.ok, first.results.map((r) => r.person.name)], [true, ['Pastor Dave']])
+    assert.deepEqual(await titles(pastor), ['Clips: Faith over fear'])
+    assert.deepEqual((await pastor.api('GET', `/api/requests/${first.id}`)).items.map((i) => i.current.name), ['Fear is a liar.mp4', 'Ask for more.mp4'])
+    assert.equal((await lead.api('GET', `/api/requests/${first.id}`)).request.sermon, id)
+    ;[s] = await sermons()
+    assert.deepEqual([s.sent, s.clips.map((c) => [c.id, c.review, c.answer])], [false, [[whole, null, null], [fear, first.id, 'waiting'], [water, null, null], [more, first.id, 'waiting']]])
+    assert.equal((await send({ items: [fear], to })).error, 'gone', 'one that has been sent can’t be sent again')
+
+    // What the pastor says shows on the sermon's page.
+    await pastor.api('PUT', `/api/versions/${s.clips[1].version}/decision`, { json: { verdict: 'approved' } })
+    assert.equal((await sermons())[0].clips[1].answer, 'fine')
+
+    // The full sermon and a clip by itself are named for what they are.
+    assert.deepEqual((await lead.api('GET', `/api/requests/${(await send({ items: [whole], to })).id}`)).request.title, 'Full sermon: Faith over fear')
+    assert.deepEqual((await lead.api('GET', `/api/requests/${(await send({ items: [water], to })).id}`)).request.title, 'Walk on the water')
+    assert.equal((await sermons())[0].sent, true)
+
+    // Cutalong still hears which sermon they were from.
+    assert.deepEqual((await mac.api('GET', '/api/computer/answers')).clips.map((c) => [c.name, c.sermon]), [['Fear is a liar.mp4', 'Faith over fear']])
+  } finally {
+    await done()
+  }
+})
+
 test('the full sermon: asked for on its own or with the clips, made only by a Cutalong that can, and first in the review', async () => {
   const { env, lead, pastor, connect, sermons, done } = await clipsWorld()
   try {
@@ -1652,6 +1708,8 @@ test('a page set up before full sermons gains them, and keeps the sermons it has
     await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
     const { sermons } = await lead.api('GET', '/api/clips')
     assert.deepEqual(sermons.map((s) => [s.title, s.make]), [['Last week', 'clips']])
+    // And where clips came from, which came later still.
+    for (const [table, column] of [['clip_jobs', 'length_sec'], ['requests', 'sermon_id'], ['items', 'from_sec'], ['uploads', 'from_sec']]) await env.DB.prepare(`SELECT ${column} FROM ${table}`).all()
   } finally {
     done()
   }

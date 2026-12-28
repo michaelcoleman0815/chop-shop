@@ -90,14 +90,14 @@ async function refused(response) {
     // An answer that isn't JSON says nothing more.
   }
   const s = response.status
-  if (s === 401 || s === 403) fail(503, 'claude-key', 'Anthropic turned down the Claude key. Make a new one in the Claude Console and put it in Settings, under your initial.')
+  if (s === 401 || s === 403) fail(503, 'claude-key', 'Anthropic turned down the Claude key. Make a new one in the Claude Console and put it in Settings.')
   if (/credit balance/i.test(message)) fail(503, 'claude-credit', 'The Anthropic account has no credit left. Add some in the Claude Console, under Billing.')
   if (s === 429 || s === 529 || s >= 500) fail(429, 'claude-busy', 'Claude is busy. Trying again in a moment.')
   fail(502, 'claude-failed', `Claude couldn’t look at these photos (${s}${message ? `: ${message.slice(0, 160)}` : ''}).`)
 }
 
 export async function sameMoments(env, photos) {
-  if (!claudeReady(env)) fail(503, 'no-claude', 'Claude isn’t on yet. Add its key in Settings, under your initial.')
+  if (!claudeReady(env)) fail(503, 'no-claude', 'Claude isn’t on yet. Add its key in Settings.')
   const content = []
   photos.forEach((p, k) => {
     content.push({ type: 'text', text: `Photo ${k + 1}: ${p.name}` })

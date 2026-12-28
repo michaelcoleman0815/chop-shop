@@ -5,15 +5,22 @@
 //   /r/:id/:item          a pastor on one item
 //   /r/:id/i/:item        the media team on one item
 //   /review/:id           a media team member answering a review they were asked to
-//   /clips                sermons for Cutalong to make clips from, for the media team
+//   /clips                the sermons Cutalong makes clips from, for the media team
+//   /clips/new            adding one
+//   /clips/:id            one sermon and its clips, to pick from and send
+//   /clips/:id/:clip      one of its clips
 //   /folders              links to the team's own folders, for everyone
 //   /settings             the media team's people, and its Claude key
+//
+// A computer has room for the list of reviews (or sermons) beside the page (side.js), so there the start is the newest
+// one itself.
 
-import { h, icon, api, mark, link, menu, initial, setNavigator, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay } from './ui.js'
+import { h, icon, api, mark, link, menu, initial, setNavigator, go, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay } from './ui.js'
 import { pastorHome, pastorReview } from './pastor.js'
-import { teamHome, teamRequest, teamItem } from './team.js'
+import { teamHome, teamRequest, teamItem, newReview } from './team.js'
+import { sideList, sideFor, lookAtReviews, keptReviews, roomForList } from './side.js'
 import { foldersPage } from './folders.js'
-import { clipsPage } from './clips.js'
+import { clipsPage, newSermon, sermonPage, clipPage, keptSermons } from './clips.js'
 import { settingsPage } from './settings.js'
 import { keepFiling } from './filing.js'
 import { signedOut, setup } from './welcome.js'
@@ -23,7 +30,7 @@ import { startWorker, keepPush, turnOff, needsGate, notifyGate } from './notify.
 const top = h('header', { class: 'top' })
 const body = h('div', { id: 'view' })
 const foot = h('footer', { class: 'foot' })
-// The same places again along the bottom of a phone, in reach of a thumb, on the pages that aren't a review.
+// The same places again along the bottom of a phone, in reach of a thumb.
 const tabbar = h('nav', { class: 'tabbar', 'aria-label': 'Main' })
 let app = null
 let current = null
@@ -32,14 +39,24 @@ let drawing = 0
 // What the bars were last drawn with. Drawn once and then kept, so the place you press changes under your finger rather
 // than the whole bar being swapped for another.
 let drawn = ''
+// A new review, or a sermon, whichever part of the page it's pressed in.
+const add = h('button', { type: 'button', class: 'round add-new', onclick: () => (inClips() ? go('/clips/new') : newReview()) }, icon('plus', 21))
+const inClips = () => /^\/clips(\/|$)/.test(location.pathname)
+
+// Who's signed in, and the way out.
+const youMenu = () => menu('You', () => [
+  { note: app.me.name },
+  { label: 'Sign out', icon: 'out', run: signOut }
+], { face: initial(app.me.name), name: app.me.name })
 
 function bar() {
   const here = location.pathname
   const team = app.me?.role === 'team'
   const gated = !app.me || needsGate(app)
+  const reviews = here === '/' || here.startsWith('/r/') || here.startsWith('/review/')
   const places = gated ? [] : [
-    ['/', 'Reviews', 'image', here === '/' || here.startsWith('/r/') || here.startsWith('/review/')],
-    team ? ['/clips', 'Clips', 'scissors', here === '/clips'] : null,
+    ['/', 'Reviews', 'image', reviews],
+    team ? ['/clips', 'Clips', 'scissors', inClips()] : null,
     // A pastor sees Folders once there's one to open.
     team || app.folders ? ['/folders', 'Folders', 'folder', here === '/folders'] : null,
     team ? ['/settings', 'Settings', 'sliders', here === '/settings'] : null
@@ -48,27 +65,40 @@ function bar() {
   const now = JSON.stringify([app.team, app.me?.name, places.map(([to]) => to)])
   if (now !== drawn) {
     drawn = now
-    fill(tabbar, places.map(([to, name, shape]) => link(to, null, icon(shape, 24), h('span', null, name))))
+    const place = ([to, name, shape]) => link(to, null, icon(shape, 22), h('span', null, name))
+    const last = places.find(([to]) => to === '/settings')
+    fill(tabbar, places.map(([to, name, shape]) => link(to, null, icon(shape, 25), h('span', null, name))))
     fill(top, h('div', { class: 'top-row' },
-      link('/', { class: 'brand', 'aria-label': `${app.team} review, home` }, mark(28), h('span', { class: 'brand-name' }, app.team), h('span', { class: 'brand-sub' }, 'review')),
-      several ? h('nav', { class: 'nav', 'aria-label': 'Main' },
-        places.map(([to, name, shape]) => link(to, { class: to === '/settings' ? 'nav-last' : null }, icon(shape, 21), h('span', null, name)))) : null,
-      app.me ? menu('You', () => [
-        { note: app.me.name },
-        { label: 'Sign out', icon: 'out', run: signOut }
-      ], { face: initial(app.me.name), name: app.me.name }) : null
-    ))
+      h('div', { class: 'brand-row' },
+        link('/', { class: 'brand', 'aria-label': `${app.team} review, home` }, mark(28), h('span', { class: 'brand-name' }, app.team)),
+        team && several ? add : null),
+      several ? h('nav', { class: 'nav', 'aria-label': 'Main' }, places.filter((p) => p !== last).map(place)) : null,
+      team && several ? sideList : null,
+      app.me ? h('div', { class: 'side-foot' }, last ? h('nav', { class: 'nav', 'aria-label': 'Settings' }, place(last)) : null, youMenu()) : null))
   }
   for (const a of [...tabbar.children, ...top.querySelectorAll('.nav a')]) {
     if (places.some(([to, , , on]) => on && to === a.getAttribute('href'))) a.setAttribute('aria-current', 'page')
     else a.removeAttribute('aria-current')
   }
+  if (team && several) {
+    // Folders and Settings keep the list they were opened beside: the reviews.
+    if (inClips()) sideFor('clips', () => keptSermons(memory))
+    else {
+      sideFor('reviews', () => keptReviews(memory))
+      lookAtReviews()
+    }
+    const what = inClips() ? 'Add a sermon' : 'New review'
+    add.setAttribute('aria-label', what)
+    add.title = what
+  }
   // Which bars the page has, put on with the page itself: until it's ready, the one before keeps its own.
   return () => {
-    // A review takes the whole screen: its own bar has the way back.
-    document.body.dataset.on = gated ? 'gate' : /^\/(r|review)\//.test(here) ? (team && here.startsWith('/r/') ? 'team-review' : 'review') : 'list'
-    document.body.classList.toggle('has-tabbar', several && document.body.dataset.on === 'list')
-    document.body.classList.toggle('has-side', several && document.body.dataset.on !== 'review')
+    // A pastor's review takes the whole screen: its own bar has the way back.
+    const on = gated ? 'gate' : /^\/(r|review)\//.test(here) ? (team && here.startsWith('/r/') ? 'team-review' : 'review') : 'list'
+    document.body.dataset.on = on
+    document.body.classList.toggle('has-tabbar', several && on !== 'review')
+    document.body.classList.toggle('has-side', several && on !== 'review')
+    document.body.classList.toggle('signed-in', !gated)
   }
 }
 
@@ -83,6 +113,14 @@ async function signOut() {
     // Signed out either way once the page reloads.
   }
   location.assign('/')
+}
+
+// A computer has the list beside the page already, so where it would be a page the newest one opens instead.
+const besideList = () => roomForList() && app.me?.role === 'team'
+function onTo(path, page) {
+  history.replaceState(null, '', path)
+  bar()
+  return page()
 }
 
 async function view() {
@@ -101,16 +139,31 @@ async function view() {
   // Pastors turn notifications on first, then carry on to where they were going.
   if (needsGate(app)) return notifyGate(app, () => boot(location.pathname + location.search))
   const team = app.me.role === 'team'
-  if (path === '/') return team ? teamHome(app, { archived: query.get('archived') === '1' }) : pastorHome(app)
+  if (path === '/') {
+    if (!team) return pastorHome(app, youMenu())
+    if (query.get('archived') === '1') return teamHome(app, { archived: true })
+    if (besideList()) {
+      const [first] = (await api.get('/api/requests', { within: 5000 })).requests
+      if (first) return onTo(`/r/${first.id}`, () => teamRequest(app, first.id))
+    }
+    return teamHome(app)
+  }
   // People lived on a page of its own once: a link to it still opens where they are now.
   if (parts[0] === 'people' && team) {
-    history.replaceState(null, '', '/settings')
-    bar()
-    return settingsPage(app)
+    return onTo('/settings', () => settingsPage(app, signOut))
   }
-  if (parts[0] === 'clips' && team) return clipsPage(app)
+  if (parts[0] === 'clips' && team) {
+    if (parts[1] === 'new') return newSermon(app)
+    if (parts[2]) return clipPage(app, parts[1], parts[2])
+    if (parts[1]) return sermonPage(app, parts[1])
+    if (besideList()) {
+      const [first] = (await api.get('/api/clips', { within: 3000 })).sermons
+      return first ? onTo(`/clips/${first.id}`, () => sermonPage(app, first.id)) : newSermon(app)
+    }
+    return clipsPage(app)
+  }
   if (parts[0] === 'folders') return foldersPage(app)
-  if (parts[0] === 'settings' && team) return settingsPage(app)
+  if (parts[0] === 'settings' && team) return settingsPage(app, signOut)
   if (parts[0] === 'review' && parts[1]) return pastorReview(app, parts[1], parts[2])
   if (parts[0] === 'r' && parts[1]) {
     if (!team) return pastorReview(app, parts[1], parts[2])
@@ -127,7 +180,7 @@ const QUICK = new Set(['/', '/clips', '/folders', '/settings'])
 
 // How a page arrives (app.css, data-enter): into something, back out of it, or across to another place. A page drawn
 // again a moment later, with what the server says, picks the movement up where the first one had got to.
-const level = (path) => (QUICK.has(path) ? 0 : /^\/(r|review)\/[^/]+$/.test(path) ? 1 : 2)
+const level = (path) => (QUICK.has(path) ? 0 : /^\/(r|review|clips)\/[^/]+$/.test(path) ? 1 : 2)
 let at = ''
 let entered = 0
 function way() {
@@ -161,7 +214,9 @@ async function draw({ how = '', top: toTop = false } = {}) {
     if (toTop) window.scrollTo({ top: 0 })
     shown = true
   }
-  if (app.me && QUICK.has(location.pathname) && !needsGate(app)) {
+  // Where the list is beside the page, the start is a review, which is always read afresh.
+  const quickly = QUICK.has(location.pathname) && !(besideList() && ['/', '/clips'].includes(location.pathname) && !location.search)
+  if (app.me && quickly && !needsGate(app)) {
     const quick = await fromMemory(view)
     if (quick && mine === drawing) {
       first(quick)

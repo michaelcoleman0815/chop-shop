@@ -17,15 +17,13 @@ out, and approve them.
   photo (`public/js/dupes.js`, tuned on a real Sunday's 802 RAW files).
 - **Each pastor** gets a text or email with their own link. They tap it and they're in: no password, no app, no
   account. Their phone stays signed in after that.
-- **A Sunday's photos** come as a grid, and the pastor checks the ones they approve: a tap on a photo puts a check on
-  it, **Check all** checks every one (to untick the few that shouldn't go out), and the magnifier in a photo's corner
-  opens it full screen, where they can swipe through and tap **Approve**, **Needs changes** or **Disapprove**.
-  **Send my answers** finishes: whatever is still unchecked is not approved, and the page says how many before it sends.
-- **A handful of things** (a sermon clip, a few graphics; ten or fewer, `gridAfter` in `review.config.mjs`) come one at
-  a time instead, with three big answers: **Approve**, **Needs changes** or **Disapprove**.
-- **Needs changes** asks what should change, and **Disapprove** asks why it shouldn't go out. For either, a pastor can
-  type, record a voice note, and tap the photo (or a paused video) to show the spot. The media team sees it as **Not
-  approved** with the reason, and a review with nothing left to post says **Not approved** too.
+- **Photos and clips come one at a time**, whole, with three big answers under each: **No**, **Change** or **Approve**.
+  An answer goes on to the next one, and it's saved as it's given, so a pastor can stop and carry on later from any
+  phone. The count in the corner ("4 of 28") shows all of them small, to jump to one. The last answer finishes it; from
+  there, or from the small ones, a pastor can change any of them.
+- **Change** asks what should change, and **No** asks why it shouldn't go out. For either, a pastor can
+  type, record a voice note, and tap the photo (or a paused video) to show the spot. The media team sees it as **No**
+  with the reason, and a review with nothing left to post says **Not approved** too.
 - **Folders** keeps the links to the team's own folders in one place: raw footage, raw photos, the approved and the
   edited ones, in Google Drive or anywhere else with a link. Everyone signed in can open them, copy one, or **Send all
   the links** in one message; the media team adds and changes them. The page keeps only the links. Who can open a folder
@@ -72,8 +70,8 @@ a browser that can't says so on the review's page, and a phone on the media team
 video has its copy, pastors play the original.
 
 Cloudflare's free plan allows each request 50 database queries and 10 ms of the server's own time. Every request here
-stays inside that however big the review is: counting answers is done by the database, Check all, Uncheck all and
-Send my answers are one statement each, and deleting a review of 300 photos takes a handful. `npm test` checks this on a 300-photo review.
+stays inside that however big the review is: counting answers is done by the database, sending the
+answers is one statement, and deleting a review of 300 photos takes a handful. `npm test` checks this on a 300-photo review.
 
 ## Putting it live
 

@@ -120,13 +120,23 @@ async function addColumn(db, table, column, is) {
   }
 }
 
+// Every column added since, looked for in one go: only a database that's behind pays for more.
+const ADDED = [['clip_jobs', 'make', "TEXT NOT NULL DEFAULT 'clips'"], ['clip_jobs', 'length_sec', 'REAL'], ['requests', 'sermon_id', 'TEXT'], ['items', 'from_sec', 'REAL'], ['uploads', 'from_sec', 'REAL']]
+async function upToDate(db) {
+  try {
+    await db.first(`SELECT ${ADDED.map(([table, column]) => `${table}.${column}`).join(', ')} FROM ${[...new Set(ADDED.map(([table]) => table))].join(', ')} LIMIT 1`)
+  } catch {
+    for (const [table, column, is] of ADDED) await addColumn(db, table, column, is)
+  }
+}
+
 // The tables are made once per running copy of the Function, the first time it is asked anything.
 const ready = new WeakMap()
 export async function database(env) {
   if (!env.DB) fail(503, 'no-database', 'The review page isn’t connected to its database yet. The README says how.')
   const db = new Db(env.DB)
   if (!ready.has(env.DB)) {
-    ready.set(env.DB, db.batch(SCHEMA.map((sql) => [sql])).then(() => addColumn(db, 'clip_jobs', 'make', "TEXT NOT NULL DEFAULT 'clips'")).catch((error) => {
+    ready.set(env.DB, db.batch(SCHEMA.map((sql) => [sql])).then(() => upToDate(db)).catch((error) => {
       ready.delete(env.DB)
       throw error
     }))

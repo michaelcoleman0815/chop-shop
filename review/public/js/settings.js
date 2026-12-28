@@ -3,7 +3,7 @@
 // The key goes to the server and stays there (server/keys.js); this page only ever learns its last four characters.
 
 import { h, icon, api, toast, problem, dialog, confirmBox, menu, fill, shift } from './ui.js'
-import { peopleSection } from './team.js'
+import { peopleSection, storageLine } from './team.js'
 import { notifyCard } from './notify.js'
 
 const CONSOLE = 'https://platform.claude.com/settings/keys'
@@ -26,7 +26,7 @@ export async function askForKey() {
   { actions: [{ label: 'Cancel' }, { label: 'Save', primary: true, run: () => api.post('/api/settings/claude', { key: input.value }) }] })
 }
 
-export async function settingsPage(app) {
+export async function settingsPage(app, signOut) {
   const beside = h('div', { class: 'stack' })
   const [people, settings] = await Promise.all([peopleSection(app), api.get('/api/settings')])
   let { claude, computers } = settings
@@ -80,5 +80,8 @@ export async function settingsPage(app) {
   render()
   return h('main', { class: 'page wide stack-lg', id: 'main' },
     h('div', { class: 'page-head' }, h('h1', null, 'Settings')),
-    h('div', { class: 'settings' }, people, beside))
+    h('div', { class: 'settings' }, people, beside),
+    h('div', { class: 'foot-line' }, settings.storage ? storageLine(settings.storage) : null,
+      // The bar down the side has the way out too; a phone hasn't got one.
+      h('button', { type: 'button', class: 'foot-out', onclick: signOut }, 'Sign out')))
 }

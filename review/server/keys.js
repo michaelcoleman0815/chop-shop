@@ -59,6 +59,6 @@ export async function withClaudeKey(env, db) {
     return { ...env, ANTHROPIC_API_KEY: new TextDecoder().decode(key) }
   } catch {
     // The setup code has changed since, so it can't be read any more.
-    fail(503, 'claude-key', 'The Claude key needs putting in again: open Settings, under your initial.')
+    fail(503, 'claude-key', 'The Claude key needs putting in again, in Settings.')
   }
 }

@@ -30,7 +30,8 @@ export const SCHEMA = [
     seen_at TEXT NOT NULL,
     device TEXT
   )`,
-  // A review: a set of photos and videos the media team wants the pastors to look at.
+  // A review: a set of photos and videos the media team wants the pastors to look at. sermon_id is the sermon its clips were
+  // sent from (clip_jobs), when they were.
   `CREATE TABLE IF NOT EXISTS requests (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT '',
@@ -38,7 +39,8 @@ export const SCHEMA = [
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
     sent_at TEXT,
-    archived_at TEXT
+    archived_at TEXT,
+    sermon_id TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS reviewers (
     request_id TEXT NOT NULL,
@@ -47,13 +49,15 @@ export const SCHEMA = [
     finished_at TEXT,
     PRIMARY KEY (request_id, person_id)
   )`,
-  // One photo, video or file in a review. Its picture is the newest of its versions.
+  // One photo, video or file in a review. Its picture is the newest of its versions. from_sec is how far into its sermon a
+  // clip starts.
   `CREATE TABLE IF NOT EXISTS items (
     id TEXT PRIMARY KEY,
     request_id TEXT NOT NULL,
     position REAL NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('photo', 'video', 'file')),
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    from_sec REAL
   )`,
   `CREATE TABLE IF NOT EXISTS versions (
     id TEXT PRIMARY KEY,
@@ -86,7 +90,8 @@ export const SCHEMA = [
     has_view INTEGER NOT NULL DEFAULT 0,
     has_thumb INTEGER NOT NULL DEFAULT 0,
     created_by TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    from_sec REAL
   )`,
   // Uploads finished in the last day, so finishing one twice (the answer lost on a bad connection, and the
   // browser asking again) gives back the same photo instead of a second copy.
@@ -127,7 +132,7 @@ export const SCHEMA = [
     done_at TEXT
   )`,
   // Sermons to make clips from (server/clips.js): where each comes from, how far Cutalong has got, and the review its
-  // clips are in. seen_at is when it was last heard about, by the browser sending the file or the computer clipping it.
+  // clips wait in until they're sent. seen_at is when it was last heard about, by the browser sending the file or the computer clipping it.
   `CREATE TABLE IF NOT EXISTS clip_jobs (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -153,7 +158,8 @@ export const SCHEMA = [
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
     seen_at TEXT,
-    finished_at TEXT
+    finished_at TEXT,
+    length_sec REAL
   )`,
   // The computers with Cutalong that make them. Only a hash of each one's key is kept, as with sign-ins.
   `CREATE TABLE IF NOT EXISTS computers (

@@ -28,7 +28,7 @@ export function wall({ frames = 0 } = {}) {
   let before = 0
   let decoding = 0
 
-  // The rows and columns that show every photo as big as they'll go. Every cell is one shape, tall when most of the
+  // The rows and columns that show every photo as big as they'll go while filling the width they have. Every cell is one shape, tall when most of the
   // photos are, and each photo sits whole inside its own.
   function place() {
     const n = tiles.length
@@ -37,11 +37,12 @@ export function wall({ frames = 0 } = {}) {
     const tall = known.length >= Math.min(12, n) && known.filter((r) => r < 1).length > known.length / 2
     const cell = tall ? 0.62 : 1.5
     const gap = n > 160 ? 4 : n > 40 ? 6 : 10
-    let best = { w: 0 }
+    let best = { worth: 0 }
     for (let cols = 1; cols <= n; cols++) {
       const rows = Math.ceil(n / cols)
       const w = Math.min(tall ? BIGGEST * 0.6 : BIGGEST, (box.w - gap * (cols - 1)) / cols, ((box.h - gap * (rows - 1)) / rows) * cell)
-      if (w >= best.w) best = { w, cols, rows }
+      const worth = w * (cols * w + gap * (cols - 1)) / box.w
+      if (worth >= best.worth) best = { worth, w, cols, rows }
     }
     const { w, cols, rows } = best
     const high = w / cell

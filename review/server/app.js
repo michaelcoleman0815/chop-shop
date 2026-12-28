@@ -300,7 +300,6 @@ route('GET', '/api/me', async ({ env, ctx, url, db, me }) => {
       setup: nobody,
       maxUploadMB: config.maxUploadMB,
       maxVoiceSeconds: config.maxVoiceSeconds,
-      gridAfter: config.gridAfter,
       keepDays: config.keepDays,
       // Whether Google Drive folders can be brought in, and the address to share them with.
       drive: me?.role === 'team' ? driveInfo(env) : null,
@@ -807,8 +806,8 @@ async function readSummaries(db, scope, args) {
           WHERE v.item_id = i.id AND ${CURRENT})) AS out
       FROM requests r JOIN items i ON i.request_id = r.id WHERE ${scope} GROUP BY i.request_id`, ...args],
     // Four pictures from across the review, not its first four: those are often one moment shot four times.
-    [`SELECT request_id, version_id, tall FROM (
-        SELECT i.request_id, v.id AS version_id, v.height > v.width * 1.3 AS tall, ROW_NUMBER() OVER (PARTITION BY i.request_id ORDER BY i.position) AS k,
+    [`SELECT request_id, version_id, tall, shape FROM (
+        SELECT i.request_id, v.id AS version_id, v.height > v.width * 1.3 AS tall, ROUND(v.width * 1.0 / v.height, 3) AS shape, ROW_NUMBER() OVER (PARTITION BY i.request_id ORDER BY i.position) AS k,
           COUNT(*) OVER (PARTITION BY i.request_id) AS n
         FROM requests r JOIN items i ON i.request_id = r.id JOIN versions v ON v.item_id = i.id AND ${CURRENT} AND v.has_thumb = 1
         WHERE ${scope}) WHERE n <= 4 OR k IN (1, 1 + n / 4, 1 + n / 2, 1 + n * 3 / 4) ORDER BY request_id, k`, ...args],
@@ -852,6 +851,8 @@ async function readSummaries(db, scope, args) {
       count: c.n,
       thumbs: (thumbsOf.get(r.id) || []).map((t) => t.version_id),
       tall: (thumbsOf.get(r.id) || []).every((t) => t.tall),
+      // How wide the first of them is for its height.
+      shape: thumbsOf.get(r.id)?.[0]?.shape || null,
       reviewers: list,
       openNotes: notesOf.get(r.id)?.[0]?.open || 0,
       status: status(r, c, list)
@@ -871,6 +872,14 @@ function status(r, count, reviewers) {
   return 'waiting'
 }
 
+// What the originals take up in storage, and the videos' copies for phones (the small pictures and voice notes add little).
+async function storage(db) {
+  const { bytes } = await db.first(
+    'SELECT (SELECT COALESCE(SUM(size), 0) FROM versions) + (SELECT COALESCE(SUM(size), 0) FROM phone_copies WHERE made_at IS NOT NULL) + (SELECT COALESCE(SUM(file_size), 0) FROM clip_jobs WHERE file_ready = 1) AS bytes'
+  )
+  return { used: bytes, free: config.freeStorageGB * 1024 ** 3, keepDays: config.keepDays }
+}
+
 route('GET', '/api/requests', async ({ url, db, me }) => {
   if (me.role === 'team') {
     // A review started and left empty for a day is tidied away.
@@ -880,13 +889,10 @@ route('GET', '/api/requests', async ({ url, db, me }) => {
       ['DELETE FROM reviewers WHERE NOT EXISTS (SELECT 1 FROM requests r WHERE r.id = reviewers.request_id)']
     ])
     const archived = url.searchParams.get('archived') === '1'
-    const list = await readSummaries(db, archived ? 'r.archived_at IS NOT NULL' : 'r.archived_at IS NULL', [])
-    // What the originals take up in storage (the small pictures and voice notes add little).
-    // The originals, and the videos' copies for phones.
-    const used = (await db.first(
-      'SELECT (SELECT COALESCE(SUM(size), 0) FROM versions) + (SELECT COALESCE(SUM(size), 0) FROM phone_copies WHERE made_at IS NOT NULL) + (SELECT COALESCE(SUM(file_size), 0) FROM clip_jobs WHERE file_ready = 1) AS bytes'
-    )).bytes
-    return json({ ok: true, requests: list, storage: { used, free: config.freeStorageGB * 1024 ** 3, keepDays: config.keepDays } })
+    // A sermon's clips are on the Clips page until they're sent.
+    const list = await readSummaries(db, archived ? 'r.archived_at IS NOT NULL'
+      : 'r.archived_at IS NULL AND (r.sent_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM clip_jobs j WHERE j.request_id = r.id))', [])
+    return json({ ok: true, requests: list, storage: await storage(db) })
   }
   const list = await readSummaries(
     db,
@@ -930,7 +936,7 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
   const r = await findRequest(db, params.id, me)
   const team = me.role === 'team'
   const asked = await db.first('SELECT finished_at FROM reviewers WHERE request_id = ? AND person_id = ?', r.id, me.id)
-  const [items, versions, reviewers, decisions, notes, uploads] = await db.batch([
+  const [items, versions, reviewers, decisions, notes, uploads, sermon] = await db.batch([
     ['SELECT id, kind, position, created_at FROM items WHERE request_id = ? ORDER BY position', r.id],
     [`SELECT v.*, pc.made_at AS phone_made, CASE WHEN pc.tries >= ${MAX_PHONE_TRIES} THEN pc.why END AS phone_why
       FROM versions v JOIN items i ON i.id = v.item_id
@@ -940,7 +946,8 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
     [`SELECT d.* FROM decisions d JOIN versions v ON v.id = d.version_id JOIN items i ON i.id = v.item_id WHERE i.request_id = ?`, r.id],
     [`SELECT n.*, p.name AS person_name, p.role AS person_role FROM notes n JOIN versions v ON v.id = n.version_id
       JOIN items i ON i.id = v.item_id JOIN people p ON p.id = n.person_id WHERE i.request_id = ? ORDER BY n.created_at`, r.id],
-    ['SELECT id, name, created_at FROM uploads WHERE request_id = ? ORDER BY position', r.id]
+    ['SELECT id, name, created_at FROM uploads WHERE request_id = ? ORDER BY position', r.id],
+    ['SELECT id FROM clip_jobs WHERE request_id = ? OR id = ?', r.id, r.sermon_id]
   ]).then((results) => results.map((x) => x.results || []))
 
   const shapeNote = (n) => ({
@@ -986,7 +993,7 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
     ok: true,
     request: {
       id: r.id, title: r.title, note: r.note, createdAt: r.created_at, sentAt: r.sent_at, archivedAt: r.archived_at,
-      things: counted(shaped)
+      things: counted(shaped), ...(team ? { sermon: sermon[0]?.id || null } : {})
     },
     // A pastor sees the request and their own answers; the team sees who else was asked and every answer.
     reviewers: team
@@ -1054,11 +1061,14 @@ async function tidyOld(env, db) {
   return old.length
 }
 
-// Sends the review to the pastors, or reminds the ones named. Each gets their own link to it, and a notification
-// on any phone they turned them on for.
 route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, me }) => {
   const r = await findRequest(db, params.id, me)
-  const data = await body(request)
+  return json({ ok: true, ...(await sendOut({ env, url, db, me }, r, await body(request))) })
+}, 'team')
+
+// Sends the review to the pastors, or reminds the ones named. Each gets their own link to it, and a notification
+// on any phone they turned them on for.
+async function sendOut({ env, url, db, me }, r, data) {
   const items = await db.all('SELECT kind FROM items WHERE request_id = ?', r.id)
   if (!items.length) fail(409, 'empty', 'Add at least one photo or video first.')
   if (await clipsComing(db, r.id)) fail(409, 'clips-coming', 'Cutalong is still putting clips in here. Send it when they’re all in.')
@@ -1115,8 +1125,8 @@ route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, 
     await db.run('UPDATE reviewers SET told_at = ? WHERE request_id = ? AND person_id = ?', at, r.id, p.id)
     results.push({ person: person(p), url: link, sent, pushed: pushed.has(p.id), ...byHand(p, message) })
   }
-  return json({ ok: true, sentAt: r.sent_at || at, results })
-}, 'team')
+  return { sentAt: r.sent_at || at, results }
+}
 
 // ---------- Uploading ----------
 
@@ -1145,9 +1155,9 @@ async function startUpload(env, db, r, data, me) {
   const multipart = await files(env).createMultipartUpload(`v/${versionId}/original`, { httpMetadata: { contentType: type } })
   const uid = id()
   await db.run(
-    `INSERT INTO uploads (id, request_id, item_id, version_id, r2_id, name, type, size, kind, position, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    uid, r.id, itemId, versionId, multipart.uploadId, name, type, size, kind, position, me.id, now()
+    `INSERT INTO uploads (id, request_id, item_id, version_id, r2_id, name, type, size, kind, position, created_by, created_at, from_sec)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    uid, r.id, itemId, versionId, multipart.uploadId, name, type, size, kind, position, me.id, now(), data.fromSec ?? null
   )
   return { id: uid, partSize: PART, parts: Math.ceil(size / PART) }
 }
@@ -1313,7 +1323,7 @@ route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) 
   const itemId = await addVersion(db, {
     requestId: u.request_id, itemId: u.item_id, versionId: u.version_id, name: u.name, type: u.type, size: u.size,
     kind: u.kind, position: u.position, width: number(data.width), height: number(data.height), duration: number(data.duration),
-    hasView: u.has_view, hasThumb: u.has_thumb, by: me.id,
+    hasView: u.has_view, hasThumb: u.has_thumb, by: me.id, fromSec: u.from_sec,
     also: [
       ['DELETE FROM uploads WHERE id = ?', u.id],
       ['INSERT OR IGNORE INTO finished_uploads (id, item_id, version_id, at) VALUES (?, (SELECT item_id FROM versions WHERE id = ?), ?, ?)', u.id, u.version_id, u.version_id, now()],
@@ -1386,7 +1396,7 @@ async function addVersion(db, v) {
   if (!itemId) {
     itemId = id()
     const place = v.position ?? ((await db.first('SELECT MAX(position) AS p FROM items WHERE request_id = ?', v.requestId))?.p ?? 0) + 1
-    writes.push(['INSERT INTO items (id, request_id, position, kind, created_at) VALUES (?, ?, ?, ?, ?)', itemId, v.requestId, place, v.kind, at])
+    writes.push(['INSERT INTO items (id, request_id, position, kind, created_at, from_sec) VALUES (?, ?, ?, ?, ?, ?)', itemId, v.requestId, place, v.kind, at, v.fromSec ?? null])
   } else {
     writes.push(['UPDATE items SET kind = ? WHERE id = ?', v.kind, itemId])
   }
@@ -1495,11 +1505,14 @@ async function removeVersions(env, db, where, ...args) {
 
 route('DELETE', '/api/items/:id', async ({ env, db, params }) => {
   const item = await db.first('SELECT id FROM items WHERE id = ?', params.id)
-  if (!item) return json({ ok: true })
-  await removeVersions(env, db, 'v.item_id = ?', item.id)
-  await db.run('DELETE FROM items WHERE id = ?', item.id)
+  if (item) await removeItem(env, db, item.id)
   return json({ ok: true })
 }, 'team')
+
+async function removeItem(env, db, iid) {
+  await removeVersions(env, db, 'v.item_id = ?', iid)
+  await db.run('DELETE FROM items WHERE id = ?', iid)
+}
 
 // Many photos out of one review at once (the near-identical ones of a burst), with their files, answers and notes,
 // in a few statements however many there are. The list goes in as one JSON value: D1 takes 100 values a statement.
@@ -1524,7 +1537,7 @@ route('POST', '/api/requests/:id/alike', async ({ request, env, db, params, me }
 }, 'team')
 
 // The media team's Settings: the Claude key, put in, changed or taken out. Only its last four characters come back.
-route('GET', '/api/settings', async ({ env, db }) => json({ ok: true, claude: await claudeKeyInfo(env, db), computers: await computersNow(db) }), 'team')
+route('GET', '/api/settings', async ({ env, db }) => json({ ok: true, claude: await claudeKeyInfo(env, db), computers: await computersNow(db), storage: await storage(db) }), 'team')
 route('POST', '/api/settings/claude', async ({ request, env, db }) => {
   await saveClaudeKey(env, db, (await body(request)).key)
   return json({ ok: true, claude: await claudeKeyInfo(env, db) })
@@ -1811,4 +1824,4 @@ route('DELETE', '/api/notes/:id', async ({ env, db, params, me }) => {
 
 // ---------- Clips from a sermon ----------
 
-clipRoutes(route, { body, bytes, files, serve, guessesLeft, wrongGuess, background, removeRequest, startUpload })
+clipRoutes(route, { body, bytes, files, serve, guessesLeft, wrongGuess, background, removeRequest, removeItem, startUpload, sendOut })

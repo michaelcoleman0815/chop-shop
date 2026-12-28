@@ -1,18 +1,17 @@
 // What the media team sees: every review and where it stands, a page per review to drop files in and send
 // it, a page per photo or video with every answer and note, and the list of people.
 
-import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill, menu, arrive, shut } from './ui.js'
+import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, face, called, long, listWords, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill, menu, arrive, shut, softly } from './ui.js'
 import { notifyCard } from './notify.js'
-import { viewer, thumb, cover, whole, shape, sameShape, atWords } from './media.js'
+import { viewer, thumb, cover, shape, sign, swipes, atWords } from './media.js'
+import { hasSent, lookAtReviews, stands, standsLine } from './side.js'
 import { upload, dropped, usable, keepAwake, patiently, kindOf, RAW, lookAt } from './upload.js'
 import { findSets, bestOf, sameFiles, batches, measure as measurePhoto } from './dupes.js'
 import { wall as photoWall } from './wall.js'
 import { stepper } from './steps.js'
 import { mightMakeCopies, makeCopy, tellNotMade, CantCopy } from './phone.js'
-import { answeredMarks } from './pastor.js'
 
-const STATUS = { draft: 'Not sent yet', waiting: 'With pastors', changes: 'Needs changes', out: 'Not approved', approved: 'Ready to post' }
-const pill = (status) => h('span', { class: `pill pill-${status}` }, STATUS[status])
+const phone = window.matchMedia('(max-width: 47.99rem)')
 
 // When a review deletes itself (config.keepDays after it was sent, or started), in words: "in 11 days".
 function goesIn(r, keepDays) {
@@ -22,20 +21,18 @@ function goesIn(r, keepDays) {
   return { days, words: days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`, soon: days <= 3 }
 }
 
-// How far one pastor has got: their initial in a ring that fills as they answer, "12 of 60" or "Done", and how many
-// need changes. The review page and the list both show it.
-// "Done" only once they've sent their answers; everything answered but not sent yet still reads "60 of 60".
-export const hasSent = (p) => Boolean(p.finished ?? p.finishedAt)
-export function progressChip(p, total) {
+// How far one pastor has got: their initial in a ring that fills as they answer, green once they've sent their answers,
+// with "12 of 60" beside it until then (everything answered but not sent yet still reads "60 of 60").
+function progressChip(p, total) {
   const done = total - p.waiting
+  const all = !p.waiting && hasSent(p)
   return h('span', { class: 'progress-chip', title: p.toldAt ? `Told ${ago(p.toldAt)}` : 'Not told yet' },
-    h('span', { class: 'face', 'aria-hidden': 'true', dataset: { done: p.waiting || !hasSent(p) ? '' : '1' }, style: { '--part': `${total ? Math.round((done / total) * 100) : 0}%` } }, h('i', null, initial(p.name))),
+    face(p.name, total ? done / total : 0, all),
     h('b', null, firstName(p.name)),
-    h('span', { class: 'muted' }, p.waiting || !hasSent(p) ? `${done} of ${total}` : 'Done'),
-    p.changes ? h('span', { class: 'mark-pill pill-changes', 'aria-label': plural(p.changes, 'needs changes', 'need changes') }, icon('pencil'), String(p.changes)) : null)
+    all ? h('span', { class: 'visually-hidden' }, ' has finished') : h('span', { class: 'muted' }, total > 1 ? `${done} of ${total}` : 'Not yet'))
 }
 
-async function newReview() {
+export async function newReview() {
   try {
     const { id } = await api.post('/api/requests', {})
     go(`/r/${id}`)
@@ -46,49 +43,38 @@ async function newReview() {
 
 // ---------- Every review ----------
 
+// Every one as its picture, whole, with its name and where it stands under it. A computer has the same list down its left
+// (side.js), so there this page is only for the ones put away.
 export async function teamHome(app, { archived = false } = {}) {
   const [{ requests, storage }, { people }] = await Promise.all([api.get(`/api/requests${archived ? '?archived=1' : ''}`), api.get('/api/people')])
   const goes = (r) => goesIn(r, storage?.keepDays)
   const pastors = people.filter((p) => p.role === 'pastor')
-  const row = (r) => link(`/r/${r.id}`, { class: 'tile' },
-    cover(r.thumbs, r.tall),
-    h('div', { class: 'tile-body' },
-      h('div', null,
-        h('div', { class: 'rq-head' }, h('div', { class: 'rq-title' }, r.title || 'Untitled review'), pill(r.status)),
-        // When it deletes itself is only worth a word once that's close.
-        h('div', { class: 'rq-meta' }, h('span', { class: r.count ? 'not-phone' : null }, `${r.count ? r.things : 'Nothing added yet'} · `),
-          h('span', { class: goes(r)?.soon ? 'not-phone' : null }, `${r.sentAt ? `sent ${ago(r.sentAt)}` : `started ${ago(r.createdAt)}`}`),
-          goes(r)?.soon ? h('span', { class: 'goes-soon' }, h('span', { class: 'not-phone' }, ' · '), `deletes ${goes(r).words}`) : null)
-      ),
-      r.sentAt && r.reviewers.length ? h('div', { class: 'progress' }, r.reviewers.map((p) => progressChip(p, r.count))) : null
-    )
-  )
-  // The ones waiting on the team first (ready to post, turned down, or changes asked for), then the ones with the pastors, then the
-  // ones not sent yet; newest first in each. The word beside each title says which it is.
-  const TURN = { approved: 0, changes: 0, out: 0, waiting: 1, draft: 2 }
-  const list = archived ? requests : [...requests].sort((a, b) => TURN[a.status] - TURN[b.status])
+  const card = (r) => link(`/r/${r.id}`, { class: 'rev' },
+    cover(r.thumbs, r.tall, { shape: r.shape }),
+    h('span', { class: 'rev-line' }, h('b', null, r.title || 'Untitled review'), standsLine(stands(r))),
+    // When it deletes itself is only worth a word once that's close.
+    goes(r)?.soon ? h('span', { class: 'goes-soon' }, `Deletes ${goes(r).words}`) : null)
   return h('main', { class: 'page wide stack-lg', id: 'main' },
     h('div', { class: 'page-head' },
       h('h1', null, archived ? 'Put away' : 'Reviews'),
       archived
         ? link('/', { class: 'btn btn-quiet' }, icon('left', 20), 'Open reviews')
-        : h('button', { type: 'button', class: 'btn btn-primary btn-new', onclick: newReview }, icon('plus', 20), h('span', null, 'New review'))
+        : h('button', { type: 'button', class: 'round round-main', 'aria-label': 'New review', title: 'New review', onclick: newReview }, icon('plus', 24))
     ),
-    pastors.length ? null : h('div', { class: 'callout row-between' },
+    archived || pastors.length ? null : h('div', { class: 'callout row-between' },
       h('p', null, 'Add your pastors first, so there’s someone to send reviews to.'),
       link('/settings', { class: 'btn btn-primary btn-small' }, icon('plus', 20), 'Add pastors')),
     requests.length
-      ? h('div', { class: 'tiles' }, list.map(row))
-      : h('div', { class: 'card' }, h('p', { class: 'lead' }, archived
-        ? 'Nothing put away yet. When a review is finished, put it away from its page and it moves here.'
-        : 'No reviews yet. Press New review, drop in the photos and videos, and send it to the pastors.')),
+      ? h('div', { class: 'revs' }, requests.map(card))
+      : h('div', { class: 'empty' }, h('h2', null, archived ? 'Nothing put away yet' : 'No reviews yet'),
+        archived ? null : h('button', { type: 'button', class: 'btn btn-primary btn-tall', onclick: newReview }, 'Start one')),
     archived ? null : notifyCard(app, { offer: true }),
-    archived ? null : h('div', { class: 'foot-line' }, storage ? storageLine(storage) : null, link('/?archived=1', null, 'Reviews put away'))
+    archived ? null : h('div', { class: 'foot-line' }, link('/?archived=1', null, 'Reviews put away'))
   )
 }
 
-// How much of Cloudflare's free storage the photos and videos take, and that old reviews go by themselves.
-function storageLine({ used, free, keepDays }) {
+// How much of Cloudflare's free storage the photos and videos take, and that old reviews go by themselves. On Settings.
+export function storageLine({ used, free, keepDays }) {
   const share = free ? used / free : 0
   const words = `${size(used)} of the free ${size(free)} used`
   // One quiet line while there's room; a box with a bar once it's filling up.
@@ -126,10 +112,8 @@ export async function tellDialog(app, results, title) {
       h('details', null, h('summary', { class: 'small muted' }, 'See the message'), box)
     )
   })
-  const lead = results.every((x) => x.sent || x.pushed)
-    ? 'Everyone has been told.'
-    : 'Each person has their own link, so their answers come back with their name. On your phone, Text from my phone opens Messages with it written.'
-  await dialog(title, h('div', { class: 'stack' }, h('p', { class: 'muted' }, lead), ...rows), { actions: [{ label: 'Done', primary: true }] })
+  const lead = results.every((x) => x.sent || x.pushed) ? h('p', { class: 'muted' }, 'Everyone has been told.') : null
+  await dialog(title, h('div', { class: 'stack' }, lead, ...rows), { actions: [{ label: 'Done', primary: true }] })
 }
 
 // ---------- One review ----------
@@ -145,8 +129,23 @@ export function standing(item, reviewers) {
   return 'waiting'
 }
 
-const SHOWS = [['all', 'All'], ['fine', 'Approved'], ['some', 'Partly approved'], ['out', 'Not approved'], ['changes', 'Needs changes'], ['waiting', 'Not answered yet']]
-const SAVE_WORDS = { fine: 'approved', some: 'partly approved', out: 'not approved', changes: 'needs changes', waiting: 'not answered yet' }
+// The words over a review's photos. Partly approved is still waiting on someone.
+const SHOWS = [['all', 'All'], ['fine', 'Approved'], ['waiting', 'Waiting'], ['changes', 'Changes'], ['out', 'No']]
+const groupOf = (item, reviewers) => {
+  const is = standing(item, reviewers)
+  return is === 'some' ? 'waiting' : is
+}
+const askedFor = (query) => {
+  const show = query.get('show') === 'some' ? 'waiting' : query.get('show')
+  return SHOWS.some(([k]) => k === show) ? show : 'all'
+}
+
+// Who has said what about one, for its sign: "Approved by everyone", "Changes asked for by Ruth".
+function saidWords(item, reviewers) {
+  const is = standing(item, reviewers)
+  const by = (verdict) => listWords(item.current.decisions.filter((d) => d.verdict === verdict).map((d) => reviewers.find((p) => p.id === d.by)?.name || 'someone no longer asked'))
+  return { fine: 'Approved by everyone', some: `Approved by ${by('approved')}`, changes: `Changes asked for by ${by('changes')}`, out: `Not approved by ${by('out')}`, waiting: 'Nobody has answered yet' }[is]
+}
 
 // Saves the originals: into a folder the person picks where the browser can (Chrome and Edge on a computer),
 // otherwise one download after another.
@@ -206,15 +205,21 @@ function uploadsFor(id) {
 
 export async function teamRequest(app, id) {
   let [data, { people }] = await Promise.all([api.get(`/api/requests/${id}`), api.get('/api/people')])
+  // A sermon's clips wait on the Clips page until they're sent.
+  if (data.request.sermon && !data.request.sentAt) {
+    go(`/clips/${data.request.sermon}`, { replace: true })
+    return h('main', { class: 'page', id: 'main' })
+  }
   const root = h('main', { class: 'page wide review-page', id: 'main' })
-  // The tab and the photo just looked at come from the address, so going back lands where you were.
+  // The answers showing and the photo just looked at come from the address, so going back lands where you were.
   const query = new URLSearchParams(location.search)
-  let show = SHOWS.some(([k]) => k === query.get('show')) ? query.get('show') : 'all'
+  let show = askedFor(query)
   const returnTo = query.get('at')
 
   const reload = async () => {
     data = await api.get(`/api/requests/${id}`)
     render()
+    lookAtReviews()
   }
 
   const title = h('input', { class: 'input-title', placeholder: 'What is this?', 'aria-label': 'What this review is called', maxlength: '120' })
@@ -233,6 +238,7 @@ export async function teamRequest(app, id) {
         await api.patch(`/api/requests/${id}`, { [field]: value })
         saved = value
         data.request[field] = value.trim()
+        lookAtReviews()
       } catch (error) {
         problem(error)
       }
@@ -822,7 +828,7 @@ export async function teamRequest(app, id) {
     if (up.copying) {
       const run = up.copying
       const fraction = Math.min(1, (run.done + run.fraction) / run.total)
-      return liveLine('copying', `Making the videos smaller for phones: ${Math.min(run.done + 1, run.total)} of ${run.total}`,
+      return liveLine('copying', `Making phone copies: ${Math.min(run.done + 1, run.total)} of ${run.total}`,
         ` · ${Math.round(run.fraction * 100)}%`, fraction, () => up.copying?.controller.abort())
     }
     if (copies.cant && uncopied(true).length && !up.copyHush) {
@@ -847,20 +853,8 @@ export async function teamRequest(app, id) {
           drawLine()
         } }, 'Never mind'))
     }
-    // Before it's sent the steps say where it stands.
-    if (!sent) return fill(line, soon)
-    // Sent: each pastor, how far they've got.
-    const total = data.items.length
-    return fill(line,
-      h('span', { class: 'progress' }, data.reviewers.map((p) => progressChip(p, total))),
-      soon)
-  }
-
-  // "Pastor Dave", "Pastor Dave and Pastor Ruth", "Pastor Dave, Pastor Ruth and Zoe", or "4 people".
-  function listWords(names) {
-    const short = names.map((n) => firstName(n))
-    if (short.length > 3) return `${short.length} people`
-    return short.length > 1 ? `${short.slice(0, -1).join(', ')} and ${short.at(-1)}` : short[0] || ''
+    // Where it stands is said already: by the steps before it's sent, and by everyone's rings after.
+    return fill(line, soon)
   }
 
   const warn = (event) => {
@@ -987,8 +981,9 @@ export async function teamRequest(app, id) {
   }
   for (const [type, run] of Object.entries(dragging)) window.addEventListener(type, run)
 
-  // ---------- The review bar: its name, where it stands, and the one thing to do next ----------
+  // ---------- Its name, where it stands, and the one thing to do next ----------
 
+  // A bar along the top before it's sent, and after that the review's own picture with its name across it.
   const heading = h('h1', { class: 'rbar-title' })
   function drawTitle(editing = !data.request.title) {
     if (editing) {
@@ -998,8 +993,9 @@ export async function teamRequest(app, id) {
       fill(heading, title)
       requestAnimationFrame(() => title.focus({ preventScroll: true }))
     } else {
-      fill(heading, h('button', { type: 'button', class: 'title-button', title: 'Rename it', onclick: () => drawTitle(true) },
-        title.value.trim() || data.request.title || 'Untitled review'))
+      const words = title.value.trim() || data.request.title || 'Untitled review'
+      heading.dataset.long = long(words)
+      fill(heading, h('button', { type: 'button', class: 'title-button', title: 'Rename it', onclick: () => drawTitle(true) }, words))
     }
   }
   title.addEventListener('keydown', (event) => {
@@ -1015,17 +1011,46 @@ export async function teamRequest(app, id) {
     if (title.value.trim() && document.activeElement !== title) drawTitle(false)
   }, 0))
 
-  const statusSlot = h('span', { class: 'rbar-status' })
   const actionSlot = h('div', { class: 'rbar-action' })
-  // On a phone the next step sits at the bottom, in reach of a thumb, as the pastors' Send does.
+  // Before it's sent, the next step sits at the foot of the page.
   const dock = h('div', { class: 'rbar-dock' })
-  const back = link(data.request.archivedAt ? '/?archived=1' : '/', { class: 'btn btn-quiet btn-icon rbar-back', 'aria-label': 'All reviews', title: 'All reviews' }, icon('left', 22))
+  const back = link('/', { class: 'round rbar-back', 'aria-label': 'All reviews', title: 'All reviews' }, icon('back', 25))
   const more = menu('More for this review', menuItems)
   const steps = stepper(['Photos', 'People', 'Send'], goStep)
-  const bar = h('header', { class: 'rbar' },
-    h('div', { class: 'rbar-row' }, back, heading, statusSlot, actionSlot, more),
-    steps.el,
-    line)
+  const barRow = h('div', { class: 'rbar-row' })
+  const bar = h('header', { class: 'rbar' }, barRow, steps.el)
+  const heroPic = h('span', { class: 'hero-pic', 'aria-hidden': 'true' })
+  const faces = h('div', { class: 'progress' })
+  // Everything showing, whatever's picked to look at.
+  const getWords = h('span')
+  const get = h('button', { type: 'button', class: 'btn btn-quiet hero-get', onclick: () => save(groupsOf()[show]) }, icon('download', 20), getWords)
+  const acts = h('div', { class: 'acts' })
+  const say = h('div', { class: 'hero-say' })
+  const hero = h('header', { class: 'hero' }, heroPic, say)
+
+  // The picture a review opens on: the first wide one, which has room for the name beside it. A phone is upright, so
+  // there it's the first upright one if there is one.
+  let picShown = ''
+  function drawHero() {
+    const seen = data.items.filter((i) => i.current.view || i.current.thumb)
+    const ratio = (i) => Number(shape(i.current, i.kind))
+    const wide = seen.find((i) => ratio(i) >= 1.2)
+    const pick = phone.matches ? seen.find((i) => ratio(i) < 0.9) || wide || seen[0] : wide
+    root.dataset.pic = data.items.length === 1 ? 'one' : pick ? 'yes' : 'no'
+    const key = pick && root.dataset.pic === 'yes' ? pick.current.id : ''
+    if (key !== picShown) {
+      picShown = key
+      heroPic.style.setProperty('--shape', key ? String(ratio(pick)) : '')
+      fill(heroPic, key ? softly(h('img', { src: fileUrl(key, pick.current.view ? 'view' : 'thumb'), alt: '', decoding: 'async' })) : null)
+    }
+    fill(faces, data.reviewers.map((p) => progressChip(p, data.items.length)))
+    const list = groupsOf()[show]
+    const cleared = groupsOf().fine.length
+    // Beside a button that already downloads the approved ones, it says it's all of them.
+    const taking = cleared > 0 && action.step?.icon === 'download'
+    get.hidden = !list.length || (taking && show === 'all' && cleared === list.length)
+    getWords.textContent = show !== 'all' ? `Download ${list.length}` : taking ? `Download all ${list.length}` : 'Download'
+  }
 
   // ---------- Before it's sent: one step at a time ----------
 
@@ -1138,16 +1163,6 @@ export async function teamRequest(app, id) {
     sendWarn.hidden = !sendWarn.textContent
   }
 
-  // The same as the list's (server/app.js status()): nothing may go out, changes asked for, then anyone still looking, then ready.
-  function statusOf() {
-    if (!data.request.sentAt) return 'draft'
-    if (!data.items.length || !data.reviewers.length) return 'waiting'
-    if (data.items.every((i) => i.current.decisions.some((d) => d.verdict === 'out'))) return 'out'
-    if (data.reviewers.some((p) => p.changes)) return 'changes'
-    if (data.reviewers.some((p) => p.waiting > 0 || !hasSent(p))) return 'waiting'
-    return 'approved'
-  }
-
   // The one thing to do next: add photos, send it, remind whoever hasn't finished, or take the cleared ones.
   function nextStep() {
     const sent = Boolean(data.request.sentAt)
@@ -1165,7 +1180,7 @@ export async function teamRequest(app, id) {
     }
     const waiting = data.reviewers.filter((p) => p.waiting || !hasSent(p))
     if (waiting.length) {
-      return { label: waiting.length === 1 ? `Remind ${firstName(waiting[0].name)}` : `Remind the ${waiting.length}`, icon: 'send', quiet: true, run: () => sendTo(waiting.map((p) => p.id), 'Reminders') }
+      return { label: waiting.length === 1 ? `Remind ${firstName(waiting[0].name)}` : `Remind the ${waiting.length}`, icon: 'send', run: () => sendTo(waiting.map((p) => p.id), 'Reminders') }
     }
     const cleared = groupsOf().fine
     // With Drive connected they file themselves: the next step is to open the folder.
@@ -1207,8 +1222,6 @@ export async function teamRequest(app, id) {
   // many times a minute, and a button made again between pressing and letting go never gets the click.
   let action = { kind: '', step: null, buttons: [] }
   function renderAction() {
-    const sent = Boolean(data.request.sentAt)
-    if (sent) fill(statusSlot, pill(statusOf()))
     const step = nextStep()
     const kind = step ? [step.icon, step.quiet, step.href].join('|') : ''
     if (kind !== action.kind || !step) {
@@ -1257,8 +1270,8 @@ export async function teamRequest(app, id) {
       sent ? { label: data.request.note ? 'Your note to the pastors' : 'Add a note for the pastors', icon: 'message', run: editNote } : null,
       sent ? { label: 'Ask someone else', icon: 'people', run: askSomeoneElse } : null,
       data.reviewing ? { label: 'Review it yourself', icon: 'eye', run: () => go(`/review/${id}`) } : null,
-      // With several, Download sits beside the tabs and follows them.
-      sent && data.items.length === 1 ? { label: 'Download it', icon: 'download', run: () => save(data.items) } : null,
+      // On a phone Download is only here.
+      sent && phone.matches && data.items.length ? { label: data.items.length === 1 ? 'Download it' : `Download ${groupsOf()[show].length}`, icon: 'download', run: () => save(groupsOf()[show]) } : null,
       data.items.filter((i) => i.kind === 'photo').length > 1 ? { label: 'Delete near-identical photos', icon: 'trash', run: () => removeNear().catch(problem) } : null,
       '-',
       sent ? { label: data.request.archivedAt ? 'Bring back' : 'Put away', icon: 'archive', run: putAway } : null,
@@ -1335,56 +1348,37 @@ export async function teamRequest(app, id) {
   const who = h('section', { class: 'step-page step-narrow' })
   const sendStage = h('section', { class: 'step-page step-narrow' }, sendPics, sendHead, sendWarn,
     h('div', { class: 'stack send-note' }, h('label', { class: 'label', for: 'team-note' }, 'A note for the pastors'), note))
-  const tabs = h('div', { class: 'tabs-row' })
+  const tabs = h('div', { class: 'sort', role: 'group', 'aria-label': 'Show' })
   const saveStatus = h('span', { class: 'muted small', role: 'status' })
   const items = h('div', { class: 'items' })
   const body = h('div', { class: 'stack-lg review-body' })
 
   const groupsOf = () => {
-    const groups = { all: data.items, fine: [], some: [], out: [], changes: [], waiting: [] }
-    for (const item of data.items) groups[standing(item, data.reviewers)].push(item)
+    const groups = { all: data.items, fine: [], waiting: [], changes: [], out: [] }
+    for (const item of data.items) groups[groupOf(item, data.reviewers)].push(item)
     return groups
   }
   const showQuery = () => (show !== 'all' ? `?show=${show}` : '')
 
-  function card(item, compact) {
+  // The whole photo and nothing else: what's been said is a sign on its corner, and a clip has its length.
+  function card(item) {
     const v = item.current
-    const said = v.decisions
-    const good = said.filter((d) => d.verdict === 'approved').length
-    const changes = said.filter((d) => d.verdict === 'changes').length
-    const out = said.filter((d) => d.verdict === 'out').length
-    const open = v.notes.filter((n) => !n.done).length
-    // Still to answer: the people asked now. Someone removed from the list keeps their answers but isn't waited on.
-    const waiting = data.reviewers.filter((p) => !said.some((d) => d.by === p.id)).length
     const sent = Boolean(data.request.sentAt)
-    // Small tiles show each answer as a count, and say who gave it when the pointer rests on it.
-    const everyone = standing(item, data.reviewers) === 'fine'
-    const whoSaid = (verdict) => said.filter((d) => d.verdict === verdict)
-      .map((d) => firstName(data.reviewers.find((p) => p.id === d.by)?.name || '') || 'someone no longer asked').join(', ')
-    const marks = !sent
-      ? h('span', { class: 'muted small' }, `${kindWord(item.kind)} · ${size(v.size || 0)}`)
-      : compact
-        ? h('div', { class: 'marks' },
-          good ? h('span', { class: 'mark-pill pill-approved', title: everyone ? 'Approved by everyone asked' : `Approved by ${whoSaid('approved')}` },
-            icon('check'), everyone ? null : String(good), h('span', { class: 'visually-hidden' }, everyone ? 'Approved by everyone' : ` approved, by ${whoSaid('approved')}`)) : null,
-          out ? h('span', { class: 'mark-pill pill-out', title: `Not approved by ${whoSaid('out')}` }, icon('x'), String(out), h('span', { class: 'visually-hidden' }, ` not approved, by ${whoSaid('out')}`)) : null,
-          changes ? h('span', { class: 'mark-pill pill-changes', title: `Changes asked for by ${whoSaid('changes')}` }, icon('pencil'), String(changes), h('span', { class: 'visually-hidden' }, ` need changes, asked by ${whoSaid('changes')}`)) : null,
-          // A change asked for always comes with a note, so the note only shows on its own.
-          open && !changes ? h('span', { class: 'mark-pill pill-waiting' }, icon('message'), String(open), h('span', { class: 'visually-hidden' }, ` ${open === 1 ? 'note' : 'notes'}`)) : null)
-        : h('div', { class: 'marks' },
-          answeredMarks({ approved: good, changes, out }),
-          waiting > 0 ? h('span', { class: 'mark-pill pill-draft' }, icon('clock'), `${waiting} to go`) : null,
-          open ? h('span', { class: 'mark-pill pill-waiting' }, icon('message'), plural(open, 'note')) : null)
-    return link(`/r/${id}/i/${item.id}${showQuery()}`, { class: 'item', id: `tile-${item.id}`, style: { '--shape': shape(v, item.kind) } },
-      // Its screen-sized picture on a big tile; the small one is enough for a grid of hundreds.
-      h('div', { class: 'item-pic' }, compact || !v.thumb ? thumb(v, item.kind, '') : whole(fileUrl(v.id, v.view ? 'view' : 'thumb'), { small: fileUrl(v.id, 'thumb') }),
-        item.kind === 'video' && v.duration ? h('span', { class: 'tag' }, clock(v.duration)) : v.number > 1 ? h('span', { class: 'tag' }, `Version ${v.number}`) : null),
-      h('div', { class: 'item-body' }, h('div', { class: 'item-name', title: v.name }, v.name), marks))
+    const is = sent ? standing(item, data.reviewers) : ''
+    const words = sent ? saidWords(item, data.reviewers) : ''
+    const name = called(v.name)
+    // Its screen-sized picture while there are few enough; the small one is enough for hundreds.
+    const pic = !v.thumb ? thumb(v, item.kind) : softly(h('img', { src: fileUrl(v.id, v.view && data.items.length <= 40 ? 'view' : 'thumb'), alt: '', loading: 'lazy', decoding: 'async' }))
+    return link(`/r/${id}/i/${item.id}${showQuery()}`, { class: 'item', id: `tile-${item.id}`, 'aria-label': [name, words].filter(Boolean).join(': '), title: name, dataset: { is }, style: { '--shape': shape(v, item.kind) } },
+      pic,
+      sent ? sign(is) : null,
+      // A change asked for always comes with a note, so a note only shows by itself on one that has neither.
+      sent && !['changes', 'out'].includes(is) && v.notes.some((n) => !n.done) ? h('span', { class: 'sign wants second' }, icon('message', 15)) : null,
+      item.kind === 'video' && v.duration ? h('span', { class: 'time' }, clock(v.duration)) : v.number > 1 ? h('span', { class: 'time' }, `Version ${v.number}`) : null)
   }
 
   function renderItems() {
     const sent = Boolean(data.request.sentAt)
-    const compact = data.items.length > 24
     const groups = groupsOf()
     if (show !== 'all' && !groups[show].length) {
       show = 'all'
@@ -1395,38 +1389,30 @@ export async function teamRequest(app, id) {
       fill(gridHead, h('h2', { tabindex: '-1' }, data.request.things),
         h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => picker.click() }, icon('plus', 20), 'Add more'))
     }
-    // Tabs by answer, once pastors have it: each says how many, and the download follows the tab.
-    if (sent && data.items.length > 1) {
-      tabs.hidden = false
-      fill(tabs,
-        h('div', { class: 'filters', role: 'group', 'aria-label': 'Show' },
-          SHOWS.filter(([k]) => k === 'all' || groups[k].length).map(([k, label]) => h('button', {
-            type: 'button', 'aria-pressed': String(show === k), onclick: () => {
-              show = k
-              history.replaceState(null, '', `/r/${id}${showQuery()}`)
-              renderItems()
-              arrive(items)
-            }
-          }, label, h('b', null, String(groups[k].length))))),
-        h('div', { class: 'row tabs-save' }, saveStatus,
-          h('button', {
-            type: 'button', class: 'btn btn-quiet btn-small', onclick: () => save(list),
-            'aria-label': show === 'all' ? `Download all ${list.length}` : `Download these ${list.length}`
-          }, icon('download', 18), show === 'all' ? `Download all ${list.length}` : `Download these ${list.length}`)))
-    } else {
-      tabs.hidden = true
+    // By answer, once there's more than one kind of it: each word says how many, and Download follows it.
+    const kinds = SHOWS.filter(([k]) => k === 'all' || groups[k].length)
+    tabs.hidden = !sent || kinds.length < 3
+    if (!tabs.hidden) {
+      fill(tabs, kinds.map(([k, label]) => h('button', {
+        type: 'button', 'aria-pressed': String(show === k), onclick: () => {
+          show = k
+          history.replaceState(null, '', `/r/${id}${showQuery()}`)
+          renderItems()
+          drawHero()
+          arrive(items)
+        }
+      }, label, h('i', null, String(groups[k].length)))))
     }
-    items.className = compact ? 'items compact' : 'items'
-    // A handful of clips that are all one shape get tiles of that shape, so a vertical clip shows whole.
-    const one = compact ? '' : sameShape(data.items)
-    items.style.setProperty('--tile', one)
-    items.classList.toggle('tall', Boolean(one) && one < 0.8)
-    fill(items, list.map((item) => card(item, compact)))
+    // Clips are all upright, so they stand side by side at one size. Anything else goes in rows, each photo whole and
+    // each row one height.
+    const upright = data.items.every((i) => shape(i.current, i.kind) < 0.8)
+    items.className = `items ${upright ? 'upright' : 'rows'}${data.items.length <= 6 ? ' few' : ''}`
+    fill(items, list.map(card))
   }
 
   async function save(list) {
     try {
-      const how = await saveAll(list, (k, n) => fill(saveStatus, k < n ? `Saving ${k + 1} of ${n}…` : ''))
+      const how = await saveAll(list, (k, n) => fill(saveStatus, k < n ? `Saving ${k + 1} of ${n}` : ''))
       if (how === 'folder') toast(`Saved ${plural(list.length, 'file')} in the folder you picked.`)
       if (how === 'downloads') toast(`${plural(list.length, 'download')} started. If the browser asks whether to allow several, say yes.`)
     } catch (error) {
@@ -1500,35 +1486,61 @@ export async function teamRequest(app, id) {
     .filter((v) => v && !v.phone && !v.phoneWhy && (all || !up.copyTried.has(v.id)))
   const renderFooter = () => renderAction()
 
-  // Sent: just the photos; the note and adding more are in ⋯ (and files can still be dropped anywhere).
+  // Sent: just the photos; the note and adding more are in ⋯ (and files can still be dropped anywhere). When there's only
+  // one, the review is that one: it plays here, with what everyone said beside it.
+  let panel = null
+  let panelOf = ''
   function drawBody() {
     showing = ''
     wall?.stop()
     wall = null
-    bar.append(line)
     line.hidden = false
-    fill(body, h('section', { class: 'stack photos' }, h('h2', { class: 'visually-hidden' }, 'Photos and videos'), data.items.length ? null : drop, items))
+    const [one] = data.items
+    const key = data.items.length === 1 ? JSON.stringify([one, data.reviewers]) : ''
+    if (key && key === panelOf) return
+    panel?.stop()
+    panel = key ? onePanel(data, one) : null
+    panelOf = key
+    if (panel) fill(body, panel.stage, panel.said)
+    else fill(body, h('section', { class: 'photos' }, h('h2', { class: 'visually-hidden' }, 'Photos and videos'), data.items.length ? null : drop, items))
+  }
+
+  // The bar before it's sent, and the picture after: the same name, button and menu in either.
+  let laid = null
+  function lay(sent) {
+    if (laid === sent) return
+    laid = sent
+    if (sent) {
+      fill(acts, actionSlot, get, more, saveStatus)
+      fill(say, heading, faces, acts, line)
+      hero.append(back)
+      bar.replaceWith(hero)
+    } else {
+      fill(barRow, back, heading, actionSlot, more)
+      bar.append(line)
+      hero.replaceWith(bar)
+    }
   }
 
   function render() {
     const sent = Boolean(data.request.sentAt)
     root.classList.toggle('draft', !sent)
-    steps.el.hidden = sent
-    statusSlot.hidden = !sent
-    bar.querySelector('.rbar-back').setAttribute('href', data.request.archivedAt ? '/?archived=1' : '/')
+    lay(sent)
+    back.setAttribute('href', data.request.archivedAt ? '/?archived=1' : '/')
     if (document.activeElement !== title) drawTitle()
     // Someone just tapped, and not saved yet, stays as tapped.
     if (picked) data.reviewers = people.filter((p) => picked.has(p.id))
     if (sent) drawBody()
     drawLine()
     if (sent || showing === 'grid') renderItems()
-    if (!sent) tabs.hidden = true
+    if (sent) drawHero()
+    else tabs.hidden = true
     if (!sent && showing === 'people') renderWho()
   }
 
   root.append(bar, tabs, body, dock, overlay, picker, folder)
   render()
-  // The tabs stick just under the bar, however tall it is.
+  // The steps take the height that's left between the bar and the button, however tall those are.
   const measure = new ResizeObserver(() => {
     root.style.setProperty('--rbar-h', `${bar.offsetHeight}px`)
     root.style.setProperty('--dock-h', `${dock.offsetHeight}px`)
@@ -1622,7 +1634,7 @@ export async function teamRequest(app, id) {
       up.copying = null
       up.lastCopy = run
       if (!busy()) keepAwake(false)
-      if (run.made) toast(`Made ${run.made === 1 ? 'a video' : `${run.made} videos`} smaller for phones.`)
+      if (run.made) toast(run.made === 1 ? 'The phone copy is made.' : 'The phone copies are made.')
       up.page?.drawCopies()
       up.page?.refresh()
     }
@@ -1680,6 +1692,7 @@ export async function teamRequest(app, id) {
       for (const [type, run] of Object.entries(dragging)) window.removeEventListener(type, run)
       measure.disconnect()
       wall?.stop()
+      panel?.stop()
       if (!busy() && !up.copying && !up.scanning && !up.choosing) window.removeEventListener('beforeunload', warn)
     }
   }
@@ -1687,92 +1700,95 @@ export async function teamRequest(app, id) {
 
 // ---------- One photo or video ----------
 
-function noteCard(n, number, { seek, onChange }) {
-  const done = h('button', {
-    type: 'button', class: 'btn btn-quiet btn-small', 'aria-pressed': String(n.done),
-    onclick: async () => {
-      try {
-        await api.patch(`/api/notes/${n.id}`, { done: !n.done })
-        n.done = !n.done
-        onChange()
-      } catch (error) {
-        problem(error)
-      }
-    }
-  }, icon('check', 18), n.done ? 'Done' : 'Mark as done')
-  return h('article', { class: `note${n.done ? ' done' : ''}`, dataset: { id: n.id } },
-    h('span', { class: 'avatar', 'aria-hidden': 'true' }, initial(n.by.name)),
-    h('div', { class: 'note-body' },
-      h('div', { class: 'note-head' },
-        h('b', null, n.by.name),
-        h('span', { class: 'muted small' }, ago(n.at)),
-        n.x !== null && n.x !== undefined ? h('span', { class: 'badge-pin', title: 'Where on the picture' }, String(number)) : null,
-        n.t !== null && n.t !== undefined && seek ? h('button', { type: 'button', class: 'at', onclick: () => seek(n.t) }, icon('clock', 15), atWords(n.t)) : null
-      ),
-      n.text ? h('p', { class: 'said' }, n.text) : null,
-      n.voice ? h('audio', { controls: true, preload: 'none', src: `/api/notes/${n.id}/voice` }) : null,
-      onChange ? h('div', { class: 'note-actions' }, done) : null
-    )
-  )
+// The picture, and each person asked with their answer and their words under it.
+function onePanel(data, item) {
+  const v = item.current
+  // On a computer it's as tall as the page has room for; on a phone it's the width of it.
+  const view = viewer(item, { maxHeight: () => (phone.matches ? 0.72 : 'fill'), onPin: (p) => light(p.id) })
+  const notes = v.notes.map((n, k) => ({ ...n, n: k + 1 }))
+  view.setPins(notes.map((n) => ({ id: n.id, x: n.x, y: n.y, t: n.t, n: n.n })))
+  const said = h('div', { class: 'ans' })
+  const words = { approved: ['fine', 'Approved'], changes: ['changes', 'Wants a change'], out: ['out', 'Not approved'] }
+  const quote = (n) => h('div', { class: `quote${n.done ? ' done' : ''}`, dataset: { id: n.id } },
+    n.text ? h('p', null, n.text) : null,
+    n.voice ? h('audio', { controls: true, preload: 'none', src: `/api/notes/${n.id}/voice` }) : null,
+    h('div', { class: 'quote-foot' },
+      n.x !== null && n.x !== undefined ? h('span', { class: 'badge-pin', title: 'Where on the picture' }, String(n.n)) : null,
+      n.t !== null && n.t !== undefined ? h('button', { type: 'button', class: 'at', onclick: () => view.seek(n.t) }, icon('clock', 15), atWords(n.t)) : null,
+      h('button', { type: 'button', class: 'quote-done', 'aria-pressed': String(n.done), onclick: async () => {
+        try {
+          await api.patch(`/api/notes/${n.id}`, { done: !n.done })
+          n.done = !n.done
+          draw()
+        } catch (error) {
+          problem(error)
+        }
+      } }, icon('check', 15), n.done ? 'Done' : 'Mark as done')))
+  const row = (p, end) => h('div', { class: 'ans-row' }, face(p.name), h('b', null, firstName(p.name)), end)
+  function draw() {
+    // Someone taken off the review since keeps what they said.
+    const asked = new Set(data.reviewers.map((p) => p.id))
+    const others = [...new Map(notes.filter((n) => !asked.has(n.by.id)).map((n) => [n.by.id, n.by])).values()]
+    fill(said, data.reviewers.map((p) => {
+      const d = v.decisions.find((x) => x.by === p.id)
+      const mine = notes.filter((n) => n.by.id === p.id)
+      return [row(p, d ? sign(words[d.verdict][0], words[d.verdict][1]) : h('span', { class: 'muted' }, 'Not yet')), mine.map(quote)]
+    }), others.map((p) => [row(p), notes.filter((n) => n.by.id === p.id).map(quote)]))
+  }
+  function light(noteId) {
+    view.light(noteId)
+    for (const el of said.querySelectorAll('.quote')) el.classList.toggle('lit', el.dataset.id === noteId)
+    said.querySelector(`[data-id="${noteId}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }
+  draw()
+  return { stage: h('div', { class: 'solo-stage' }, view.el), said, view, stop: () => view.stop() }
 }
 
-export async function teamItem(app, id, itemId) {
-  const data = await api.get(`/api/requests/${id}`)
+// `sermon`: the clip is still on the Clips page (clips.js), not sent to anyone: { to: the way back, title, send }.
+export async function teamItem(app, id, itemId, sermon = null) {
+  // Going from one to the next, what was read a moment ago will do.
+  const data = await api.get(`/api/requests/${id}`, { within: 20000 })
   const item = data.items.find((i) => i.id === itemId)
-  // The tab it was opened from: Previous and Next go through that, and Back returns to it, at this photo.
-  const asked = new URLSearchParams(location.search).get('show')
-  const show = SHOWS.some(([k]) => k === asked) ? asked : 'all'
+  // The answers it was opened from: the others go through those, and Back returns to them, at this photo.
+  const show = askedFor(new URLSearchParams(location.search))
   const showQuery = show !== 'all' ? `?show=${show}` : ''
-  const backTo = `/r/${id}?${show !== 'all' ? `show=${show}&` : ''}at=${itemId}`
-  const back = link(backTo, { class: 'back' }, icon('left', 20), data.request.title || 'This review')
-  if (!item) return h('main', { class: 'page stack', id: 'main' }, link(`/r/${id}${showQuery}`, { class: 'back' }, icon('left', 20), data.request.title || 'This review'), h('h1', null, 'Not here any more'), h('p', { class: 'lead' }, 'This photo or video was taken out of the review.'))
+  const name = sermon?.title || data.request.title || 'This review'
+  const backTo = sermon ? sermon.to : `/r/${id}?${show !== 'all' ? `show=${show}&` : ''}at=${itemId}`
+  const pathOf = (i) => (sermon ? `${sermon.to}/${i.id}` : `/r/${id}/i/${i.id}${showQuery}`)
+  if (!item) {
+    return h('main', { class: 'page stack', id: 'main' }, link(sermon ? sermon.to : `/r/${id}${showQuery}`, { class: 'back' }, icon('back', 20), name),
+      h('h1', null, 'Not here any more'), h('p', { class: 'lead' }, 'This photo or video was taken out of the review.'))
+  }
   const v = item.current
-  const set = show === 'all' ? data.items : data.items.filter((i) => i === item || standing(i, data.reviewers) === show)
+  const set = show === 'all' ? data.items : data.items.filter((i) => i === item || groupOf(i, data.reviewers) === show)
   const at = set.indexOf(item)
   const before = set[at - 1]
   const after = set[at + 1]
-  const which = { all: '', fine: ' approved', some: ' partly approved', out: ' not approved', changes: ' needing changes', waiting: ' not answered yet' }[show]
-  // Both buttons always in the same place, so clicking Next again and again lands on Next.
-  const step = (to, label, iconName, trailing) => to
-    ? link(`/r/${id}/i/${to.id}${showQuery}`, { class: 'btn btn-quiet btn-small' }, trailing ? null : icon(iconName, 18), h('span', null, label), trailing ? icon(iconName, 18) : null)
-    : h('button', { type: 'button', class: 'btn btn-quiet btn-small', disabled: true }, trailing ? null : icon(iconName, 18), h('span', null, label), trailing ? icon(iconName, 18) : null)
-  const nav = set.length > 1 ? h('div', { class: 'item-nav' },
-    step(before, 'Previous', 'left', false),
-    step(after, 'Next', 'right', true),
-    h('span', { class: 'muted small', style: { 'align-self': 'center' } }, `${at + 1} of ${set.length}${which}`)) : null
+  const step = (to) => to && go(pathOf(to))
   const keys = (event) => {
     if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return
-    if (/^(INPUT|TEXTAREA|SELECT|VIDEO|AUDIO)$/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable) return
-    if (event.target?.closest?.('video, audio')) return
+    if (/^(INPUT|TEXTAREA|SELECT|AUDIO)$/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable) return
     if (document.querySelector('dialog[open]')) return
-    if (event.key === 'ArrowLeft' && before) go(`/r/${id}/i/${before.id}${showQuery}`)
-    else if (event.key === 'ArrowRight' && after) go(`/r/${id}/i/${after.id}${showQuery}`)
+    if (event.key === 'ArrowLeft' && before) step(before)
+    else if (event.key === 'ArrowRight' && after) step(after)
     else if (event.key === 'Escape') go(backTo)
     else return
     event.preventDefault()
   }
   document.addEventListener('keydown', keys)
-  const view = viewer(item, { maxHeight: 0.7, onPin: (p) => light(p.id) })
-  const numbered = v.notes.map((n, k) => ({ ...n, n: k + 1 }))
-  view.setPins(numbered.map((n) => ({ id: n.id, x: n.x, y: n.y, t: n.t, n: n.n })))
-  const notes = h('div', { class: 'notes' })
-  const drawNotes = () => fill(notes, ...(numbered.length
-    ? numbered.map((n) => noteCard(n, n.n, { seek: item.kind === 'video' ? (t) => view.seek(t) : null, onChange: drawNotes }))
-    : [h('p', { class: 'muted' }, data.request.sentAt ? 'No notes on this one yet.' : 'Notes will show here once you send the review.')]))
-  function light(noteId) {
-    view.light(noteId)
-    for (const el of notes.querySelectorAll('.note')) el.classList.toggle('lit', el.dataset.id === noteId)
-    notes.querySelector(`[data-id="${noteId}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  }
-  drawNotes()
+  const { stage, said, view, stop } = onePanel(data, item)
+  swipes(stage, () => view, (by) => step(by > 0 ? after : before))
 
-  const answers = data.reviewers.map((p) => {
-    const d = v.decisions.find((x) => x.by === p.id)
-    const look = d && { approved: ['approved', 'check', 'Approved'], changes: ['changes', 'pencil', 'Needs changes'], out: ['out', 'x', 'Not approved'] }[d.verdict]
-    return h('div', { class: 'reviewer-row' }, h('b', null, p.name), look
-      ? h('span', { class: `pill pill-${look[0]}` }, icon(look[1], 15), look[2])
-      : h('span', { class: 'pill pill-draft' }, 'Hasn’t answered'))
-  })
+  // The others, small, down the side: the one here ringed, each with what's been said about it.
+  const strip = set.length > 1 ? h('nav', { class: 'strip', 'aria-label': 'The others' }, set.map((i) => link(pathOf(i), {
+    class: 'strip-one', title: called(i.current.name), 'aria-label': called(i.current.name), 'aria-current': i === item ? 'true' : null, style: { '--shape': shape(i.current, i.kind) }
+  }, thumb(i.current, i.kind), data.request.sentAt ? sign(standing(i, data.reviewers)) : null))) : null
+  if (strip) {
+    requestAnimationFrame(() => {
+      const here = strip.children[at]
+      strip.scrollTop = here.offsetTop - (strip.clientHeight - here.offsetHeight) / 2
+    })
+  }
 
   const progress = h('div', { class: 'stack', hidden: true, style: { gap: '8px' } })
   const replace = h('input', { type: 'file', accept: 'image/*,video/*,.heic,.heif,.mov,.pdf,.arw,.cr2,.cr3,.nef,.dng,.raf,.orf,.rw2', class: 'visually-hidden', id: 'replace', onchange: async () => {
@@ -1791,7 +1807,7 @@ export async function teamItem(app, id, itemId) {
           label.textContent = word === 'Uploading' ? `${Math.round(fraction * 100)}% of ${size(file.size)}` : word
         }
       })
-      toast('The fixed version is up. Everyone asked will look at it again.')
+      toast(data.request.sentAt ? 'The fixed version is up. Everyone asked will look at it again.' : 'The fixed version is up.')
       go(location.pathname + location.search, { replace: true })
     } catch (error) {
       progress.hidden = true
@@ -1800,57 +1816,52 @@ export async function teamItem(app, id, itemId) {
   } })
 
   const earlier = item.earlier.map((old) => h('details', { class: 'earlier' },
-    h('summary', null, `Version ${old.number}: ${old.name} · ${plural(old.notes.length, 'note')}`),
+    h('summary', null, `Version ${old.number}`),
     h('div', { class: 'stack' },
-      old.thumb ? h('img', { src: fileUrl(old.id, 'thumb'), alt: `Version ${old.number}`, style: { 'border-radius': '12px', 'max-height': '220px', width: 'auto' } }) : null,
-      h('div', { class: 'marks' }, answeredMarks({
-        approved: old.decisions.filter((d) => d.verdict === 'approved').length,
-        changes: old.decisions.filter((d) => d.verdict === 'changes').length
-      })),
-      h('div', { class: 'notes' }, old.notes.map((n, k) => noteCard(n, k + 1, {}))),
-      h('a', { class: 'small', href: fileUrl(old.id, 'original', true) }, `Download version ${old.number}`)
+      old.thumb ? h('img', { src: fileUrl(old.id, 'thumb'), alt: `Version ${old.number}`, style: { 'border-radius': '10px', 'max-height': '220px', width: 'auto' } }) : null,
+      old.notes.map((n) => h('div', { class: 'quote' }, h('b', { class: 'small' }, firstName(n.by.name)), n.text ? h('p', null, n.text) : null,
+        n.voice ? h('audio', { controls: true, preload: 'none', src: `/api/notes/${n.id}/voice` }) : null)),
+      h('a', { class: 'small', href: fileUrl(old.id, 'original', true) }, 'Download this version')
     )
   ))
+  async function takeOut() {
+    if (!(await confirmBox('Take this out?', 'It’s deleted, with its answers and notes.', 'Take it out', { danger: true }))) return
+    try {
+      await api.del(`/api/items/${item.id}`)
+      go(after ? pathOf(after) : sermon ? sermon.to : `/r/${id}${showQuery}`)
+    } catch (error) {
+      problem(error)
+    }
+  }
+  const facts = [kindWord(item.kind), v.width && v.height ? `${v.width} × ${v.height}` : null, v.duration ? clock(v.duration) : null, size(v.size || 0)].filter(Boolean).join(' · ')
+  const wanted = ['changes', 'out'].includes(standing(item, data.reviewers))
+  const words = called(v.name)
 
   return {
-    el: h('main', { class: 'page wide item-page', id: 'main' },
-      h('div', { class: 'item-head' },
-        h('div', { class: 'item-title' },
-          back,
-          h('h1', { class: 'h-small', style: { 'overflow-wrap': 'anywhere' } }, v.name),
-          h('div', { class: 'row' },
-            v.number > 1 ? h('span', { class: 'pill pill-waiting' }, `Version ${v.number}`) : null,
-            h('span', { class: 'muted small not-phone' }, [kindWord(item.kind), v.width && v.height ? `${v.width} × ${v.height}` : null, v.duration ? clock(v.duration) : null, size(v.size || 0)].filter(Boolean).join(' · ')))),
-        nav
-      ),
-      h('div', { class: `split${shape(v, item.kind) < 0.8 ? ' tall' : ''}` },
-        h('div', { class: 'stack' },
-          view.el,
-          h('div', { class: 'row' },
-            h('label', { class: `btn ${['changes', 'out'].includes(standing(item, data.reviewers)) ? 'btn-primary' : 'btn-quiet'}`, for: 'replace' }, icon('refresh', 20), 'Upload a fixed version'),
-            replace,
-            h('a', { class: 'btn btn-quiet', href: fileUrl(v.id, 'original', true) }, icon('download', 20), 'Download'),
-            h('button', { type: 'button', class: 'btn btn-plain', onclick: async () => {
-              if (!(await confirmBox('Take this out of the review?', 'It’s deleted, with its answers and notes.', 'Take it out', { danger: true }))) return
-              try {
-                await api.del(`/api/items/${item.id}`)
-                go(after ? `/r/${id}/i/${after.id}${showQuery}` : `/r/${id}${showQuery}`)
-              } catch (error) {
-                problem(error)
-              }
-            } }, icon('trash', 20), 'Take it out')
-          ),
-          progress,
-          earlier.length ? h('section', { class: 'stack' }, h('h2', null, 'Earlier versions'), earlier) : null
-        ),
-        h('div', { class: 'stack sticky' },
-          data.reviewers.length ? h('section', { class: 'stack' }, h('h2', null, 'Answers'), h('div', { class: 'card', style: { padding: '4px 20px' } }, answers)) : null,
-          h('section', { class: 'stack' }, h('h2', null, 'Notes'), notes)
-        )
-      )
+    el: h('main', { class: 'solo', id: 'main' },
+      // On a phone: the way back, and where this is among the others.
+      h('header', { class: 'solo-head' }, link(backTo, { class: 'round', 'aria-label': `Back to ${name}` }, icon('back', 25)), h('span', null, name),
+        set.length > 1 ? h('em', null, `${at + 1} of ${set.length}`) : null),
+      strip,
+      stage,
+      h('div', { class: 'solo-say' },
+        h('div', { class: 'solo-name' }, h('h1', { dataset: { long: long(words) } }, words),
+          menu('More for this one', () => [
+            { note: facts },
+            sermon ? { label: 'Add a fixed version', icon: 'refresh', run: () => replace.click() } : null,
+            { label: 'Take it out', icon: 'trash', danger: true, run: takeOut }
+          ].filter(Boolean))),
+        link(backTo, { class: 'solo-from' }, icon('back', 18), name, v.number > 1 ? h('span', null, `Version ${v.number}`) : null),
+        said,
+        earlier.length ? h('div', { class: 'stack solo-earlier' }, earlier) : null,
+        progress,
+        h('div', { class: 'solo-acts' },
+          sermon ? sermon.send : h('label', { class: `btn ${wanted ? 'btn-primary' : 'btn-quiet'}`, for: 'replace' }, icon('refresh', 20), 'Add the fixed one'),
+          replace,
+          h('a', { class: 'btn btn-quiet', href: fileUrl(v.id, 'original', true) }, icon('download', 20), 'Download')))
     ),
     stop: () => {
-      view.stop()
+      stop()
       document.removeEventListener('keydown', keys)
     }
   }

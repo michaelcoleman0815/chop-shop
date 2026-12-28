@@ -42,6 +42,7 @@ const PATHS = {
   left: ['m12 19-7-7 7-7', 'M19 12H5'],
   right: ['M5 12h14', 'm12 5 7 7-7 7'],
   chevron: ['m9 18 6-6-6-6'],
+  back: ['m15 18-6-6 6-6'],
   plus: ['M5 12h14', 'M12 5v14'],
   upload: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm17 8-5-5-5 5', 'M12 3v12'],
   download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm7 10 5 5 5-5', 'M12 15V3'],
@@ -52,6 +53,10 @@ const PATHS = {
   clock: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z', 'M12 6v6l4 2'],
   file: ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z', 'M14 2v4a2 2 0 0 0 2 2h4'],
   play: ['m6 3 14 9-14 9V3z'],
+  pause: ['M7 4h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z', 'M15 4h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z'],
+  sound: ['M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z', 'M16 9a5 5 0 0 1 0 6', 'M19.364 18.364a9 9 0 0 0 0-12.728'],
+  mute: ['M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z', 'm22 9-6 6', 'm16 9 6 6'],
+  full: ['M8 3H5a2 2 0 0 0-2 2v3', 'M21 8V5a2 2 0 0 0-2-2h-3', 'M3 16v3a2 2 0 0 0 2 2h3', 'M16 21h3a2 2 0 0 0 2-2v-3'],
   x: ['M18 6 6 18', 'm6 6 12 12'],
   refresh: ['M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8', 'M21 3v5h-5', 'M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16', 'M8 16H3v5'],
   archive: ['M3 3h18v5H3z', 'M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8', 'M10 12h4'],
@@ -133,6 +138,11 @@ export const memory = {
       localStorage.setItem(MEMORY + path, text)
     } catch {}
   },
+  drop(path) {
+    try {
+      localStorage.removeItem(MEMORY + path)
+    } catch {}
+  },
   forget() {
     try {
       for (const key of Object.keys(localStorage)) if (key.startsWith(MEMORY)) localStorage.removeItem(key)
@@ -166,7 +176,14 @@ export async function fromMemory(run) {
 // drawn again when something changed.
 export const changes = () => changed
 
-async function request(method, path, { json, body, headers } = {}) {
+// What was asked for in the last few seconds, for going from one photo to the next without asking again. Anything saved
+// from here clears it.
+const lately = new Map()
+
+async function request(method, path, { json, body, headers, quiet = false, within = 0 } = {}) {
+  const had = within && !recalling && lately.get(path)
+  if (had && Date.now() - had.at < within) return had.data
+  if (method !== 'GET') lately.clear()
   if (method === 'GET' && recalling) {
     const kept = memory.read(path)
     if (!kept) throw new ApiError(0, 'not-remembered', 'Not remembered.')
@@ -206,15 +223,18 @@ async function request(method, path, { json, body, headers } = {}) {
       before = localStorage.getItem(MEMORY + path)
     } catch {}
     if (before !== text) {
-      changed++
+      if (!quiet) changed++
       memory.write(path, text)
     }
+    lately.set(path, { at: Date.now(), data })
   }
   return data
 }
 
 export const api = {
-  get: (path) => request('GET', path),
+  // `quiet`: for a list beside the page, which isn't a reason to draw the page again. `within`: an answer from the last few
+  // seconds (in ms) will do.
+  get: (path, options) => request('GET', path, options),
   post: (path, json = {}) => request('POST', path, { json }),
   put: (path, json = {}) => request('PUT', path, { json }),
   patch: (path, json = {}) => request('PATCH', path, { json }),
@@ -288,8 +308,10 @@ export function shut(el) {
   el.inert = true
   el.popover = 'manual'
   el.showPopover()
-  el.addEventListener('animationend', (event) => event.target === el && el.remove())
-  setTimeout(() => el.remove(), 500)
+  // Unless it's been opened again meanwhile.
+  const gone = () => 'leaving' in el.dataset && el.remove()
+  el.addEventListener('animationend', (event) => event.target === el && gone(), { once: true })
+  setTimeout(gone, 500)
 }
 
 // ---------- A menu from a button ----------
@@ -519,6 +541,12 @@ export function ago(iso) {
   return `${MONTHS[then.getMonth()].slice(0, 3)} ${then.getDate()}${then.getFullYear() !== today.getFullYear() ? `, ${then.getFullYear()}` : ''}`
 }
 
+// "December 27", with its year once that isn't this one.
+export function day(iso) {
+  const then = new Date(iso)
+  return `${MONTHS[then.getMonth()]} ${then.getDate()}${then.getFullYear() !== new Date().getFullYear() ? `, ${then.getFullYear()}` : ''}`
+}
+
 export function clock(seconds) {
   const s = Math.max(0, Math.floor(seconds || 0))
   const hh = Math.floor(s / 3600)
@@ -544,6 +572,22 @@ export function initial(name) {
   const pick = words.length > 1 && /^(pastor|pr\.?|rev\.?|reverend|father|fr\.?|elder|deacon|bishop|minister)$/i.test(words[0]) ? words[1] : words[0]
   return (pick || '?')[0].toUpperCase()
 }
+
+// Someone, as their initial in a ring that fills as they answer, and is green all over once they're done.
+export const face = (name, part = 0, done = false) => h('span', { class: 'face', 'aria-hidden': 'true', dataset: { done: done ? '1' : '' }, style: { '--part': `${Math.round(part * 100)}%` } }, h('i', null, initial(name)))
+
+// "Dave", "Dave and Ruth", "Dave, Ruth and Hal", or "4 people".
+export function listWords(names) {
+  const short = names.map((n) => firstName(n))
+  if (short.length > 3) return `${short.length} people`
+  return short.length > 1 ? `${short.slice(0, -1).join(', ')} and ${short.at(-1)}` : short[0] || ''
+}
+
+// A file's name without its ending: what a clip is called.
+export const called = (name) => String(name || '').replace(/\.[a-z0-9]{2,4}$/i, '')
+
+// How long a title is, for a heading as big as it can be.
+export const long = (title) => (title.length > 44 ? 'long' : title.length > 20 ? 'some' : '')
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
