@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "serve": "node scripts/serve.mjs",
+    "stamp": "node scripts/stamp.mjs",
     "test": "node --test \"tests/*.test.mjs\"",
     "test:e2e": "node tests/e2e.mjs"
   },

@@ -48,6 +48,10 @@ Plain HTML, CSS and JavaScript in `public/`, and Cloudflare Pages Functions for 
 [Mediabunny](https://mediabunny.dev) 1.66.7 (`public/js/vendor/`, MPL-2.0, its licence beside it), which makes the
 videos' copies for phones.
 
+After changing anything in `public/js` or `app.css`, run `npm run stamp`. It gives the page's code a new address
+(`/v/<stamp>/...`), so every phone gets it on the next visit: Cloudflare lets browsers keep `.js` and `.css` files for four
+hours. `npm test` fails if it was forgotten.
+
 | Where | What |
 | --- | --- |
 | Cloudflare Pages | The page and its Functions |

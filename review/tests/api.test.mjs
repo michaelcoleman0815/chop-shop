@@ -16,6 +16,7 @@ import { folderId } from '../server/drive.js'
 import { createServer } from 'node:http'
 import { sermonLink, tidyClips } from '../server/clips.js'
 import { database } from '../server/util.js'
+import { stampOf, stamped } from '../scripts/stamp.mjs'
 
 const ORIGIN = 'https://tlcmedia.cutalong.io'
 
@@ -55,6 +56,15 @@ async function signInWith(env, link, ua) {
   const response = await b.call('GET', new URL(link).pathname + new URL(link).search)
   return { b, response }
 }
+
+test('the page asks for the code as it is now, so no phone is left on an old copy', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8')
+  assert.equal(html, stamped(html, stampOf()), 'public/js or app.css changed: run npm run stamp')
+  assert.ok(!/(href|src)="\/(js\/|app\.css)/.test(html))
+  // Its modules ask for each other by name, so they all come from under the same stamp.
+  const app = readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8')
+  assert.ok(!/from '\//.test(app))
+})
 
 test('a sign-in link only ever goes somewhere on this site afterwards', async () => {
   const { env, done } = world()
