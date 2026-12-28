@@ -423,7 +423,9 @@ export async function renderEdit(
   host: WorkHost,
   req: { doc: unknown; quality: 'preview' | 'final'; name?: string },
   report: (stage: string, percent: number) => void,
-  mediaUrlFor: (path: string) => string
+  mediaUrlFor: (path: string) => string,
+  /** Calls it off while the picture and sound are being put together, which is most of it. */
+  signal?: AbortSignal
 ): Promise<Rendered | { ok: false; message: string; details?: Detail[] }> {
   const parsed = EditDocSchema.safeParse(req.doc)
   if (!parsed.success) return { ok: false as const, message: 'The edit could not be read.' }
@@ -519,6 +521,7 @@ export async function renderEdit(
         : null
     const before = afterFx + (layers ? 0.25 : 0)
     const pass = subtitlePass(cut, resolved, motion.scene)
+    signal?.throwIfAborted()
     // The subtitles leave out what a card holds back; the music and the sounds still follow every word.
     await renderCut(pass.cut, resolved, sources, {
       ffmpeg: host.ffmpeg(),
@@ -542,6 +545,7 @@ export async function renderEdit(
       sfxDir: host.sfxDir(),
       encoder: host.encoder,
       perspective: host.perspective,
+      signal,
       onProgress: (f) => progress(before + f * (1 - before))
     })
     // An export's name is free only when nothing that goes beside it is there either.

@@ -36,6 +36,12 @@ export async function saveMadeClip(dir: string, clip: MadeClip): Promise<void> {
   await fs.rename(`${file}.tmp`, file)
 }
 
+/** What somebody wanted different about a clip, kept with it. */
+export async function saveAsked(dir: string, item: string, asked: string): Promise<void> {
+  const clip = (await readMadeClips(dir)).find((c) => c.item === item)
+  if (clip) await saveMadeClip(dir, { ...clip, asked: [...(clip.asked ?? []), asked].slice(-12) })
+}
+
 /** What came back about a clip, as the page it was looked over on tells it. */
 export interface Heard extends Answer {
   item: string

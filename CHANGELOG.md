@@ -4,6 +4,11 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
+## 0.7.9 — 2026-12-28
+
+- A clip or a full sermon Cutalong made for a church's review page can be changed by asking for it there, like “start on the question” or “smaller words”. Cutalong changes the edit behind it and sends the new version back to the same place, with no window open. It keeps that edit for 30 days, and the sermon's video for a week when there's room. Clips made before this version can't be changed this way.
+- Stopping a sermon or a change on the page stops the work on your computer straight away. It used to finish the video it was on first.
+
 ## 0.7.8 — 2026-12-27
 
 - Sermons from a church's review page are made with Cutalong closed. Once the page has connected, Cutalong starts with your computer and waits in the menu bar, or by the clock on Windows, with no window, so a sermon added from a phone just starts. The page's button doesn't bring Cutalong up in front of you any more. Quit it from that icon, or turn it off in Settings, under This Mac or This PC.

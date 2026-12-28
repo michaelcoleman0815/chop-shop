@@ -26,6 +26,18 @@ const PickSchema = z.object({
   )
 })
 
+/** A cut made before, changed: the whole of it again, and what is different in a sentence. */
+const AgainSchema = PickSchema.extend({
+  said: z.string().describe('What is different now, in one short sentence in plain words; or why nothing is')
+})
+
+const AGAIN = `The sermon is cut already, as <cut-now> has it, and somebody who has watched it asks for something
+different. Answer with the whole cut again: change what they ask for, keep every other line number and the title exactly
+as they are, and make every new cut join. You can only choose which lines play. Where they ask for anything else
+(captions, music, the picture), or for something that isn't in the words, answer with the cut as it is and say so in
+"said". "said" is one short sentence for somebody who never edits: what is out, back in or different now, with no line
+numbers.`
+
 const SYSTEM = `You cut the recording of a church service down to its sermon, to be posted on YouTube and watched by
 people who were not there. You read the words alone, as numbered lines, and answer with line numbers.
 
@@ -63,6 +75,30 @@ export async function pickWhole(
   words: TimedWord[],
   given: { model: string; ask?: string; lessons?: string | null; sung?: Stretch[] }
 ): Promise<WholePick> {
+  return asked(words, given, PickSchema)
+}
+
+export interface Said {
+  role: 'user' | 'assistant'
+  text: string
+}
+
+/** A cut changed the way somebody asked after watching it, with what to tell them. */
+export async function pickAgain(
+  words: TimedWord[],
+  given: { model: string; now: WholePick; ask: string; chat?: Said[]; sung?: Stretch[] }
+): Promise<{ pick: WholePick; said: string }> {
+  const { said, ...pick } = await asked(words, { ...given, lessons: null }, AgainSchema, given.now, given.chat)
+  return { pick, said: said.trim() }
+}
+
+async function asked<T extends z.ZodType>(
+  words: TimedWord[],
+  given: { model: string; ask?: string; lessons?: string | null; sung?: Stretch[] },
+  schema: T,
+  now?: WholePick,
+  chat: Said[] = []
+): Promise<z.infer<T>> {
   const apiKey = readApiKey()
   const at = claudeAt()
   if (!apiKey && !at.baseURL) throw new Error('Add an Anthropic API key in Settings to cut a sermon.')
@@ -71,6 +107,10 @@ export async function pickWhole(
     `The service, line by line, each with its number and when it is said.\n\n${linesToRead(wholeLines(words))}`,
     given.sung?.length ? `Sung, not spoken, and never part of the message:\n${given.sung.map((m) => `- ${clock(m.startSec)} to ${clock(m.endSec)}`).join('\n')}` : '',
     given.lessons ?? '',
+    now
+      ? `<cut-now>\nTitle: ${now.title}\nFirst line: ${now.first}\nLast line: ${now.last}\nLeft out:${now.leaveOut.map((l) => `\n- ${l.from} to ${l.to}: ${l.what}`).join('') || ' nothing'}\n</cut-now>`
+      : '',
+    chat.length ? `<said-before>\n${chat.slice(-6).map((t) => `${t.role === 'user' ? 'They' : 'You'}: ${t.text.replace(/\s+/g, ' ').trim().slice(0, 400)}`).join('\n')}\n</said-before>` : '',
     // Tagged, so words typed on a page read as a request about this sermon and nothing more.
     given.ask?.trim() ? `<asked-for>\n${given.ask.trim()}\n</asked-for>` : ''
   ].filter(Boolean).join('\n\n')
@@ -80,15 +120,25 @@ export async function pickWhole(
   const response = await client.messages.stream({
     model: given.model,
     max_tokens: 16000,
-    system: SYSTEM,
+    system: now ? `${SYSTEM}\n\n${AGAIN}` : SYSTEM,
     thinking: { type: 'adaptive' },
     messages: [{ role: 'user', content: prompt }],
-    output_config: { format: zodOutputFormat(PickSchema) }
+    output_config: { format: zodOutputFormat(schema) }
   }).finalMessage()
   bill(response.model, response.usage)
   if (response.stop_reason === 'refusal') throw new Error('Claude declined to read this sermon.')
   if (!response.parsed_output) throw new Error('Claude’s answer came back unfinished.')
-  return response.parsed_output
+  return response.parsed_output as z.infer<T>
+}
+
+/** Whether two cuts play the same lines. */
+export function samePick(a: WholePick, b: WholePick): boolean {
+  const played = (p: WholePick): string => {
+    const out = new Set<number>()
+    for (const l of p.leaveOut) for (let n = Math.min(l.from, l.to); n <= Math.max(l.from, l.to) && n <= p.last; n++) if (n >= p.first) out.add(n)
+    return `${p.first}-${p.last}:${[...out].sort((x, y) => x - y).join()}`
+  }
+  return played(a) === played(b)
 }
 
 /** The cut from a pick, or a sentence saying why there isn't one. */

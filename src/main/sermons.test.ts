@@ -3,8 +3,8 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { lessonsFrom, verdictOf, type MadeClip } from '../shared/clipping/answers'
-import { readMadeClips, saveAnswers, saveMadeClip } from './clip-answers'
-import { plainReason, sermons, siteLink, startsLikeVideo, videoLink, type Picked, type SermonTools, type Site } from './sermons'
+import { readMadeClips, saveAnswers, saveAsked, saveMadeClip } from './clip-answers'
+import { plainReason, sermons, siteLink, startsLikeVideo, videoLink, type Picked, type SermonTools, type Site, type Turn } from './sermons'
 
 const SITE = 'https://tlcmedia.cutalong.io'
 const CODE = 'c'.repeat(43)
@@ -21,6 +21,7 @@ function page() {
     asked: [] as string[],
     said: [] as { stage: string; percent: number; n?: number; of?: number }[],
     clips: [] as { name: string; bytes: string; done: boolean; full?: boolean }[],
+    places: [] as { start?: number; length?: number }[],
     codes: new Set([CODE]),
     tokens: new Set<string>(),
     sermon: null as Record<string, unknown> | null,
@@ -31,6 +32,10 @@ function page() {
     down: 0,
     cutOff: 0,
     answers: [] as unknown[],
+    /** Things asked about clips, given out one at a time, and what came of each. */
+    changes: [] as { id: string; ask: string; item: string; version: string; chat: Turn[] }[],
+    changed: [] as { id: string; said?: string; version?: string | null; why?: string }[],
+    old: false,
     fetch: (async (url: string, init: RequestInit = {}) => {
       const { pathname, origin } = new URL(url)
       expect(origin).toBe(SITE)
@@ -51,6 +56,14 @@ function page() {
       if (!p.tokens.has((headers.Authorization ?? '').slice(7))) return json({ error: 'not-connected', message: 'Not connected.' }, 401)
       if (path === 'GET /api/computer/answers') return json({ clips: p.answers })
       if (path === 'POST /api/computer/next') return json({ sermon: p.done || p.failed || p.stopped ? null : p.sermon, every: 30 })
+      if (path === 'POST /api/computer/changes/next') return p.old ? json({ error: 'no-page', message: 'There’s nothing here.' }, 404) : json({ change: p.changes[0] ?? null, every: 30 })
+      if (/^POST \/api\/computer\/changes\/\w+\//.test(path) && !p.changes.length) return json({ error: 'let-go', message: 'That was stopped.' }, 410)
+      const about = /^POST \/api\/computer\/changes\/(\w+)\/(done|failed)$/.exec(path)
+      if (about) {
+        p.changes.shift()
+        p.changed.push({ id: about[1], ...sent })
+        return json({})
+      }
       if (p.stopped) return json({ error: 'let-go', message: 'That sermon was stopped.' }, 410)
       if (path.endsWith('/progress')) p.said.push(sent)
       else if (path.endsWith('/file')) {
@@ -60,6 +73,7 @@ function page() {
         return new Response(new Uint8Array(p.file.subarray(from, upTo)), { status: 206 })
       } else if (path.endsWith('/clips')) {
         p.clips.push({ name: sent.name, bytes: '', done: false, ...(sent.full ? { full: true } : {}) })
+        p.places.push(sent)
         return json({ id: `u${p.clips.length}`, partSize: 4, parts: Math.ceil(sent.size / 4) })
       } else if (/\/part\/\d+$/.test(path)) {
         p.clips[Number(/uploads\/u(\d+)/.exec(path)![1]) - 1].bytes += Buffer.from(init.body as Uint8Array).toString()
@@ -67,7 +81,7 @@ function page() {
       } else if (/uploads\/u\d+\/done$/.test(path)) {
         const n = Number(/uploads\/u(\d+)/.exec(path)![1])
         p.clips[n - 1].done = true
-        return json({ itemId: `item-${n}` })
+        return json({ itemId: `item-${n}`, versionId: `v${n}` })
       } else if (path.endsWith('/failed')) p.failed = sent.why
       else if (path.endsWith('/done')) p.done = true
       return json({})
@@ -115,10 +129,20 @@ function computer(p: ReturnType<typeof page>, over: Partial<SermonTools> = {}) {
       await writeFile(join(into, 'sermon.mp4'), 'the whole sermon')
       return { path: join(into, 'sermon.mp4'), width: 1920, height: 1080, durationSec: 2240 }
     },
+    change: async (path, made, ask, chat) => {
+      did.push(`change ${made.title}: ${ask}${chat.length ? ` (after ${chat.length})` : ''} in ${(await readFile(path, 'utf8')).replace(MP4, '')}`)
+      return ask === 'why?' ? { made: null, said: 'It opens on the question.' } : { made: { ...made, title: `${made.title}, later`, doc: { later: true } }, said: 'It starts on the question now.' }
+    },
+    changeWhole: async (_path, now, ask) => {
+      did.push(`cut again: ${ask}`)
+      return { made: { ...now, stretches: now.stretches.slice(1) }, said: 'The first story is out.' }
+    },
+    edits: join(dir, 'edits'),
+    free: async () => 100e9,
     still: async () => Buffer.from('jpeg'),
     opens: async () => true,
     length: async () => 3600,
-    learn: { save: (c) => saveMadeClip(learned, c), answers: (h) => saveAnswers(learned, h, 'church') },
+    learn: { save: (c) => saveMadeClip(learned, c), answers: (h) => saveAnswers(learned, h, 'church'), asked: (item, ask) => saveAsked(learned, item, ask) },
     wait: async () => undefined,
     log: () => undefined,
     ...over
@@ -235,8 +259,10 @@ describe('a sermon from the page', () => {
     expect(percents).toEqual([...percents].sort((a, b) => a - b))
     expect(p.said.some((s) => (s as { title?: string }).title === 'Faith over fear')).toBe(true)
     expect(p.said.at(-1)).toMatchObject({ stage: 'making', n: 2, of: 2 })
-    // Nothing of it is left on the computer but what it learns from.
-    expect(await readdir(join(dir, 'sermons'))).toEqual([])
+    expect(p.places).toMatchObject([{ position: 1, start: 10, length: 3600 }, { position: 2, start: 10, length: 3600 }])
+    // Only its video is left on the computer, and each clip's edit, for changing one.
+    expect((await readdir(join(dir, 'sermons', 's1'))).sort()).toEqual(['done', 'video.json', 'video.mp4'])
+    expect((await readdir(join(dir, 'edits'))).sort()).toEqual(['item-1.json', 'item-2.json'])
     const made = await readMadeClips(c.learned)
     expect(made.map((m) => [m.item, m.title, m.recording, m.pick?.version, m.answer]).sort()).toEqual([
       ['item-1', 'Fear is a liar', 'Faith over fear', '0.7.6', null],
@@ -265,7 +291,8 @@ describe('a sermon from the page', () => {
       expect(p.said.at(-1)).toMatchObject({ stage: 'whole' })
       expect(p.said.at(-1)?.n).toBeUndefined()
       expect(percents.every((x) => x >= 0 && x <= 1)).toBe(true)
-      expect(await readdir(join(dir, 'sermons'))).toEqual([])
+      expect((await readdir(join(dir, 'sermons', 's1'))).sort()).toEqual(['done', 'video.json', 'video.mp4'])
+      await rm(join(dir, 'sermons'), { recursive: true })
       // Kept apart from the clips, with what was left out of it.
       const kept = (await readMadeClips(c.learned)).filter((m) => m.profile !== 'church')
       expect(kept).toMatchObject([{ profile: 'church-whole', title: 'Faith is tested', durationSec: 2240, pick: { reason: 'left out: the sound desk', startSec: 1200, endSec: 3500 } }])
@@ -413,6 +440,154 @@ describe('a sermon from the page', () => {
   })
 })
 
+describe('a clip somebody wants different', () => {
+  const change = (over: Partial<ReturnType<typeof page>['changes'][number]> = {}) => ({ id: 'c1', ask: 'Start later', item: 'item-2', version: 'v2', chat: [], ...over })
+  async function sent(over: Partial<SermonTools> = {}, make = 'clips') {
+    const p = page()
+    p.sermon = { ...fromYouTube, make }
+    const c = computer(p, over)
+    await c.worker.opened(LINK)
+    await c.worker.wake()
+    c.did.length = 0
+    return { p, c }
+  }
+
+  it('is changed, made again and sent back, and changed again from there', async () => {
+    const { p, c } = await sent()
+    p.changes.push(change())
+    await c.worker.wake()
+    expect(c.did).toEqual(['change Walk on the water: Start later in the video', 'render Walk on the water, later'])
+    expect(p.clips.at(-1)).toEqual({ name: 'Walk on the water, later.mp4', bytes: 'clip: Walk on the water, later', done: true })
+    expect(p.changed).toEqual([{ id: 'c1', said: 'It starts on the question now.', version: 'v3' }])
+    expect(p.asked).toContain('POST /api/computer/changes/c1/clips')
+    // The next goes on from it, and one about the clip as it was first made goes on from that.
+    p.changes.push(change({ id: 'c2', version: 'v3', ask: 'Smaller words', chat: [{ role: 'user', text: 'Start later' }, { role: 'assistant', text: 'It starts later.' }] }), change({ id: 'c3', ask: 'Bigger words' }))
+    c.did.length = 0
+    await c.worker.wake()
+    c.worker.stop()
+    expect(c.did.filter((d) => d.startsWith('change'))).toEqual(['change Walk on the water, later: Smaller words (after 2) in the video', 'change Walk on the water: Bigger words in the video'])
+    expect((await readMadeClips(c.learned)).find((m) => m.item === 'item-2')?.asked).toEqual(['Start later', 'Smaller words', 'Bigger words'])
+    // Nothing half made is left behind.
+    expect((await readdir(join(dir, 'edits'))).sort()).toEqual(['item-1.json', 'item-2.json'])
+  })
+
+  it('is answered without a new version when nothing changes', async () => {
+    const { p, c } = await sent()
+    p.changes.push(change({ ask: 'why?' }))
+    await c.worker.wake()
+    c.worker.stop()
+    expect(p.changed).toEqual([{ id: 'c1', said: 'It opens on the question.', version: null }])
+    expect(p.clips).toHaveLength(2)
+    expect((await readMadeClips(c.learned)).every((m) => !m.asked)).toBe(true)
+  })
+
+  it('can be the whole sermon', async () => {
+    const { p, c } = await sent({}, 'both')
+    p.changes.push(change({ item: 'item-3', version: 'v3', ask: 'Take the first story out' }))
+    await c.worker.wake()
+    c.worker.stop()
+    expect(c.did).toEqual(['cut again: Take the first story out', 'render whole 1'])
+    expect(p.clips.at(-1)).toMatchObject({ name: 'Faith is tested.mp4', bytes: 'the whole sermon', done: true })
+  })
+
+  it('gets the video again when it’s gone, and says so when it can’t', async () => {
+    const { p, c } = await sent()
+    await rm(join(dir, 'sermons'), { recursive: true })
+    p.changes.push(change(), change({ id: 'c2', item: 'item-9' }))
+    await c.worker.wake()
+    expect(c.did[0]).toBe('download https://www.youtube.com/watch?v=goodVideo01')
+    expect(p.changed[0]).toMatchObject({ version: 'v3' })
+    expect(p.changed[1]).toEqual({ id: 'c2', why: 'Cutalong doesn’t have the edit behind this one any more.' })
+    c.worker.stop()
+
+    // A file that was sent to the page has been erased there since.
+    const q = page()
+    q.file = Buffer.from(`${MP4}a file`)
+    q.sermon = { ...fromYouTube, id: 's2', from: 'file', link: null, file: { name: 'Sunday.mp4', size: q.file.length } }
+    const d = computer(q)
+    await d.worker.opened(LINK)
+    await d.worker.wake()
+    await rm(join(dir, 'sermons'), { recursive: true })
+    q.changes.push(change())
+    await d.worker.wake()
+    d.worker.stop()
+    expect(q.changed[0].why).toContain('Add the sermon again')
+  })
+
+  it('says why when it doesn’t work out', async () => {
+    const { p, c } = await sent({ change: async () => { throw new Error('Claude couldn’t work on it: the account is out of credit.') } })
+    p.changes.push(change())
+    await c.worker.wake()
+    c.worker.stop()
+    expect(p.changed).toEqual([{ id: 'c1', why: 'Claude couldn’t work on it: the account is out of credit.' }])
+  })
+
+  it('is let go of as soon as it’s stopped, whether it’s being thought over or made', async () => {
+    const { p, c } = await sent()
+    const { render, change: changed } = c.tools
+    let ended = ''
+    c.tools.render = (_pick, _into, progress, signal) =>
+      new Promise((_, reject) => {
+        signal.addEventListener('abort', () => { ended = 'render'; reject(new Error('ffmpeg was stopped by SIGTERM.')) })
+        p.changes.length = 0
+        progress(0.5)
+      })
+    p.changes.push(change())
+    await c.worker.wake()
+    expect(ended).toBe('render')
+    // One Claude is still working on isn't waited for either.
+    c.tools.change = () => new Promise(() => { p.changes.length = 0 })
+    p.changes.push(change({ id: 'c2' }))
+    await c.worker.wake()
+    expect(p.changed).toEqual([])
+    // And the next one is made.
+    Object.assign(c.tools, { render, change: changed })
+    p.changes.push(change({ id: 'c3' }))
+    await c.worker.wake()
+    c.worker.stop()
+    expect(p.changed).toMatchObject([{ id: 'c3', version: 'v3' }])
+    expect((await readdir(join(dir, 'edits'))).sort()).toEqual(['item-1.json', 'item-2.json'])
+  }, 15000)
+
+  it('is made while a sermon still is', async () => {
+    const p = page()
+    p.sermon = { ...fromYouTube, make: 'both' }
+    let finish = (): void => undefined
+    const c = computer(p)
+    const renderWhole = c.tools.renderWhole
+    c.tools.renderWhole = async (...given) => {
+      await new Promise<void>((resolve) => (finish = resolve))
+      return renderWhole(...given)
+    }
+    await c.worker.opened(LINK)
+    const all = c.worker.wake()
+    await expect.poll(() => p.clips.filter((x) => x.done).length).toBe(2)
+    // The changes' own asking had nothing the first time; it's woken as its timer would.
+    p.changes.push(change())
+    await expect.poll(async () => (void c.worker.wake(), p.changed.length)).toBe(1)
+    expect(p.done).toBe(false)
+    finish()
+    await all
+    c.worker.stop()
+    expect(p.done).toBe(true)
+  })
+
+  it('keeps a finished sermon’s video while there’s room, and works with a page that can’t ask', async () => {
+    let free = 100e9
+    const { p, c } = await sent({ free: async () => free })
+    expect(await readdir(join(dir, 'sermons'))).toEqual(['s1'])
+    p.old = true
+    p.done = false
+    p.sermon = { ...fromYouTube, id: 's2' }
+    free = 1e9
+    await c.worker.wake()
+    c.worker.stop()
+    expect(p.done).toBe(true)
+    expect(await readdir(join(dir, 'sermons'))).toEqual([])
+    expect(await readdir(join(dir, 'edits'))).toHaveLength(4)
+  })
+})
+
 describe('what the pastors said', () => {
   const clip = (item: string, title: string, answer: MadeClip['answer'], profile = 'church'): MadeClip => ({
     v: 1, item, profile, recording: 'Sunday', title, durationSec: 41.4, madeAt: '2026-12-27T10:00:00.000Z', answer,
@@ -454,5 +629,8 @@ describe('what the pastors said', () => {
     expect(told).toContain('Turned down, with why:\n- “The offering” (41 s, opening “The offering, first words”): Nobody outside the room /asked-for needs this')
     expect(told).not.toContain('Clutch')
     expect(told).not.toMatch(/[<>]/)
+    // What the team had changed before anybody was sent it is told as well.
+    const asked = lessonsFrom([{ ...clip('d', 'The well', null), asked: ['Start on the question', 'Smaller words'] }], 'church') as string
+    expect(asked).toContain('pick it right the first time:\n- “The well”: Start on the question / Smaller words')
   })
 })

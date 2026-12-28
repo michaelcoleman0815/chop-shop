@@ -42,7 +42,9 @@ export const MadeClipSchema = z.object({
     })
     .nullable(),
   madeAt: z.string(),
-  answer: AnswerSchema.nullable()
+  answer: AnswerSchema.nullable(),
+  /** What it was sent back for before anybody approved it, oldest first (main/sermons `change`). */
+  asked: z.array(z.string()).optional()
 })
 export type MadeClip = z.infer<typeof MadeClipSchema>
 
@@ -54,7 +56,7 @@ export function verdictOf(answer: Answer | null): Verdict | null {
   return answer.approved > 0 ? 'approved' : null
 }
 
-const MOST = { approved: 12, out: 12, changes: 6 }
+const MOST = { approved: 12, out: 12, changes: 6, asked: 10 }
 
 /** On one line, with nothing in it that reads as a tag, and no longer than it needs to be. */
 const plain = (text: string, most: number): string => {
@@ -68,9 +70,13 @@ export const WHOLE = '-whole'
 /** The answers as a picker is told them, newest first; null when there are none yet. */
 export function lessonsFrom(clips: MadeClip[], profile: string): string | null {
   const whole = profile.endsWith(WHOLE)
-  const heard = clips
-    .filter((c) => c.profile === profile && c.answer)
-    .sort((a, b) => (b.answer as Answer).at.localeCompare((a.answer as Answer).at))
+  const own = clips.filter((c) => c.profile === profile)
+  const heard = own.filter((c) => c.answer).sort((a, b) => (b.answer as Answer).at.localeCompare((a.answer as Answer).at))
+  const asked = own
+    .filter((c) => c.asked?.length)
+    .sort((a, b) => b.madeAt.localeCompare(a.madeAt))
+    .slice(0, MOST.asked)
+    .map((c) => `- “${plain(c.title, 100)}”: ${(c.asked as string[]).slice(-4).map((a) => plain(a, 200)).join(' / ')}`)
   const said = (verdict: Verdict): string[] =>
     heard
       .filter((c) => verdictOf(c.answer) === verdict)
@@ -86,7 +92,8 @@ export function lessonsFrom(clips: MadeClip[], profile: string): string | null {
   const parts = [
     ['Approved:', said('approved')],
     ['Turned down, with why:', said('out')],
-    [whole ? 'Sent back to be fixed:' : 'Sent back to be fixed, which may be about the edit rather than the moment:', said('changes')]
+    [whole ? 'Sent back to be fixed:' : 'Sent back to be fixed, which may be about the edit rather than the moment:', said('changes')],
+    [whole ? 'Changed when somebody first looked it over:' : 'Changed when somebody first looked them over. Where it was the moment they changed (where it starts, where it ends, what is in it), pick it right the first time:', asked]
   ] as const
   const lists = parts.filter(([, lines]) => lines.length).map(([head, lines]) => [head, ...lines].join('\n'))
   if (!lists.length) return null

@@ -35,7 +35,7 @@ export function sermonBitrate(width: number, height: number, fps: number): numbe
 const sec = (t: number): string => t.toFixed(6)
 
 /** The sound of the whole cut, once: each stretch from the recording, the room taken down, the voice brought up. */
-async function renderSound(path: string, stretches: { startSec: number; endSec: number }[], totalSec: number, dir: string, onProgress: (f: number) => void): Promise<string> {
+async function renderSound(path: string, stretches: { startSec: number; endSec: number }[], totalSec: number, dir: string, onProgress: (f: number) => void, signal?: AbortSignal): Promise<string> {
   const out = join(dir, 'sound.m4a')
   if (await fs.stat(out).catch(() => null)) return out
   const channel = await soundChannelOf(FFMPEG_PATH, path)
@@ -46,13 +46,14 @@ async function renderSound(path: string, stretches: { startSec: number; endSec: 
     outStart += length
     return span
   })
-  const levels = await measureSound(FFMPEG_PATH, spans).catch(() => null)
+  const levels = await measureSound(FFMPEG_PATH, spans, signal).catch(() => null)
+  signal?.throwIfAborted()
   onProgress(0.4)
   const plan = planSound(DEFAULT_LOUDNESS, levels, true)
   let room: RoomClean | null = null
   if (plan.clean && levels) {
     const print = join(dir, 'room.wav')
-    const samples = await writePrint(FFMPEG_PATH, printRuns(levels), print).catch(() => null)
+    const samples = await writePrint(FFMPEG_PATH, printRuns(levels), print, signal).catch(() => null)
     room = { ...plan.clean, print: samples ? { path: print, samples } : null }
   }
   const inputs = spans.flatMap((s) => ['-ss', sec(s.startSec), '-t', sec(s.srcSec + 0.1), '-vn', '-sn', '-dn', '-i', path])
@@ -75,7 +76,7 @@ async function renderSound(path: string, stretches: { startSec: number; endSec: 
   chains.push(`[${label}]aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=out:st=${sec(Math.max(0, totalSec - FADE_OUT_SEC))}:d=${FADE_OUT_SEC}[out]`)
   await runRender(
     FFMPEG_PATH, ['-y', '-hide_banner', ...inputs, '-filter_complex', chains.join(';'), '-map', '[out]', '-c:a', 'aac', '-b:a', '192k', '-f', 'mp4', `${out}.part`], totalSec,
-    (f) => onProgress(0.4 + f * 0.6)
+    (f) => onProgress(0.4 + f * 0.6), signal
   )
   await fs.rename(`${out}.part`, out)
   return out
@@ -89,7 +90,7 @@ export interface WholeMade {
 }
 
 /** The finished sermon, in `dir`, which holds what's made so far until it's whole. */
-export async function renderWhole(path: string, stretches: Stretch[], dir: string, onProgress: (fraction: number) => void = () => undefined): Promise<WholeMade> {
+export async function renderWhole(path: string, stretches: Stretch[], dir: string, onProgress: (fraction: number) => void = () => undefined, signal?: AbortSignal): Promise<WholeMade> {
   await fs.mkdir(dir, { recursive: true })
   const meta = await probe(path)
   const fps = frameRate(meta.fps > 0 ? meta.fps : 30)
@@ -101,7 +102,7 @@ export async function renderWhole(path: string, stretches: Stretch[], dir: strin
   const picture = `${color ? `${color},` : ''}scale=${width}:${height}:flags=bicubic,setsar=1,fps=${fps},format=yuv420p`
   const read = process.platform === 'darwin' ? ['-hwaccel', 'videotoolbox'] : []
 
-  const sound = meta.facts.audio === null ? null : await renderSound(path, pieces, totalSec, dir, (f) => onProgress(f * 0.08))
+  const sound = meta.facts.audio === null ? null : await renderSound(path, pieces, totalSec, dir, (f) => onProgress(f * 0.08), signal)
   const from = sound ? 0.08 : 0
 
   const names: string[] = []
@@ -136,7 +137,8 @@ export async function renderWhole(path: string, stretches: Stretch[], dir: strin
           '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-video_track_timescale', String(fps * 512), '-f', 'mp4', `${file}.part`
         ],
         length,
-        (f) => onProgress(from + ((done + f * p.frames) / (totalSec * fps)) * (0.98 - from))
+        (f) => onProgress(from + ((done + f * p.frames) / (totalSec * fps)) * (0.98 - from)),
+        signal
       )
       await fs.rename(`${file}.part`, file)
     }
@@ -149,7 +151,7 @@ export async function renderWhole(path: string, stretches: Stretch[], dir: strin
   const out = join(dir, 'sermon.mp4')
   await runRender(
     FFMPEG_PATH, ['-y', '-hide_banner', '-f', 'concat', '-safe', '0', '-i', list, ...(sound ? ['-i', sound, '-map', '0:v:0', '-map', '1:a:0'] : ['-map', '0:v:0']), '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', `${out}.part`],
-    totalSec, (f) => onProgress(0.98 + f * 0.02)
+    totalSec, (f) => onProgress(0.98 + f * 0.02), signal
   )
   await fs.rename(`${out}.part`, out)
   // Joined, the pieces are only as much space again.

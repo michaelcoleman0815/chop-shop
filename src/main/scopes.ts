@@ -109,9 +109,9 @@ async function frameReading(ffmpeg: string, path: string, at: number): Promise<S
   }
 }
 
-/** A recording's reading across a few frames, or null when none could be read. */
-export async function measureScopes(ffmpeg: string, path: string, durationSec: number): Promise<ScopeReading | null> {
-  const times = durationSec > 0.5 ? AT.map((f) => f * durationSec) : [0]
+/** A recording's reading across a few frames, or a stretch of one's, or null when none could be read. */
+export async function measureScopes(ffmpeg: string, path: string, durationSec: number, startSec = 0): Promise<ScopeReading | null> {
+  const times = durationSec > 0.5 ? AT.map((f) => startSec + f * durationSec) : [startSec]
   const readings: ScopeReading[] = []
   for (const at of times) {
     const r = await frameReading(ffmpeg, path, at)

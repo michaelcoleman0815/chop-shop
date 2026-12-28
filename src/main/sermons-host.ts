@@ -1,25 +1,30 @@
 import { execFile, spawn } from 'child_process'
 import { app, powerSaveBlocker, safeStorage } from 'electron'
+import { promises as fs } from 'fs'
 import { hostname } from 'os'
 import { join } from 'path'
 import { currentCut, wordsFromTranscript } from '../shared/edit/doc'
 import { resolveCut } from '../shared/edit/resolve'
+import { EditDocSchema, type EditDoc } from '../shared/edit/schema'
 import { snapWords } from '../shared/audio/snap'
+import { askClip, stretchOf, withAround, wordsAround } from './ask-clip'
 import { explain } from './assets'
-import { withClaudeVia } from './claude-via'
-import { readMadeClips, saveAnswers, saveMadeClip } from './clip-answers'
+import { withClaudeVia, type ClaudeVia } from './claude-via'
+import { readMadeClips, saveAnswers, saveAsked, saveMadeClip } from './clip-answers'
 import { lessonsFrom, WHOLE } from '../shared/clipping/answers'
 import { readClipAsk } from '../shared/clipping/ask'
 import { planRecording } from '../shared/clipping/plan'
-import { defaultTools, findClips, hearRecording, madeClipsDir } from './clipping'
+import type { WholePick } from '../shared/clipping/whole'
+import { defaultTools, findClips, hearRecording, madeClipsDir, speakerIn } from './clipping'
 import { renderEdit } from './cut-work'
 import { macWork } from './cutalong'
 import { fetchVideo } from './fetch-video'
 import { FFMPEG_PATH, FFPROBE_PATH, probe } from './ffmpeg'
 import { keyFile } from './keychain'
-import { claudeErrorText, MODEL } from './planner'
+import { claudeErrorText, MODEL, planEdit } from './planner'
+import { measureScopes } from './scopes'
 import { sermons, siteLink, type Picked, type PickedWhole, type SermonTools, type Site } from './sermons'
-import { cutOf, pickWhole } from './whole-pick'
+import { cutOf, pickAgain, pickWhole, samePick } from './whole-pick'
 import { renderWhole } from './whole-render'
 
 /** Sermons for a church's page (main/sermons), done with this computer's own tools. */
@@ -112,11 +117,14 @@ async function download(url: string, into: string, progress: (fraction: number) 
   }
 }
 
+/** Claude asked with the page's own key. */
+const through = (at: Site): ClaudeVia => ({ apiKey: at.token, baseURL: `${at.origin}/api/computer/claude` })
+
 /** /clipping on the sermon, with the page's own key; what Claude picks, or why it couldn't, and never a guess instead. */
 async function find(path: string, at: Site, progress: (stage: 'listening' | 'finding', fraction: number) => void): Promise<Picked[]> {
   const tools = defaultTools()
   let why: string | null = null
-  const found = await withClaudeVia({ apiKey: at.token, baseURL: `${at.origin}/api/computer/claude` }, () =>
+  const found = await withClaudeVia(through(at), () =>
     findClips(
       { paths: [path], ask: JOB },
       {
@@ -140,42 +148,96 @@ async function find(path: string, at: Site, progress: (stage: 'listening' | 'fin
   if (why) throw new Error(`Claude couldn’t pick the moments: ${why}`)
   if (!found.ok) throw new Error(found.message)
   if (found.recordings[0]?.none === 'short') throw new Error('It’s too short to make clips from.')
+  // Every word of it, kept from a moment ago, for what was said either side of each clip.
+  const { words: all } = await hearRecording(path, await tools.probe(path), tools, { name: 'it', say: () => undefined })
   return found.clips.map((c) => {
     const cut = currentCut(c.doc)
     return {
+      near: wordsAround(all, c.startSec, c.endSec),
       title: c.title, hook: c.hook, reason: c.reason, score: c.score, startSec: c.startSec, endSec: c.endSec, doc: c.doc,
       words: resolveCut(cut, c.doc.words, c.doc.sources).words.map((w) => w.text).join(' ').slice(0, 3000)
     }
   })
 }
 
-const render: SermonTools['render'] = async (pick, into, progress) => {
+const render: SermonTools['render'] = async (pick, into, progress, signal) => {
   const host = { ...macWork, outputDir: () => into, claudeWritesUpload: () => false, apiKey: async () => null }
-  const r = await renderEdit(host, { doc: pick.doc, quality: 'final', name: pick.title }, (_stage, percent) => progress(percent / 100), (p) => p)
+  const r = await renderEdit(host, { doc: pick.doc, quality: 'final', name: pick.title }, (_stage, percent) => progress(percent / 100), (p) => p, signal)
   if (!r.ok) throw new Error(r.message)
   return { path: r.outputPath, width: r.width, height: r.height, durationSec: r.durationSec }
 }
 
-/** The whole sermon in it: heard as /clipping hears it, once for both, and cut by Claude with the page's own key. */
-async function findWhole(path: string, ask: string, at: Site, progress: (stage: 'listening' | 'whole', fraction: number) => void): Promise<PickedWhole> {
+/** How far past the clip's own ends the speaker was looked for when it was made. */
+const LOOKED_SEC = 0.6
+
+/** A clip changed by Cutalong's own AI editor, with the page's own key. */
+const change: SermonTools['change'] = async (path, pick, ask, chat, at) => {
+  const tools = defaultTools()
+  const kept = EditDocSchema.parse(pick.doc)
+  const own = stretchOf(kept)
+  // Where the video is now, and how bright this part of it is rather than the whole service.
+  const scopes = kept.sources[0].scopes ?? (await measureScopes(FFMPEG_PATH, path, own.endSec - own.startSec, own.startSec).catch(() => null))
+  const here: EditDoc = { ...kept, sources: kept.sources.map((s, k) => (k ? s : { ...s, path, ...(scopes ? { scopes } : {}) })) }
+  const near = pick.near ?? []
+  const fromSec = Math.max(0, Math.min(own.startSec, ...near.map((w) => w.startSec)) - 1)
+  const toSec = Math.max(own.endSec, ...near.map((w) => w.endSec)) + 1
+  const env = near.length ? await tools.envelope(path, fromSec, toSec - fromSec).then((e) => ({ ...e, fromSec }), () => null) : null
+  const { doc, said } = await withClaudeVia(through(at), () =>
+    askClip({ doc: withAround(here, near, env), ask, chat }, (input) => planEdit(input, { through: through(at), prefs: { planQuality: 'quick', claudeSeesFrames: true } }))
+  )
+  if (!doc) return { made: null, said }
+  const plays = stretchOf(doc)
+  // Playing more of the recording than it did, the speaker is found in the rest as well.
+  if (plays.startSec < own.startSec - LOOKED_SEC || plays.endSec > own.endSec + LOOKED_SEC) {
+    const { subject } = await speakerIn(tools, path, plays.startSec, plays.endSec)
+    if (subject) doc.sources[0] = { ...doc.sources[0], subject }
+  }
+  return { made: { ...pick, doc, startSec: plays.startSec, endSec: plays.endSec }, said }
+}
+
+type Heard = Awaited<ReturnType<typeof hearSermon>>
+/** A whole sermon's words, moved onto their sound, and what was sung in it. */
+async function hearSermon(path: string, progress: (fraction: number) => void) {
   const tools = defaultTools()
   const meta = await tools.probe(path)
-  const { facts } = await hearRecording(path, meta, tools, { name: 'it', say: (_stage, f) => progress('listening', f) })
-  progress('whole', 0)
+  const { facts } = await hearRecording(path, meta, tools, { name: 'it', say: (_stage, f) => progress(f) })
+  progress(1)
   const env = await tools.envelope(path, 0, meta.durationSec).catch(() => null)
   const words = env ? snapWords(wordsFromTranscript(facts.words, 's1'), env) : facts.words
-  const sung = planRecording(facts, readClipAsk(''), null).regions.filter((r) => r.kind === 'music')
+  return { words, env, durationSec: meta.durationSec, sung: planRecording(facts, readClipAsk(''), null).regions.filter((r) => r.kind === 'music') }
+}
+
+/** The whole sermon in it: heard as /clipping hears it, once for both, and cut by Claude with the page's own key. */
+async function findWhole(path: string, ask: string, at: Site, progress: (stage: 'listening' | 'whole', fraction: number) => void): Promise<PickedWhole> {
+  const heard = await hearSermon(path, (f) => progress('listening', f))
   const lessons = lessonsFrom(await readMadeClips(madeClipsDir()), `church${WHOLE}`)
   progress('whole', 0.3)
-  const pick = await withClaudeVia({ apiKey: at.token, baseURL: `${at.origin}/api/computer/claude` }, () =>
-    pickWhole(words, { model: MODEL, ask, lessons, sung }).catch((err) => {
+  const pick = await withClaudeVia(through(at), () =>
+    pickWhole(heard.words, { model: MODEL, ask, lessons, sung: heard.sung }).catch((err) => {
       throw new Error(`Claude couldn’t cut the sermon: ${claudeErrorText(err)}`)
     })
   )
-  const { title, stretches, left } = cutOf(pick, words, meta.durationSec, env)
+  return cutFrom(pick, heard)
+}
+
+/** A whole sermon's cut changed: the same service read again, with the cut as it is and what somebody wants different. */
+const changeWhole: SermonTools['changeWhole'] = async (path, now, ask, chat, at) => {
+  if (!now.lines) throw new Error('Cutalong doesn’t have the edit behind this one any more.')
+  const heard = await hearSermon(path, () => undefined)
+  const lines = now.lines
+  const { pick, said } = await withClaudeVia(through(at), () =>
+    pickAgain(heard.words, { model: MODEL, now: lines, ask, chat, sung: heard.sung }).catch((err) => {
+      throw new Error(`Claude couldn’t work on it: ${claudeErrorText(err)}`)
+    })
+  )
+  return samePick(pick, lines) ? { made: null, said } : { made: { ...cutFrom(pick, heard), title: now.title }, said }
+}
+
+function cutFrom(pick: WholePick, { words, env, durationSec }: Heard): PickedWhole {
+  const { title, stretches, left } = cutOf(pick, words, durationSec, env)
   const said = words.filter((w) => stretches.some((s) => w.startSec >= s.startSec && w.endSec <= s.endSec)).map((w) => w.text.trim())
   return {
-    title, stretches, hook: said.slice(0, 20).join(' '), words: said.join(' ').slice(0, 3000),
+    title, stretches, lines: pick, hook: said.slice(0, 20).join(' '), words: said.join(' ').slice(0, 3000),
     reason: left.length ? `left out: ${left.map((l) => l.what).join('; ')}`.slice(0, 1000) : 'nothing left out'
   }
 }
@@ -195,11 +257,18 @@ const worker = sermons({
   find,
   render,
   findWhole,
-  renderWhole: (path, pick, into, progress) => renderWhole(path, pick.stretches, into, progress),
+  renderWhole: (path, pick, into, progress, signal) => renderWhole(path, pick.stretches, into, progress, signal),
+  change,
+  changeWhole,
+  edits: join(app.getPath('userData'), 'sermon-edits'),
+  free: async () => {
+    const { bavail, bsize } = await fs.statfs(app.getPath('userData'))
+    return bavail * bsize
+  },
   still,
   opens,
   length: async (path) => (await probe(path)).durationSec,
-  learn: { save: (clip) => saveMadeClip(madeClipsDir(), clip), answers: (heard) => saveAnswers(madeClipsDir(), heard, 'church') },
+  learn: { save: (clip) => saveMadeClip(madeClipsDir(), clip), answers: (heard) => saveAnswers(madeClipsDir(), heard, 'church'), asked: (item, ask) => saveAsked(madeClipsDir(), item, ask) },
   awake: (on) => {
     if (on) blocker ??= powerSaveBlocker.start('prevent-app-suspension')
     else if (blocker !== null) {

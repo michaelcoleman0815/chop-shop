@@ -199,16 +199,22 @@ export interface PlanInput extends RequestExtra {
 
 export async function planEdit(
   input: PlanInput,
-  deps: { fetch?: typeof fetch; progress?: (stage: string) => void; prefs?: Pick<Settings, 'planQuality' | 'claudeSeesFrames'> } = {}
+  deps: {
+    fetch?: typeof fetch
+    progress?: (stage: string) => void
+    prefs?: Pick<Settings, 'planQuality' | 'claudeSeesFrames'>
+    /** Somebody else's way to Claude, in place of the key saved here: a church's page passes the question on (main/claude-via). */
+    through?: { apiKey: string; baseURL: string }
+  } = {}
 ): Promise<PlanEditResult> {
   const parsedDoc = EditDocSchema.safeParse(input.doc)
   if (!parsedDoc.success) return { ok: false, message: 'The edit could not be read.' }
 
-  const apiKey = await keyDeps().read()
+  const apiKey = deps.through?.apiKey ?? (await keyDeps().read())
   if (!apiKey) return { ok: false, message: keyMessage('none'), needsKey: true, keyState: 'none' }
   // Each recording's scopes, measured now for an edit brought in before they were (main/scopes).
   const doc = await withScopes(parsedDoc.data)
-  const client = claude(apiKey, deps.fetch ? { fetch: deps.fetch } : {})
+  const client = claude(apiKey, { ...(deps.fetch ? { fetch: deps.fetch } : {}), ...(deps.through ? { baseURL: deps.through.baseURL, authToken: null } : {}) })
   const commands = renderCommands(input.commands ?? [])
   // The footage itself, a frame every few seconds, so the plan is made by looking as well as reading: where the
   // person lets Claude see frames.
@@ -442,6 +448,8 @@ export async function planEdit(
     }
     return paid(best.result.ok ? { ...best.result, judged: rounds } : best.result)
   } catch (err) {
+    // Refused somewhere else, it says nothing about the key saved here.
+    if (deps.through) return { ok: false, message: `Claude couldn’t work on it: ${claudeErrorText(err)}.` }
     const keyState = noteKeyFailure(err, keyDeps())
     return {
       ok: false,

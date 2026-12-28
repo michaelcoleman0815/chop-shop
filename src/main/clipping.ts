@@ -604,7 +604,7 @@ async function closely(tools: ClippingTools, path: string, recordingSec: number,
  * frame: the Mac's face finder, twice a second, over the clip alone. A
  * switched feed's camera cuts go with it, so the frame cuts with the camera.
  */
-async function speakerIn(
+export async function speakerIn(
   tools: ClippingTools,
   path: string,
   startSec: number,
