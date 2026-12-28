@@ -64,7 +64,9 @@ export async function handle(request, env = {}, ctx = {}) {
     return json({ ok: false, error: 'not-found', message: 'There’s nothing at this address.' }, 404)
   } catch (error) {
     if (error instanceof Fail) return json({ ok: false, error: error.code, message: error.message }, error.status)
-    console.error(`review: ${request.method} ${url.pathname} failed (${error?.stack || error})`)
+    // Never the key in a sign-in link or a link to what's approved: whoever reads the log could open it.
+    const where = url.pathname.replace(/^(\/in|\/api\/shared)\/[^/]+/, '$1/…')
+    console.error(`review: ${request.method} ${where} failed (${error?.stack || error})`)
     return json({ ok: false, error: 'broken', message: 'Something went wrong and nothing was saved. Try again in a minute.' }, 500)
   }
 }
@@ -652,7 +654,11 @@ route('PATCH', '/api/people/:id', async ({ request, db, params }) => {
     fail(409, 'last-team', 'Someone has to stay on the media team. Add another team member first.')
   }
   const next = { ...p, ...fields }
-  await db.run('UPDATE people SET name = ?, role = ?, phone = ?, email = ? WHERE id = ?', next.name, next.role, next.phone, next.email, p.id)
+  await db.batch([
+    ['UPDATE people SET name = ?, role = ?, phone = ?, email = ? WHERE id = ?', next.name, next.role, next.phone, next.email, p.id],
+    // Off the media team, the links they gave out to what's approved stop, as they do for someone who's left.
+    ...(next.role === 'team' ? [] : [['DELETE FROM shares WHERE made_by = ?', p.id]])
+  ])
   return json({ ok: true, person: person(next) })
 }, 'team')
 
@@ -1621,7 +1627,10 @@ route('DELETE', '/api/requests/:id/share', async ({ db, params, me }) => {
 }, 'team')
 
 async function findShare(db, key) {
-  const r = await db.first('SELECT r.id, r.title FROM shares s JOIN requests r ON r.id = s.request_id WHERE s.hash = ?', await sha256(key))
+  const r = await db.first(
+    `SELECT r.id, r.title FROM shares s JOIN requests r ON r.id = s.request_id
+     JOIN people p ON p.id = s.made_by AND p.role = 'team' AND p.removed_at IS NULL WHERE s.hash = ?`, await sha256(key)
+  )
   if (!r) fail(404, 'no-share', 'This link has been turned off, or what it opened has been cleared away. Ask whoever sent it for a new one.')
   return r
 }

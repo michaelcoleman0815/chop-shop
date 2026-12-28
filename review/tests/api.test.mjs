@@ -1220,6 +1220,31 @@ test('a link to what’s approved opens only that, with no sign-in, until it’s
     assert.equal((await editor.call('GET', `/api/shared/${key}`)).status, 404)
     assert.equal((await file(one)).status, 404)
 
+    // One given out by someone who then leaves the media team stops, whether they're made a pastor or taken off the page.
+    for (const [k, leave] of [['p', (id) => lead.api('PATCH', `/api/people/${id}`, { json: { role: 'pastor' } })], ['q', (id) => lead.api('DELETE', `/api/people/${id}`)]]) {
+      const added = await lead.api('POST', '/api/people', { json: { name: `Tess ${k}`, email: `tess-${k}@example.org`, role: 'team' } })
+      const { b: tess } = await signInWith(env, (await lead.api('POST', `/api/people/${added.person.id}/link`, { json: {} })).url)
+      await tess.api('POST', path, { json: { key: k.repeat(43) } })
+      assert.equal((await editor.call('GET', `/api/shared/${k.repeat(43)}`)).status, 200)
+      await lead.api('PATCH', `/api/people/${added.person.id}`, { json: { phone: '555 0100' } })
+      assert.equal((await editor.call('GET', `/api/shared/${k.repeat(43)}`)).status, 200, 'a new number changes nothing')
+      await leave(added.person.id)
+      assert.equal((await editor.call('GET', `/api/shared/${k.repeat(43)}`)).status, 404)
+    }
+    assert.equal((await lead.api('GET', `/api/requests/${r.id}`)).request.shared, false)
+
+    // When something breaks, neither a link's key nor a sign-in link's goes in the log.
+    const logged = []
+    const was = console.error
+    console.error = (...words) => logged.push(words.join(' '))
+    try {
+      const broken = { ...env, DB: { prepare: () => { throw new Error('down') }, batch: async () => { throw new Error('down') } } }
+      for (const at of [`/api/shared/${second}`, `/api/shared/${second}/files/${both}/original`, `/in/${second}`]) await browser(broken).call('GET', at)
+    } finally {
+      console.error = was
+    }
+    assert.ok(logged.length >= 3 && logged.every((l) => !l.includes(second)), logged.join('\n'))
+
     // And it goes with the review.
     await lead.api('POST', path, { json: { key: second } })
     await lead.api('DELETE', `/api/requests/${r.id}`)
