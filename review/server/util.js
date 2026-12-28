@@ -121,7 +121,7 @@ async function addColumn(db, table, column, is) {
 }
 
 // Every column added since, looked for in one go: only a database that's behind pays for more.
-const ADDED = [['clip_jobs', 'make', "TEXT NOT NULL DEFAULT 'clips'"], ['clip_jobs', 'length_sec', 'REAL'], ['requests', 'sermon_id', 'TEXT'], ['items', 'from_sec', 'REAL'], ['uploads', 'from_sec', 'REAL']]
+const ADDED = [['clip_jobs', 'make', "TEXT NOT NULL DEFAULT 'clips'"], ['clip_jobs', 'length_sec', 'REAL'], ['requests', 'sermon_id', 'TEXT'], ['items', 'from_sec', 'REAL'], ['uploads', 'from_sec', 'REAL'], ['computers', 'wanted_at', 'TEXT']]
 async function upToDate(db) {
   try {
     await db.first(`SELECT ${ADDED.map(([table, column]) => `${table}.${column}`).join(', ')} FROM ${[...new Set(ADDED.map(([table]) => table))].join(', ')} LIMIT 1`)

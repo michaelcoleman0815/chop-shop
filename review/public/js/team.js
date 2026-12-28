@@ -1,7 +1,7 @@
 // What the media team sees: every review and where it stands, a page per review to drop files in and send
 // it, a page per photo or video with every answer and note, and the list of people.
 
-import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, face, called, long, listWords, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill, menu, arrive, shut, softly } from './ui.js'
+import { h, icon, api, link, go, toast, problem, ago, plural, firstName, initial, face, called, long, listWords, kindWord, clock, size, fileUrl, dialog, confirmBox, copy, fill, menu, arrive, shut, softly, filling } from './ui.js'
 import { notifyCard } from './notify.js'
 import { viewer, thumb, cover, shape, sign, swipes, atWords } from './media.js'
 import { hasSent, lookAtReviews, stands, standsLine } from './side.js'
@@ -9,6 +9,7 @@ import { upload, dropped, usable, keepAwake, patiently, kindOf, RAW, lookAt } fr
 import { findSets, bestOf, sameFiles, batches, measure as measurePhoto } from './dupes.js'
 import { wall as photoWall } from './wall.js'
 import { stepper } from './steps.js'
+import { share, stopSharing } from './shared.js'
 import { mightMakeCopies, makeCopy, tellNotMade, CantCopy } from './phone.js'
 
 const phone = window.matchMedia('(max-width: 47.99rem)')
@@ -81,7 +82,7 @@ export function storageLine({ used, free, keepDays }) {
   if (share < 0.6) return h('span', null, `${words}${keepDays ? `. Reviews delete themselves after ${keepDays} days.` : '.'}`)
   return h('div', { class: `storage${share > 0.8 ? ' storage-full' : ''}` },
     h('b', { class: 'small' }, `Storage: ${words}`),
-    h('div', { class: 'bar' }, h('i', { style: { width: `${Math.min(100, Math.round(share * 100))}%` } })),
+    h('div', { class: 'bar' }, h('i', { style: { transform: `translateX(${Math.min(100, Math.round(share * 100)) - 100}%)` } })),
     share > 0.8 ? h('p', { class: 'small' }, 'Nearly full. Past the free amount Cloudflare charges a little each month, so delete reviews you’ve finished with.') : null)
 }
 
@@ -149,7 +150,7 @@ function saidWords(item, reviewers) {
 
 // Saves the originals: into a folder the person picks where the browser can (Chrome and Edge on a computer),
 // otherwise one download after another.
-async function saveAll(items, onProgress) {
+export async function saveAll(items, onProgress) {
   const used = new Map()
   const unique = (name) => {
     const n = used.get(name) || 0
@@ -741,12 +742,13 @@ export async function teamRequest(app, id) {
   function liveLine(kind, words, more, fraction, stop, label = 'Stop') {
     if (live?.kind !== kind || !line.contains(live.bar)) {
       live = { kind, words: h('b'), more: h('span', { class: 'muted' }), bar: h('i') }
+      live.fills = filling(live.bar, { pull: 4 })
       fill(line, h('span', { class: 'line-text' }, live.words, live.more), h('span', { class: 'line-bar' }, live.bar),
         stop ? h('button', { type: 'button', class: 'btn btn-plain btn-small', onclick: stop }, label) : null)
     }
     live.words.textContent = words
     live.more.textContent = more
-    live.bar.style.width = `${Math.round(fraction * 100)}%`
+    live.fills.to(fraction)
   }
 
   async function clearStalled() {
@@ -805,9 +807,7 @@ export async function teamRequest(app, id) {
     }
     if (up.fixing) {
       const fix = up.fixing
-      return fill(line,
-        h('span', { class: 'line-text' }, h('b', null, `Making pictures for the RAW photos: ${fix.done} of ${fix.total}`)),
-        h('span', { class: 'line-bar' }, h('i', { style: { width: `${Math.round((fix.done / fix.total) * 100)}%` } })))
+      return liveLine('fixing', `Making pictures for the RAW photos: ${fix.done} of ${fix.total}`, '', fix.done / fix.total, null)
     }
     const failedRaw = up.lastFix?.failed || []
     if (failedRaw.length && unpictured().length) {
@@ -1024,6 +1024,8 @@ export async function teamRequest(app, id) {
   // Everything showing, whatever's picked to look at.
   const getWords = h('span')
   const get = h('button', { type: 'button', class: 'btn btn-quiet hero-get', onclick: () => save(groupsOf()[show]) }, icon('download', 20), getWords)
+  // The approved ones, for someone who isn't on the page: whoever edits the photos.
+  const give = h('button', { type: 'button', class: 'btn btn-quiet hero-share', 'aria-label': 'Share what’s approved', title: 'Share what’s approved', onclick: () => share(app, data.request) }, icon('share', 20), h('span', null, 'Share'))
   const acts = h('div', { class: 'acts' })
   const say = h('div', { class: 'hero-say' })
   const hero = h('header', { class: 'hero' }, heroPic, say)
@@ -1048,6 +1050,7 @@ export async function teamRequest(app, id) {
     const cleared = groupsOf().fine.length
     // Beside a button that already downloads the approved ones, it says it's all of them.
     const taking = cleared > 0 && action.step?.icon === 'download'
+    give.hidden = !cleared
     get.hidden = !list.length || (taking && show === 'all' && cleared === list.length)
     getWords.textContent = show !== 'all' ? `Download ${list.length}` : taking ? `Download all ${list.length}` : 'Download'
   }
@@ -1269,6 +1272,7 @@ export async function teamRequest(app, id) {
       '-',
       sent ? { label: data.request.note ? 'Your note to the pastors' : 'Add a note for the pastors', icon: 'message', run: editNote } : null,
       sent ? { label: 'Ask someone else', icon: 'people', run: askSomeoneElse } : null,
+      sent && data.request.shared ? { label: 'Stop sharing it', icon: 'x', run: () => stopSharing(data.request) } : null,
       data.reviewing ? { label: 'Review it yourself', icon: 'eye', run: () => go(`/review/${id}`) } : null,
       // On a phone Download is only here.
       sent && phone.matches && data.items.length ? { label: data.items.length === 1 ? 'Download it' : `Download ${groupsOf()[show].length}`, icon: 'download', run: () => save(groupsOf()[show]) } : null,
@@ -1511,7 +1515,7 @@ export async function teamRequest(app, id) {
     if (laid === sent) return
     laid = sent
     if (sent) {
-      fill(acts, actionSlot, get, more, saveStatus)
+      fill(acts, actionSlot, give, get, more, saveStatus)
       fill(say, heading, faces, acts, line)
       hero.append(back)
       bar.replaceWith(hero)
@@ -1701,10 +1705,10 @@ export async function teamRequest(app, id) {
 // ---------- One photo or video ----------
 
 // The picture, and each person asked with their answer and their words under it.
-function onePanel(data, item) {
+function onePanel(data, item, tall = 0.72) {
   const v = item.current
   // On a computer it's as tall as the page has room for; on a phone it's the width of it.
-  const view = viewer(item, { maxHeight: () => (phone.matches ? 0.72 : 'fill'), onPin: (p) => light(p.id) })
+  const view = viewer(item, { maxHeight: () => (phone.matches ? (typeof tall === 'function' ? tall() : tall) : 'fill'), onPin: (p) => light(p.id) })
   const notes = v.notes.map((n, k) => ({ ...n, n: k + 1 }))
   view.setPins(notes.map((n) => ({ id: n.id, x: n.x, y: n.y, t: n.t, n: n.n })))
   const said = h('div', { class: 'ans' })
@@ -1744,7 +1748,8 @@ function onePanel(data, item) {
   return { stage: h('div', { class: 'solo-stage' }, view.el), said, view, stop: () => view.stop() }
 }
 
-// `sermon`: the clip is still on the Clips page (clips.js), not sent to anyone: { to: the way back, title, send }.
+// `sermon`: the clip is still on the Clips page (clips.js), not sent to anyone: { to: the way back, title, send, ask: where
+// a change to it is asked for }. Nobody's been asked about it, so there are no answers, and what's beside it is that.
 export async function teamItem(app, id, itemId, sermon = null) {
   // Going from one to the next, what was read a moment ago will do.
   const data = await api.get(`/api/requests/${id}`, { within: 20000 })
@@ -1776,7 +1781,8 @@ export async function teamItem(app, id, itemId, sermon = null) {
     event.preventDefault()
   }
   document.addEventListener('keydown', keys)
-  const { stage, said, view, stop } = onePanel(data, item)
+  // On a phone, all of one that's still being worked on is on the screen at once: it, its name, and where to ask.
+  const { stage, said, view, stop } = onePanel(data, item, sermon ? () => Math.max(0.42, 1 - 306 / window.innerHeight) : undefined)
   swipes(stage, () => view, (by) => step(by > 0 ? after : before))
 
   // The others, small, down the side: the one here ringed, each with what's been said about it.
@@ -1796,6 +1802,7 @@ export async function teamItem(app, id, itemId, sermon = null) {
     replace.value = ''
     if (!file) return
     const bar = h('i')
+    const fills = filling(bar, { pull: 4 })
     const label = h('span', { class: 'muted small' }, 'Getting it ready')
     progress.hidden = false
     fill(progress, h('b', null, file.name), h('div', { class: 'bar' }, bar), label)
@@ -1803,7 +1810,7 @@ export async function teamItem(app, id, itemId, sermon = null) {
       await upload(id, file, {
         itemId: item.id,
         onProgress: (fraction, word) => {
-          bar.style.setProperty('width', `${Math.round(fraction * 100)}%`)
+          fills.to(fraction)
           label.textContent = word === 'Uploading' ? `${Math.round(fraction * 100)}% of ${size(file.size)}` : word
         }
       })
@@ -1838,7 +1845,7 @@ export async function teamItem(app, id, itemId, sermon = null) {
   const words = called(v.name)
 
   return {
-    el: h('main', { class: 'solo', id: 'main' },
+    el: h('main', { class: sermon ? 'solo solo-clip' : 'solo', id: 'main' },
       // On a phone: the way back, and where this is among the others.
       h('header', { class: 'solo-head' }, link(backTo, { class: 'round', 'aria-label': `Back to ${name}` }, icon('back', 25)), h('span', null, name),
         set.length > 1 ? h('em', null, `${at + 1} of ${set.length}`) : null),
@@ -1848,12 +1855,13 @@ export async function teamItem(app, id, itemId, sermon = null) {
         h('div', { class: 'solo-name' }, h('h1', { dataset: { long: long(words) } }, words),
           menu('More for this one', () => [
             { note: facts },
+            sermon ? { label: 'Download', icon: 'download', run: () => { location.href = fileUrl(v.id, 'original', true) } } : null,
             sermon ? { label: 'Add a fixed version', icon: 'refresh', run: () => replace.click() } : null,
             { label: 'Take it out', icon: 'trash', danger: true, run: takeOut }
           ].filter(Boolean))),
-        link(backTo, { class: 'solo-from' }, icon('back', 18), name, v.number > 1 ? h('span', null, `Version ${v.number}`) : null),
-        said,
-        earlier.length ? h('div', { class: 'stack solo-earlier' }, earlier) : null,
+        link(backTo, { class: 'solo-from' }, icon('back', 18), name, v.number > 1 && !sermon ? h('span', null, `Version ${v.number}`) : null),
+        sermon ? sermon.ask : said,
+        earlier.length && !sermon ? h('div', { class: 'stack solo-earlier' }, earlier) : null,
         progress,
         h('div', { class: 'solo-acts' },
           sermon ? sermon.send : h('label', { class: `btn ${wanted ? 'btn-primary' : 'btn-quiet'}`, for: 'replace' }, icon('refresh', 20), 'Add the fixed one'),

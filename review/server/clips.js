@@ -2,9 +2,12 @@
 // makes the clips, the whole sermon cut down to its message, or both, and they wait on the Clips page in a review nobody
 // has been sent. The team sends the ones it picks, or the full sermon, each time as a review of their own.
 //
+// Until it's sent, a clip can be changed by asking ("start later", "smaller words"): Cutalong still has the edit behind it,
+// its AI editor makes the change, and the clip comes back as a new version, which can be undone.
+//
 // Nothing is edited here. The Clips page opens Cutalong with a link holding a one-time code, which Cutalong swaps for
 // a key of its own; nobody types or pastes anything. Only the key's hash is kept, and all it opens is what's below:
-// ask for a sermon, ask Claude about it (with the key in this page's Settings, which stays here), say how it's going,
+// ask for a sermon or a change, ask Claude about it (with the key in this page's Settings, which stays here), say how it's going,
 // put clips in that sermon's own review, and hear what was said about the clips Cutalong made, so it picks better next
 // time. It can't read anything else in the reviews, or who said what.
 
@@ -18,6 +21,9 @@ const DAY = 24 * 60 * MINUTE
 const CODE_MINUTES = 15
 // How often Cutalong asks for something to do, and how long after its last word it still counts as on.
 const ASK_SECONDS = 30
+// With somebody on the Clips page it asks for changes more often than that, so one starts almost as soon as it's asked for.
+const SOON_SECONDS = 5
+const LOOKING_MS = 90 * 1000
 const ON_MS = 3 * MINUTE
 // A sermon being clipped that nothing has been heard about for this long goes back in the line (the computer was
 // shut, say), three times at most.
@@ -114,7 +120,10 @@ async function forgetComputer(db, cid) {
   await db.batch([
     ['UPDATE computers SET removed_at = ? WHERE id = ?', now(), cid],
     // What it was in the middle of goes back in the line for another.
-    ["UPDATE clip_jobs SET status = 'waiting', computer_id = NULL, stage = NULL, percent = 0 WHERE computer_id = ? AND status = 'working'", cid]
+    ["UPDATE clip_jobs SET status = 'waiting', computer_id = NULL, stage = NULL, percent = 0 WHERE computer_id = ? AND status = 'working'", cid],
+    // The edits went with it.
+    ['DELETE FROM clip_edits WHERE computer_id = ?', cid],
+    ["UPDATE clip_asks SET status = 'failed', reply = 'That computer isn’t connected any more.', finished_at = ? WHERE computer_id = ? AND status IN ('waiting', 'working')", now(), cid]
   ])
 }
 
@@ -123,17 +132,21 @@ const COMPUTERS = `SELECT c.id, c.name, c.seen_at, c.version FROM computers c JO
 const shapeComputer = (c) => ({ id: c.id, name: c.name, on: c.seen_at > since(ON_MS), whole: makesWhole(c.version) })
 export const computersNow = async (db) => (await db.all(COMPUTERS)).map(shapeComputer)
 
-// Whether a review is one Cutalong is in the middle of filling.
-export const clipsComing = async (db, rid) => Boolean(await db.first("SELECT id FROM clip_jobs WHERE request_id = ? AND status = 'working' AND seen_at > ?", rid, since(LOST_MS)))
+const BUSY = "a.status IN ('waiting', 'working')"
+// Whether a review is one Cutalong is in the middle of filling, or changing something in.
+export const clipsComing = async (db, rid) => Boolean(await db.first(
+  `SELECT id FROM clip_jobs WHERE request_id = ? AND status = 'working' AND seen_at > ? UNION SELECT a.id FROM clip_asks a JOIN items i ON i.id = a.item_id WHERE i.request_id = ? AND ${BUSY} LIMIT 1`,
+  rid, since(LOST_MS), rid
+))
 
-// A computer only puts files in the review of the sermon it's on, and never in one the pastors already have: nobody on
+// A computer only puts files in the review of the sermon it's on, or a new version of the clip it's changing, and never in one the pastors already have: nobody on
 // the team would have looked at what it added.
 const notSent = (r) => (r.sent_at ? fail(409, 'sent', 'Its review was sent before all the clips were in.') : r)
-export async function stillFilling(db, rid, me) {
-  const r = await db.first(
-    `SELECT r.sent_at FROM clip_jobs j JOIN requests r ON r.id = j.request_id WHERE j.request_id = ? AND j.computer_id = ? AND j.status = 'working'`, rid, me.computer
-  )
-  notSent(r || fail(410, 'let-go', 'That sermon was stopped.'))
+export async function stillFilling(db, u, me) {
+  const r = u.item_id
+    ? await db.first(`SELECT r.sent_at FROM clip_asks a JOIN items i ON i.id = a.item_id JOIN requests r ON r.id = i.request_id WHERE a.item_id = ? AND a.computer_id = ? AND a.status = 'working'`, u.item_id, me.computer)
+    : await db.first(`SELECT r.sent_at FROM clip_jobs j JOIN requests r ON r.id = j.request_id WHERE j.request_id = ? AND j.computer_id = ? AND j.status = 'working'`, u.request_id, me.computer)
+  notSent(r || fail(410, 'let-go', u.item_id ? 'That change was stopped.' : 'That sermon was stopped.'))
 }
 
 // ---------- Clearing up ----------
@@ -167,7 +180,7 @@ export async function tidyClips(env, db, files) {
 
 // ---------- The routes ----------
 
-export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wrongGuess, background, removeRequest, removeItem, startUpload, sendOut }) {
+export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wrongGuess, background, removeRequest, removeItem, removeVersions, startUpload, sendOut }) {
   const find = async (db, jid) => (await db.first('SELECT * FROM clip_jobs WHERE id = ?', jid)) || fail(404, 'no-sermon', 'That sermon isn’t here any more.')
 
   // Every review with something from this sermon in it: the one its clips wait in, and the ones they've been sent in.
@@ -176,11 +189,20 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
   // What everyone asked has said about one, as the review's own page has it.
   const answer = (said, asked) => said.includes('out') ? 'out' : said.includes('changes') ? 'changes'
     : asked && said.length >= asked ? 'fine' : said.length ? 'some' : 'waiting'
+  // What was last asked about one, and whether what it made is the version there now, so it can be undone.
+  const shapeAsk = (a, current) => ({
+    id: a.id, text: a.text, status: a.status, percent: a.percent, reply: a.reply, undo: Boolean(a.made_version_id) && a.made_version_id === current,
+    quiet: a.status === 'working' && a.seen_at < since(ON_MS)
+  })
+  // One Cutalong can change: nobody's been sent it, and a connected computer has the edit behind it.
+  const CHANGEABLE = `r.sent_at IS NULL AND EXISTS (SELECT 1 FROM clip_edits e JOIN computers c ON c.id = e.computer_id AND c.removed_at IS NULL WHERE e.version_id = v.id)`
+
   const shapeClip = (c, length) => ({
     id: c.id, version: c.version, name: c.name, duration: c.duration, whole: c.position === WHOLE_PLACE,
     // How far into the sermon it starts, 0 to 1, from a Cutalong that says.
     at: c.from_sec !== null && length ? Math.min(1, Math.max(0, c.from_sec / length)) : null,
-    review: c.sent_at ? c.review : null, answer: c.sent_at ? answer(c.said ? c.said.split(',') : [], c.asked) : null
+    review: c.sent_at ? c.review : null, answer: c.sent_at ? answer(c.said ? c.said.split(',') : [], c.asked) : null,
+    canAsk: Boolean(c.can_ask), ask: c.sent_at || !c.ask ? null : shapeAsk(JSON.parse(c.ask), c.version)
   })
   // One made again after it was sent (Cutalong was closed part way) is only here once.
   const once = (clips) => {
@@ -196,6 +218,9 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
     createdAt: j.created_at, finishedAt: j.finished_at
   })
 
+  // Somebody's on the Clips page, noted now and then for the computers to hear.
+  const looking = (db) => db.run('UPDATE computers SET wanted_at = ? WHERE removed_at IS NULL AND (wanted_at IS NULL OR wanted_at < ?)', now(), since(LOOKING_MS / 2))
+
   route('GET', '/api/clips', async ({ env, db }) => {
     const [jobs, computers, made] = (await db.batch([
       // One whose clips have all been deleted since has nothing left to show.
@@ -205,9 +230,13 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
       [COMPUTERS],
       [`SELECT j.id AS sermon, r.id AS review, r.sent_at, i.id, i.position, i.from_sec, v.id AS version, v.name, v.duration,
           (SELECT GROUP_CONCAT(d.verdict) FROM decisions d JOIN reviewers rv ON rv.request_id = r.id AND rv.person_id = d.person_id WHERE d.version_id = v.id) AS said,
-          (SELECT COUNT(*) FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL WHERE rv.request_id = r.id) AS asked
+          (SELECT COUNT(*) FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL WHERE rv.request_id = r.id) AS asked,
+          ${CHANGEABLE} AS can_ask,
+          (SELECT json_object('id', a.id, 'text', a.text, 'status', a.status, 'percent', a.percent, 'reply', a.reply, 'made_version_id', a.made_version_id, 'seen_at', a.seen_at)
+            FROM clip_asks a WHERE a.item_id = i.id ORDER BY a.created_at DESC LIMIT 1) AS ask
         FROM clip_jobs j JOIN requests r ON ${OF_SERMON} JOIN items i ON i.request_id = r.id JOIN versions v ON v.item_id = i.id AND ${CURRENT} ORDER BY i.position, i.created_at`]
     ])).map((r) => r.results || [])
+    if (made.some((c) => c.can_ask)) await looking(db)
     return json({
       ok: true, claude: (await claudeKeyInfo(env, db)).on,
       sermons: jobs.map((j) => shape(j, once(made.filter((c) => c.sermon === j.id)).map((c) => shapeClip(c, j.length_sec)))),
@@ -322,6 +351,8 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
        WHERE r.id = ? AND r.sent_at IS NULL ORDER BY i.position`, j.request_id
     )).filter((i) => wanted.has(i.id))
     if (picked.length !== wanted.size) fail(409, 'gone', 'Some of those have been sent or taken out since. Here’s what’s left.')
+    const list = JSON.stringify(picked.map((i) => i.id))
+    if (await db.first(`SELECT a.id FROM clip_asks a WHERE ${BUSY} AND a.item_id IN (SELECT value FROM json_each(?))`, list)) fail(409, 'changing', `Cutalong is still changing ${picked.length === 1 ? 'it' : 'one of those'}.`)
     const to = new Set(Array.isArray(data.to) ? data.to : [])
     const people = (await db.all('SELECT id FROM people WHERE removed_at IS NULL')).filter((p) => to.has(p.id))
     if (!people.length) fail(409, 'nobody', 'Choose who should look at this first.')
@@ -333,6 +364,12 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
       ...people.map((p) => ['INSERT INTO reviewers (request_id, person_id) VALUES (?, ?)', r.id, p.id]),
       ...picked.map((i) => ['UPDATE items SET request_id = ? WHERE id = ? AND request_id = ?', r.id, i.id, j.request_id])
     ])
+    // Each goes as the one version it ended up as. What it was before a change was asked for was nobody else's to see.
+    const before = await db.all('SELECT version_id AS id FROM clip_asks WHERE made_version_id IS NOT NULL AND item_id IN (SELECT value FROM json_each(?))', list)
+    if (before.length) {
+      await removeVersions(env, db, 'v.id IN (SELECT value FROM json_each(?))', JSON.stringify(before.map((v) => v.id)))
+      await db.run('UPDATE versions SET number = 1 WHERE item_id IN (SELECT value FROM json_each(?)) AND (SELECT COUNT(*) FROM versions x WHERE x.item_id = versions.item_id) = 1', list)
+    }
     return json({ ok: true, id: r.id, ...(await sendOut({ env, url, db, me }, r, { auto: data.auto })) })
   }, 'team')
 
@@ -348,6 +385,50 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
     if (r) await removeRequest(env, db, r)
     await db.run('UPDATE clip_jobs SET request_id = NULL, clips = 0 WHERE id = ?', j.id)
   }
+
+  // ---------- Changing one ----------
+
+  // A clip nobody's been sent, and the version of it there now.
+  const unsent = async (db, iid) => (await db.first(
+    `SELECT i.id, i.request_id, v.id AS version, (SELECT e.computer_id FROM clip_edits e JOIN computers c ON c.id = e.computer_id AND c.removed_at IS NULL WHERE e.version_id = v.id) AS computer
+     FROM items i JOIN requests r ON r.id = i.request_id AND r.sent_at IS NULL JOIN clip_jobs j ON j.request_id = r.id JOIN versions v ON v.item_id = i.id AND ${CURRENT} WHERE i.id = ?`, iid
+  )) || fail(409, 'gone', 'It’s been sent or taken out since.')
+
+  // Said in their own words, one thing at a time.
+  route('POST', '/api/clips/items/:id/ask', async ({ request, env, db, params, me }) => {
+    const c = await unsent(db, params.id)
+    const words = text((await body(request)).text, 500)
+    if (!words) fail(400, 'nothing', 'Say what should change first.')
+    if (!c.computer) fail(409, 'no-edit', 'Cutalong doesn’t have the edit behind this one any more.')
+    if (!(await claudeKeyInfo(env, db)).on) fail(409, 'no-claude', 'Add your Claude key in Settings first.')
+    const aid = id()
+    const added = await db.run(
+      `INSERT INTO clip_asks (id, item_id, version_id, text, status, computer_id, created_by, created_at)
+       SELECT ?, ?, ?, ?, 'waiting', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM clip_asks a WHERE a.item_id = ? AND ${BUSY})`,
+      aid, c.id, c.version, words, c.computer, me.id, now(), c.id
+    )
+    if (!added.meta?.changes) fail(409, 'busy', 'It’s still on the last change.')
+    await looking(db)
+    return json({ ok: true, id: aid })
+  }, 'team')
+
+  // Not wanted after all: the computer hears at its next word.
+  route('POST', '/api/clips/items/:id/ask/stop', async ({ db, params }) => {
+    await db.run(`DELETE FROM clip_asks AS a WHERE a.item_id = ? AND ${BUSY}`, params.id)
+    return json({ ok: true })
+  }, 'team')
+
+  // Back to how it was before the last change, as though it hadn't been asked for.
+  route('POST', '/api/clips/items/:id/ask/undo', async ({ env, db, params }) => {
+    const c = await unsent(db, params.id)
+    const last = await db.first('SELECT id FROM clip_asks WHERE item_id = ? AND made_version_id = ?', c.id, c.version)
+    if (!last) fail(409, 'nothing', 'There’s nothing to undo.')
+    if (await db.first(`SELECT a.id FROM clip_asks a WHERE a.item_id = ? AND ${BUSY}`, c.id)) fail(409, 'busy', 'It’s still on the last change.')
+    // Answers and what didn't work go as well, so what's said about it is the last change that's still in it.
+    await db.run('DELETE FROM clip_asks WHERE id = ? OR (item_id = ? AND made_version_id IS NULL)', last.id, c.id)
+    await removeVersions(env, db, 'v.id = ?', c.version)
+    return json({ ok: true })
+  }, 'team')
 
   // ---------- Connecting a computer ----------
 
@@ -439,9 +520,9 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
   }, 'computer')
 
   // Cutalong's questions for Claude, asked with the key in Settings. The key never leaves here, and it only answers a
-  // computer that has a sermon.
+  // computer that has a sermon, or a change to make.
   route('POST', '/api/computer/claude/v1/messages', async ({ request, url, env, db, me }) => {
-    if (!(await db.first("SELECT id FROM clip_jobs WHERE computer_id = ? AND status = 'working'", me.computer))) fail(409, 'let-go', 'That sermon was stopped.')
+    if (!(await db.first("SELECT id FROM clip_jobs WHERE computer_id = ? AND status = 'working' UNION SELECT id FROM clip_asks WHERE computer_id = ? AND status = 'working'", me.computer, me.computer))) fail(409, 'let-go', 'That was stopped.')
     const question = await bytes(request, MAX_QUESTION)
     const { ANTHROPIC_API_KEY: key } = await withClaudeKey(env, db)
     if (!key) fail(409, 'no-claude', 'Add your Claude key in Settings first.')
@@ -454,11 +535,11 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
   }, 'computer')
 
   // What the pastors said about clips Cutalong made, for it to learn from: the answers, and what was typed with them,
-  // with nobody's name. Only its own cut of each (a fixed one sent later says nothing about the pick). A Cutalong that
+  // with nobody's name. Only its own cuts (a fixed one somebody sent later says nothing about the pick). A Cutalong that
   // makes whole sermons asks for what was said about those as well; an older one would take them for clips.
   route('GET', '/api/computer/answers', async ({ url, db }) => {
     const made = `versions v JOIN items i ON i.id = v.item_id JOIN requests r ON r.id = i.request_id
-      WHERE v.uploaded_by LIKE 'computer:%' AND v.number = 1${url.searchParams.get('whole') ? '' : ` AND i.position != ${WHOLE_PLACE}`}`
+      WHERE v.uploaded_by LIKE 'computer:%'${url.searchParams.get('whole') ? '' : ` AND i.position != ${WHOLE_PLACE}`}`
     const [clips, notes] = (await db.batch([
       [`SELECT i.id AS item, i.position, COALESCE((SELECT j.title FROM clip_jobs j WHERE j.id = r.sermon_id), r.title) AS sermon, v.name, v.duration, MAX(d.at) AS at, SUM(d.verdict = 'approved') AS approved, SUM(d.verdict = 'changes') AS changes, SUM(d.verdict = 'out') AS out
         FROM decisions d JOIN ${made} AND v.id = d.version_id GROUP BY v.id ORDER BY at DESC LIMIT ${MOST_ANSWERS}`],
@@ -502,6 +583,76 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
     const position = data.full ? WHOLE_PLACE : number(data.position) || (await last()).n + 1
     return json({ ok: true, ...(await startUpload(env, db, r, { name: data.name, size: data.size, type: 'video/mp4', kind: 'video', position, fromSec: data.full ? null : number(data.start) }, me)) })
   }, 'computer')
+
+  // The next change for this computer: only it has the edit. One it was in the middle of (Cutalong was closed and opened
+  // again) comes first, and may have been finished all but for saying so.
+  route('POST', '/api/computer/changes/next', async ({ db, me }) => {
+    const at = now()
+    const [, { results: [c] }] = await db.batch([
+      ['UPDATE computers SET seen_at = ? WHERE id = ?', at, me.computer], ['SELECT wanted_at FROM computers WHERE id = ?', me.computer]
+    ])
+    const every = c.wanted_at > since(LOOKING_MS) ? SOON_SECONDS : ASK_SECONDS
+    for (;;) {
+      const a = await db.first(
+        `UPDATE clip_asks SET status = 'working', seen_at = ?, percent = 0, tries = tries + 1
+         WHERE id = (SELECT a.id FROM clip_asks a WHERE a.computer_id = ? AND ${BUSY} ORDER BY a.status = 'working' DESC, a.created_at LIMIT 1) RETURNING *`, at, me.computer
+      )
+      if (!a) return json({ ok: true, change: null, every })
+      const current = await db.first(`SELECT v.id, v.uploaded_by FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT} WHERE i.id = ?`, a.item_id)
+      if (current?.id !== a.version_id) {
+        const own = current?.uploaded_by === me.id
+        await db.run("UPDATE clip_asks SET status = ?, made_version_id = ?, reply = ?, finished_at = ? WHERE id = ?", own ? 'done' : 'failed', own ? current.id : null, own ? 'Here’s the new one.' : 'It’s been replaced since.', at, a.id)
+        continue
+      }
+      if (a.tries > MOST_TRIES) {
+        await db.run("UPDATE clip_asks SET status = 'failed', reply = ?, finished_at = ? WHERE id = ?", 'Cutalong stopped part way. Check the computer stays awake, then ask again.', at, a.id)
+        continue
+      }
+      const before = await db.all("SELECT text, reply FROM clip_asks WHERE item_id = ? AND status = 'done' AND reply IS NOT NULL ORDER BY created_at DESC LIMIT 3", a.item_id)
+      return json({
+        ok: true, every, change: {
+          id: a.id, ask: a.text, item: a.item_id, version: a.version_id,
+          chat: before.reverse().flatMap((b) => [{ role: 'user', text: b.text }, { role: 'assistant', text: b.reply }])
+        }
+      })
+    }
+  }, 'computer')
+
+  const changing = async (db, aid, me) => (await db.first("SELECT * FROM clip_asks WHERE id = ? AND computer_id = ? AND status = 'working'", aid, me.computer)) || fail(410, 'let-go', 'That change was stopped.')
+
+  route('POST', '/api/computer/changes/:id/progress', async ({ request, db, params, me }) => {
+    const a = await changing(db, params.id, me)
+    const at = now()
+    await db.batch([
+      ['UPDATE clip_asks SET seen_at = ?, percent = ? WHERE id = ?', at, Math.min(1, Math.max(0, number((await body(request)).percent) ?? 0)), a.id],
+      ['UPDATE computers SET seen_at = ? WHERE id = ?', at, me.computer]
+    ])
+    return json({ ok: true })
+  }, 'computer')
+
+  // The clip with the change made, on its way up as a new version of it.
+  route('POST', '/api/computer/changes/:id/clips', async ({ request, env, db, params, me }) => {
+    const a = await changing(db, params.id, me)
+    const data = await body(request)
+    const { request_id: rid } = await unsent(db, a.item_id)
+    return json({ ok: true, ...(await startUpload(env, db, { id: rid }, { name: data.name, size: data.size, type: 'video/mp4', kind: 'video', itemId: a.item_id }, me)) })
+  }, 'computer')
+
+  const settleChange = async ({ request, env, ctx, db, params, me }, done) => {
+    const a = await changing(db, params.id, me)
+    const data = await body(request)
+    const said = text(done ? data.said : data.why, 400) || (done ? 'Done.' : 'That didn’t work. Try again.')
+    const made = done && data.version ? await db.first('SELECT v.id, v.name FROM versions v WHERE v.id = ? AND v.item_id = ? AND v.uploaded_by = ?', String(data.version), a.item_id, me.id) : null
+    if (done && data.version && !made) fail(409, 'no-clip', 'The new version didn’t arrive.')
+    await db.run('UPDATE clip_asks SET status = ?, reply = ?, made_version_id = ?, percent = 1, finished_at = ? WHERE id = ?', done ? 'done' : 'failed', said, made?.id ?? null, now(), a.id)
+    // Told on their phone only if they've gone off to do something else meanwhile.
+    const j = await db.first('SELECT j.id, v.name, c.wanted_at FROM items i JOIN clip_jobs j ON j.request_id = i.request_id JOIN versions v ON v.item_id = i.id JOIN computers c ON c.id = ? WHERE i.id = ? ORDER BY v.number DESC LIMIT 1', me.computer, a.item_id)
+    if (j && !(j.wanted_at > since(LOOKING_MS)))
+      await background(ctx, pushTo(env, db, new Map([[a.created_by, { title: j.name.replace(/\.[^.]+$/, ''), body: said, url: `/clips/${j.id}/${a.item_id}`, tag: `ask-${a.item_id}` }]])))
+    return json({ ok: true })
+  }
+  route('POST', '/api/computer/changes/:id/done', (c) => settleChange(c, true), 'computer')
+  route('POST', '/api/computer/changes/:id/failed', (c) => settleChange(c, false), 'computer')
 
   const arrived = (db, j) => db.first(
     `SELECT COUNT(DISTINCT i.position) AS n, COALESCE(MAX(i.position = ${WHOLE_PLACE}), 0) AS full FROM clip_jobs j JOIN requests r ON ${OF_SERMON} JOIN items i ON i.request_id = r.id WHERE j.id = ?`, j.id

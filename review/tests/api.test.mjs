@@ -1065,8 +1065,11 @@ test('disapproving says why, shows as not approved, and goes if the reason is ta
       return b.api('POST', `/api/versions/${v}/notes`, { body: form })
     }
 
-    // It needs a reason, and takes the place of an earlier answer.
+    // It doesn't have to say why (an empty note isn't one), and with a reason it takes the place of an earlier answer.
     assert.equal((await say(dave, versions[0], 'out', '')).status, 400)
+    assert.equal((await dave.api('PUT', `/api/versions/${versions[0]}/decision`, { json: { verdict: 'out' } })).verdict, 'out')
+    const plainly = (await lead.api('GET', `/api/requests/${r.id}`)).items.find((i) => i.current.id === versions[0]).current
+    assert.deepEqual([plainly.decisions.map((d) => d.verdict), plainly.notes], [['out'], []])
     await dave.api('PUT', `/api/versions/${versions[0]}/decision`, { json: { verdict: 'approved' } })
     const no = await say(dave, versions[0], 'out', 'The family asked us not to share it')
     assert.equal(no.verdict, 'out')
@@ -1129,6 +1132,98 @@ test('a review is finished only when the answers are sent, and taking back a lon
     assert.equal(await statusNow(), 'waiting')
     assert.equal((await dave.api('POST', `/api/requests/${r.id}/all`, { json: { do: 'send' } })).finished, true)
     assert.deepEqual(await mineNow(), { approved: 1, changes: 0, out: 1, waiting: 0, finished: true })
+  } finally {
+    done()
+  }
+})
+
+test('a link to what’s approved opens only that, with no sign-in, until it’s turned off', async () => {
+  const { env, done } = world({ outbox: [] })
+  try {
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    const people = []
+    for (const name of ['Dave', 'Ruth']) {
+      const added = await lead.api('POST', '/api/people', { json: { name: `Pastor ${name}`, email: `${name.toLowerCase()}@example.org` } })
+      const invite = await lead.api('POST', `/api/people/${added.person.id}/link`, { json: {} })
+      people.push((await signInWith(env, invite.url)).b)
+    }
+    const [dave, ruth] = people
+    const reviewOf = async (title, names) => {
+      const r = await lead.api('POST', '/api/requests', { json: { title } })
+      const versions = []
+      for (const name of names) {
+        const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name, type: 'image/jpeg', size: 4, kind: 'photo' } })
+        const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1, 2, 3, 4]), headers: { 'Content-Type': 'application/octet-stream' } })
+        versions.push((await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })).versionId)
+      }
+      await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })
+      return { id: r.id, versions }
+    }
+    const say = (b, v, verdict) => b.api('PUT', `/api/versions/${v}/decision`, { json: { verdict } })
+    const r = await reviewOf('Baptism', ['both.jpg', 'one.jpg', 'change.jpg', 'waiting.jpg'])
+    const [both, one, change, waiting] = r.versions
+    const other = await reviewOf('Private', ['other.jpg'])
+    for (const b of people) await say(b, other.versions[0], 'approved')
+
+    const key = 'k'.repeat(43)
+    const path = `/api/requests/${r.id}/share`
+    // Nothing to give out yet, nobody but the team gives it out, and a short key isn't one.
+    assert.equal((await lead.api('POST', path, { json: { key } })).status, 409)
+    for (const b of people) await say(b, both, 'approved')
+    await say(dave, one, 'approved')
+    await say(dave, change, 'approved')
+    await say(ruth, change, 'changes')
+    assert.equal((await dave.api('POST', path, { json: { key } })).status, 403)
+    assert.equal((await browser(env).api('POST', path, { json: { key } })).status, 401)
+    assert.equal((await lead.api('POST', path, { json: { key: 'short' } })).status, 400)
+    assert.equal((await lead.api('GET', `/api/requests/${r.id}`)).request.shared, false)
+    assert.equal((await lead.api('POST', path, { json: { key } })).ok, true)
+    assert.equal((await lead.api('GET', `/api/requests/${r.id}`)).request.shared, true)
+    assert.equal((await dave.api('GET', `/api/requests/${r.id}`)).request.shared, undefined)
+    // The key itself isn't kept.
+    assert.ok(!JSON.stringify((await env.DB.prepare('SELECT * FROM shares').all()).results).includes(key))
+
+    // Someone with no sign-in sees the one everybody approved, and nothing about who or what was said.
+    const editor = browser(env)
+    const seen = await editor.api('GET', `/api/shared/${key}`)
+    assert.equal(seen.title, 'Baptism')
+    assert.equal(seen.things, '1 photo')
+    assert.deepEqual(seen.items.map((i) => i.current.id), [both])
+    assert.ok(!/Dave|Ruth|Sam|example\.org/.test(JSON.stringify(seen)))
+    const file = (v, which = 'original', k = key) => editor.call('GET', `/api/shared/${k}/files/${v}/${which}`)
+    const got = await file(both)
+    assert.equal(got.status, 200)
+    assert.deepEqual([...new Uint8Array(await got.arrayBuffer())], [1, 2, 3, 4])
+    for (const v of [one, change, waiting, other.versions[0], 'nothing']) assert.equal((await file(v)).status, 404, v)
+    assert.equal((await file(both, 'raw')).status, 404)
+    assert.equal((await file(both, 'original', 'x'.repeat(43))).status, 404)
+    // The link opens that and only that: not the review, nor its files the ordinary way.
+    assert.equal((await editor.call('GET', `/api/requests/${r.id}`)).status, 401)
+    assert.equal((await editor.call('GET', `/api/files/${both}/original`)).status, 401)
+
+    // It follows the answers: one more approved comes in, and one somebody goes back on goes.
+    await say(ruth, one, 'approved')
+    assert.deepEqual((await editor.api('GET', `/api/shared/${key}`)).items.map((i) => i.current.id), [both, one])
+    await say(dave, both, 'changes')
+    assert.deepEqual((await editor.api('GET', `/api/shared/${key}`)).items.map((i) => i.current.id), [one])
+    assert.equal((await file(both)).status, 404)
+
+    // One that wasn't sent after all is taken back by itself; turning it off stops the lot.
+    const second = 'm'.repeat(43)
+    await lead.api('POST', path, { json: { key: second } })
+    await lead.api('POST', path, { json: { key: second, off: true } })
+    assert.equal((await editor.call('GET', `/api/shared/${second}`)).status, 404)
+    assert.equal((await editor.call('GET', `/api/shared/${key}`)).status, 200)
+    assert.equal((await dave.api('DELETE', path)).status, 403)
+    await lead.api('DELETE', path)
+    assert.equal((await editor.call('GET', `/api/shared/${key}`)).status, 404)
+    assert.equal((await file(one)).status, 404)
+
+    // And it goes with the review.
+    await lead.api('POST', path, { json: { key: second } })
+    await lead.api('DELETE', `/api/requests/${r.id}`)
+    assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM shares').all()).results[0].n, 0)
   } finally {
     done()
   }
@@ -1483,12 +1578,13 @@ function cutalong(env) {
     if (answer.ok) c.token = answer.token
     return answer
   }
-  c.clip = async (sermon, name, { bytes = 'the clip itself', ...place } = {}) => {
-    const up = await c.api('POST', `/api/computer/sermons/${sermon}/clips`, { json: { name, size: Buffer.byteLength(bytes), ...place } })
+  c.clip = (sermon, name, place) => c.up(`sermons/${sermon}`, name, place)
+  c.up = async (what, name, { bytes = 'the clip itself', keeps, ...place } = {}) => {
+    const up = await c.api('POST', `/api/computer/${what}/clips`, { json: { name, size: Buffer.byteLength(bytes), ...place } })
     if (!up.ok) return up
     for (const which of ['thumb', 'view']) assert.equal((await c.api('PUT', `/api/uploads/${up.id}/${which}`, { body: 'jpeg', headers: { 'Content-Type': 'image/jpeg' } })).status, 200)
     const part = await c.api('PUT', `/api/uploads/${up.id}/part/1`, { body: bytes })
-    return c.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [{ n: 1, etag: part.etag }], width: 1080, height: 1920, duration: 41 } })
+    return c.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [{ n: 1, etag: part.etag }], width: 1080, height: 1920, duration: 41, keeps } })
   }
   return c
 }
@@ -1644,6 +1740,133 @@ test('the clips that are ticked go to the pastors, and the rest wait on the Clip
   }
 })
 
+test('a clip is changed by asking, on the computer that made it, until it’s sent', async () => {
+  const { env, lead, pastor, connect, sermons, age, asked, done } = await clipsWorld()
+  try {
+    const mac = await connect()
+    const other = await connect('Someone’s laptop')
+    const { id } = await lead.api('POST', '/api/clips', { json: { link: 'youtu.be/goodVideo01' } })
+    await mac.api('POST', '/api/computer/next', { json: { version: '0.7.9' } })
+    const fear = await mac.clip(id, 'Fear is a liar.mp4', { position: 1, keeps: true })
+    const old = await mac.clip(id, 'From before.mp4', { position: 2 })
+    const water = await mac.clip(id, 'Walk on the water.mp4', { position: 3, keeps: true })
+    await mac.api('POST', `/api/computer/sermons/${id}/done`, { json: {} })
+    const clip = async (item = fear.itemId) => (await sermons())[0].clips.find((c) => c.id === item)
+    const ask = (words, { item = fear.itemId, who = lead } = {}) => who.api('POST', `/api/clips/items/${item}/ask`, { json: { text: words } })
+    const next = async (c = mac) => c.api('POST', '/api/computer/changes/next', { json: {} })
+    const change = (aid, what, json) => mac.api('POST', `/api/computer/changes/${aid}/${what}`, { json })
+
+    // Only where the edit is still kept, and only by the media team.
+    assert.deepEqual((await sermons())[0].clips.map((c) => [c.canAsk, c.ask]), [[true, null], [false, null], [true, null]])
+    assert.equal((await ask('Start later', { item: old.itemId })).error, 'no-edit')
+    assert.equal((await ask('  ')).error, 'nothing')
+    assert.equal((await ask('Start later', { item: 'nobody' })).error, 'gone')
+    assert.equal((await ask('Start later', { who: pastor })).status, 403)
+
+    // One at a time, for the computer that has the edit, which asks more often while somebody's on the page.
+    assert.equal((await next()).change, null)
+    const { id: aid } = await ask('Start on the question')
+    assert.equal((await ask('And bigger words')).error, 'busy')
+    assert.deepEqual([(await clip()).ask.status, (await clip()).ask.text], ['waiting', 'Start on the question'])
+    assert.equal((await next(other)).change, null)
+    const first = await next()
+    assert.deepEqual([first.every, first.change], [5, { id: aid, ask: 'Start on the question', item: fear.itemId, version: fear.versionId, chat: [] }])
+    assert.equal((await other.api('POST', `/api/computer/changes/${aid}/progress`, { json: {} })).error, 'let-go')
+    await change(aid, 'progress', { percent: 0.4 })
+    assert.deepEqual([(await clip()).ask.status, (await clip()).ask.percent, (await clip()).ask.undo], ['working', 0.4, false])
+    // It has a change to make, so Claude answers it.
+    const question = () => mac.api('POST', '/api/computer/claude/v1/messages', { json: { model: 'claude-opus-5-5' } })
+    assert.equal((await question()).status, 200)
+    assert.equal(asked.length, 1)
+
+    // Nothing's sent half changed.
+    const to = [(await lead.api('GET', '/api/people')).people.find((p) => p.name === 'Pastor Dave').id]
+    const send = (items) => lead.api('POST', `/api/clips/${id}/send`, { json: { items, to } })
+    assert.equal((await send([fear.itemId])).error, 'changing')
+    assert.equal((await lead.api('POST', `/api/requests/${(await sermons())[0].requestId}/send`, { json: {} })).error, 'clips-coming')
+
+    // It comes back in the same place, and says what's different.
+    const second = await mac.up(`changes/${aid}`, 'Fear is a liar.mp4', { bytes: 'with the change', keeps: true })
+    assert.equal(second.itemId, fear.itemId)
+    assert.equal((await change(aid, 'done', { said: 'x', version: 'made-up' })).error, 'no-clip')
+    assert.equal((await change(aid, 'done', { said: 'It opens on the question now.', version: second.versionId })).ok, true)
+    let c = await clip()
+    assert.deepEqual([c.version, c.canAsk, c.ask], [second.versionId, true, { id: aid, text: 'Start on the question', status: 'done', percent: 1, reply: 'It opens on the question now.', undo: true, quiet: false }])
+    assert.equal((await sermons())[0].clips.length, 3)
+    assert.equal((await question()).status, 409)
+
+    // The next goes on from there, with what's been said. Nothing changed: only an answer, and the version stays.
+    const why = await ask('Why does it start there?')
+    const told = (await next()).change
+    assert.deepEqual([told.version, told.chat], [second.versionId, [{ role: 'user', text: 'Start on the question' }, { role: 'assistant', text: 'It opens on the question now.' }]])
+    await change(why.id, 'done', { said: 'It’s the strongest line.', version: null })
+    c = await clip()
+    assert.deepEqual([c.version, c.ask.reply, c.ask.undo], [second.versionId, 'It’s the strongest line.', false])
+
+    // Didn't work, and stopped.
+    const bad = await ask('Smaller words')
+    await next()
+    await change(bad.id, 'failed', { why: 'Its video isn’t on that computer any more.' })
+    assert.deepEqual([(await clip()).ask.status, (await clip()).ask.reply], ['failed', 'Its video isn’t on that computer any more.'])
+    const unwanted = await ask('Smaller words')
+    await next()
+    await lead.api('POST', `/api/clips/items/${fear.itemId}/ask/stop`)
+    assert.equal((await change(unwanted.id, 'progress', { percent: 0.9 })).status, 410)
+    assert.equal((await mac.up(`changes/${unwanted.id}`, 'x.mp4')).status, 410)
+
+    // Closed part way: it's given again, three times at most, and one that was all but finished counts as made.
+    const again = await ask('Slower')
+    for (const n of [1, 2, 3]) assert.equal((await next()).change.id, again.id, `try ${n}`)
+    assert.equal((await next()).change, null)
+    assert.match((await clip()).ask.reply, /stopped part way/)
+    const nearly = await ask('Slower')
+    await next()
+    const third = await mac.up(`changes/${nearly.id}`, 'Fear is a liar.mp4', { bytes: 'slower', keeps: true })
+    assert.equal((await next()).change, null)
+    c = await clip()
+    assert.deepEqual([c.version, c.ask.status, c.ask.undo], [third.versionId, 'done', true])
+
+    // Undone, it's as it was, file and all; what was asked before is there again to undo too.
+    const undo = () => lead.api('POST', `/api/clips/items/${fear.itemId}/ask/undo`)
+    const about = await ask('Is that better?')
+    await next()
+    await change(about.id, 'done', { said: 'It’s slower.', version: null })
+    assert.equal((await clip()).ask.reply, 'It’s slower.')
+    assert.equal((await undo()).ok, true)
+    assert.equal(await env.FILES.head(`v/${third.versionId}/original`), null)
+    c = await clip()
+    assert.equal(c.version, second.versionId)
+    assert.deepEqual([c.ask.id, c.ask.reply, c.ask.undo], [aid, 'It opens on the question now.', true])
+    assert.equal((await lead.call('GET', `/api/files/${c.version}/original`)).status, 200)
+
+    // Sent, it goes as the one version it ended up as, and can't be changed any more.
+    const review = await send([fear.itemId])
+    assert.equal(review.ok, true)
+    const { items } = await pastor.api('GET', `/api/requests/${review.id}`)
+    assert.deepEqual(items.map((i) => [i.current.id, i.current.number]), [[second.versionId, 1]])
+    assert.equal(await env.FILES.head(`v/${fear.versionId}/original`), null)
+    c = await clip()
+    assert.deepEqual([c.canAsk, c.ask], [false, null])
+    for (const answer of [await ask('Start later'), await undo()]) assert.equal(answer.error, 'gone')
+    // What the pastor says about it is what Cutalong learns from.
+    await pastor.api('PUT', `/api/versions/${second.versionId}/decision`, { json: { verdict: 'approved' } })
+    assert.deepEqual((await mac.api('GET', '/api/computer/answers')).clips.map((x) => [x.item, x.approved]), [[fear.itemId, 1]])
+
+    // Not looked at for a while, it's asked for less often. Taken out, or the computer gone, there's nothing to change.
+    await age('computers', 'wanted_at', 5)
+    assert.equal((await next()).every, 30)
+    await ask('Shorter', { item: water.itemId })
+    const [{ id: cid }] = (await lead.api('GET', '/api/settings')).computers
+    await lead.api('DELETE', `/api/computers/${cid}`)
+    c = await clip(water.itemId)
+    assert.deepEqual([c.canAsk, c.ask.status, c.ask.reply], [false, 'failed', 'That computer isn’t connected any more.'])
+    await lead.api('DELETE', `/api/items/${water.itemId}`)
+    assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM clip_asks WHERE item_id = ?').bind(water.itemId).first()).n, 0)
+  } finally {
+    await done()
+  }
+})
+
 test('the full sermon: asked for on its own or with the clips, made only by a Cutalong that can, and first in the review', async () => {
   const { env, lead, pastor, connect, sermons, done } = await clipsWorld()
   try {
@@ -1709,7 +1932,7 @@ test('a page set up before full sermons gains them, and keeps the sermons it has
     const { sermons } = await lead.api('GET', '/api/clips')
     assert.deepEqual(sermons.map((s) => [s.title, s.make]), [['Last week', 'clips']])
     // And where clips came from, which came later still.
-    for (const [table, column] of [['clip_jobs', 'length_sec'], ['requests', 'sermon_id'], ['items', 'from_sec'], ['uploads', 'from_sec']]) await env.DB.prepare(`SELECT ${column} FROM ${table}`).all()
+    for (const [table, column] of [['clip_jobs', 'length_sec'], ['requests', 'sermon_id'], ['items', 'from_sec'], ['uploads', 'from_sec'], ['computers', 'wanted_at']]) await env.DB.prepare(`SELECT ${column} FROM ${table}`).all()
   } finally {
     done()
   }

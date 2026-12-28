@@ -307,7 +307,7 @@ h3 { font-weight: 700; font-size: 1.0625rem; line-height: 1.3; }
   .has-tabbar #view > main { padding-bottom: calc(104px + var(--safe-bottom)); }
   body.has-tabbar:not(:has(dialog[open])) .toasts { bottom: calc(84px + var(--safe-bottom)); }
 }
-body[data-on='review'] .top, body.signed-in > .foot { display: none; }
+body[data-on='review'] .top, body[data-on='shared'] .top, body.signed-in > .foot { display: none; }
 body[data-on='review'] { background: #0f1012; }
 
 /* ---------- Pages ---------- */
@@ -792,7 +792,8 @@ audio { width: 100%; min-width: 0; height: 44px; }
 }
 .bar { height: 6px; border-radius: var(--radius-pill); background: var(--color-well); overflow: hidden; }
 .bar[hidden] { display: none; }
-.bar > i { display: block; height: 100%; width: 0; background: var(--color-ink); border-radius: inherit; transition: width 300ms linear; }
+/* Filled by js/ui.js (`filling`), which moves it along a little every frame. */
+.bar > i, .line-bar > i, .step-bar > i { display: block; height: 100%; background: var(--color-ink); border-radius: inherit; transform: translateX(-100%); }
 
 /* The top of a review or a sermon: its own picture, big, fading into the page, with its name across it. */
 .review-page { padding-top: 0; }
@@ -822,6 +823,12 @@ audio { width: 100%; min-width: 0; height: 44px; }
 .hero .rbar-line { width: min(100%, 560px); }
 .acts { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .act[hidden], .rbar-action:empty { display: none; }
+/* What's approved, opened by a link: whose it is stands where the way back would. */
+.shared-from { position: absolute; z-index: 2; top: calc(26px + var(--safe-top)); left: var(--gutter); display: flex; align-items: center; gap: 11px; font-weight: 700; font-size: 1.0625rem; letter-spacing: -0.02em; }
+.shared-page[data-pic='no'] > .hero { padding-top: 116px; }
+.shared-page .hero-say { gap: 18px; }
+.shared-page .hero-sub { margin-top: -4px; }
+.shared-page .acts { margin-top: 8px; }
 .act .btn .sign { width: 22px; height: 22px; margin-left: -8px; }
 .act .btn .sign.wait { width: 10px; height: 10px; margin: 0 2px 0 -6px; box-shadow: none; }
 .act .btn .sign svg { width: 12px; height: 12px; }
@@ -865,7 +872,6 @@ audio { width: 100%; min-width: 0; height: 44px; }
 .line-text { flex: 1 1 260px; min-width: 0; }
 .line-bad b { color: var(--out-ink); }
 .line-bar { flex: 0 1 180px; height: 6px; border-radius: var(--radius-pill); background: var(--color-well); overflow: hidden; }
-.line-bar > i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--color-ink); transition: width 300ms var(--ease); }
 .line-why summary { cursor: pointer; color: var(--color-muted); font-size: 0.9375rem; }
 .line-why p { max-width: 70ch; padding-top: 4px; overflow-wrap: anywhere; }
 
@@ -884,6 +890,29 @@ audio { width: 100%; min-width: 0; height: 44px; }
 .solo-acts .btn, [data-pic='one'] .acts .btn:not(.btn-icon) { padding: 0 20px; }
 .solo-acts { display: flex; flex-wrap: wrap; gap: 10px; margin-top: auto; padding-top: 12px; }
 .solo-earlier { gap: 8px; }
+/* A change asked for: the field, or in its place what was asked while it's being done, and then what's different. */
+.ask { display: grid; gap: 14px; min-width: 0; }
+.ask > [hidden], .ask[hidden] { display: none; }
+.ask-form { display: flex; align-items: flex-end; gap: 6px; padding: 6px 6px 6px 20px; border: 1.5px solid var(--color-rule-mid); border-radius: 28px; background: var(--color-card); transition: border-color var(--fast) var(--ease); }
+.ask-form:focus-within { border-color: var(--color-ink); }
+.ask-field { flex: 1 1 auto; min-width: 0; min-height: 42px; max-height: 132px; padding: 9px 0; border: 0; background: none; font-size: 1.0625rem; line-height: 1.4; resize: none; field-sizing: content; scrollbar-width: none; }
+.ask-field:focus { outline: none; }
+.ask-field::placeholder { color: var(--color-muted); opacity: 1; }
+.ask-go { display: grid; place-items: center; flex: none; width: 42px; height: 42px; padding: 0; border: 0; border-radius: 50%; background: var(--color-ink); color: var(--color-on-ink); cursor: pointer; touch-action: manipulation; transition: opacity var(--fast) var(--ease), transform var(--fast) var(--ease); }
+.ask-go:disabled { opacity: 0.28; cursor: default; }
+.ask-go:active:not(:disabled) { transform: scale(0.94); }
+.ask-doing { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 14px 12px 14px 20px; border-radius: 28px; background: var(--color-well); }
+.ask-words { font-weight: 600; font-size: 1.0625rem; line-height: 1.35; overflow-wrap: anywhere; }
+.ask-state { display: flex; align-items: center; gap: 9px; margin-top: 4px; color: var(--color-muted); }
+.ask-stop { width: 42px; height: 42px; }
+.ask-doing .bar { grid-column: 1 / -1; margin-right: 8px; }
+.ask-said { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.ask-said p { min-width: 0; color: var(--color-ink-2); font-size: 1.0625rem; line-height: 1.4; text-wrap: pretty; overflow-wrap: anywhere; }
+.ask-said[data-bad='1'] p { color: var(--out-ink); }
+.ask-said .btn { flex: none; }
+.ask-said .btn[hidden] { display: none; }
+.busy-dot { display: block; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--color-cut); animation: breathe 2.4s ease-in-out infinite; }
+.clip > .busy-dot { position: absolute; z-index: 1; top: 19px; right: 19px; width: 14px; height: 14px; box-shadow: 0 0 0 5px #0008; }
 .ans { display: grid; gap: 12px; align-content: start; min-width: 0; }
 .ans-row { display: flex; align-items: center; gap: 14px; min-height: 44px; font-size: 1.125rem; }
 .ans-row b { flex: 1 1 auto; min-width: 0; font-weight: 600; }
@@ -930,6 +959,27 @@ audio { width: 100%; min-width: 0; height: 44px; }
   @media (min-width: 48rem) { .solo-stage .stage { height: 66dvh; } }
   .review-page[data-pic='one'] .review-body { display: grid; gap: 26px; }
 }
+/* On a phone, one that's still being worked on is a screen of its own: it, its name with Send beside it, and the field
+   along the foot where the places are otherwise. */
+@media (max-width: 47.99rem) {
+  .solo-clip { gap: 14px; }
+  .has-tabbar #view > .solo-clip:has(.ask:not([hidden])) { padding-bottom: calc(150px + var(--safe-bottom)); }
+  .solo-clip .solo-stage .stage { min-height: 0; }
+  .solo-clip .solo-say { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 14px 6px; }
+  .solo-clip .solo-name, .solo-clip .solo-acts { display: contents; }
+  .solo-clip h1, .solo-clip h1[data-long]:not([data-long='']) { grid-area: 1 / 1; padding-right: 8px; font-size: 1.375rem; line-height: 1.15; letter-spacing: -0.025em; }
+  .solo-clip .solo-acts > .btn-primary { grid-area: 1 / 2; min-height: 46px; padding: 0 18px; }
+  .solo-clip .solo-acts > .btn-primary svg, .solo-clip .solo-acts > a { display: none; }
+  .solo-clip .solo-name .menu { grid-area: 1 / 3; margin: 0 -12px 0 0; }
+  .solo-clip .solo-say > .stack { grid-column: 1 / -1; }
+  .solo-clip .ask { position: fixed; left: 0; right: 0; bottom: 0; z-index: 45; gap: 10px; padding: 12px 12px calc(12px + var(--safe-bottom)); background: var(--color-side); }
+  .solo-clip .ask-said { padding: 2px 4px 0 10px; }
+  .solo-clip .ask-form { background: var(--color-paper); }
+  body:has(.solo-clip .ask:not([hidden])) .tabbar { display: none; }
+  body:has(.solo-clip .ask:not([hidden])):not(:has(dialog[open])) .toasts { bottom: calc(150px + var(--safe-bottom)); }
+  .has-tabbar .solo-clip:has(.ask:not([hidden])) .menu-list { bottom: calc(10px + var(--safe-bottom)); }
+}
+@media (hover: hover) and (pointer: fine) { .ask-go:hover:not(:disabled) { opacity: 0.86; } }
 .drop-overlay {
   position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; pointer-events: none;
   transition: opacity 140ms var(--ease), display 140ms allow-discrete;
@@ -968,6 +1018,16 @@ audio { width: 100%; min-width: 0; height: 44px; }
   .hero .acts > :is(.rbar-action, .act:not(.act-full)):not(:empty, [hidden]) { flex: 1 1 auto; }
   .hero .acts > :is(.rbar-action, .act) .btn { width: 100%; }
   .hero-get { display: none; }
+  .hero-share { flex: none; width: 52px; padding: 0; }
+  .hero-share span { display: none; }
+  .shared-page .hero .acts > .btn { flex: 1 1 auto; }
+  /* Over the picture here, so on a ground of its own, as the way back is. */
+  .shared-from { top: calc(14px + var(--safe-top)); left: 14px; min-height: 44px; padding: 0 17px 0 13px; border-radius: var(--radius-pill); background: #0007; color: #fff; font-size: 1rem; }
+  .shared-from .mark-take { fill: #fff; }
+  [data-pic='no'] .shared-from { padding-left: 2px; background: none; }
+  [data-pic='no'] .shared-from { color: var(--color-ink); }
+  [data-pic='no'] .shared-from .mark-take { fill: var(--color-ink); }
+  .shared-page[data-pic='no'] > .hero { padding-top: calc(84px + var(--safe-top)); }
   .hero .acts > .menu { margin-left: auto; }
   .sort { margin-bottom: 8px; gap: 22px; }
   /* A sermon: its day and the button in one row, then its picture, its line and its clips, all on one screen. */
@@ -1125,7 +1185,6 @@ dialog.wide { width: min(920px, calc(100vw - 24px)); }
 .step[aria-current], .step[data-done='1'] { color: var(--color-ink); }
 .step-bar { height: 4px; border-radius: var(--radius-pill); background: var(--color-rule); overflow: hidden; transition: background-color var(--base) var(--ease); }
 .step[aria-current] .step-bar { background: var(--color-rule-mid); }
-.step-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--color-ink); transform: scaleX(0); transform-origin: 0 50%; transition: transform 400ms var(--ease); }
 .step-name { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
 .step-mark {
   display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--color-well);

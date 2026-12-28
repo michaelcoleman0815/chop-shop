@@ -11,11 +11,13 @@
 //   /clips/:id/:clip      one of its clips
 //   /folders              links to the team's own folders, for everyone
 //   /settings             the media team's people, and its Claude key
+//   /s/:key               what's approved in one review, for someone with the link and no sign-in
+//   /s/:key/:item         one of them
 //
 // A computer has room for the list of reviews (or sermons) beside the page (side.js), so there the start is the newest
 // one itself.
 
-import { h, icon, api, mark, link, menu, initial, setNavigator, go, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay } from './ui.js'
+import { h, icon, api, mark, link, menu, initial, setNavigator, go, problem, confirmBox, ApiError, fill, memory, fromMemory, changes, backForOverlay, filesFrom } from './ui.js'
 import { pastorHome, pastorReview } from './pastor.js'
 import { teamHome, teamRequest, teamItem, newReview } from './team.js'
 import { sideList, sideFor, lookAtReviews, keptReviews, roomForList } from './side.js'
@@ -23,6 +25,7 @@ import { foldersPage } from './folders.js'
 import { clipsPage, newSermon, sermonPage, clipPage, keptSermons } from './clips.js'
 import { settingsPage } from './settings.js'
 import { keepFiling } from './filing.js'
+import { sharedPage } from './shared.js'
 import { signedOut, setup } from './welcome.js'
 import { startWorker, keepPush, turnOff, needsGate, notifyGate } from './notify.js'
 
@@ -42,6 +45,7 @@ let drawn = ''
 // A new review, or a sermon, whichever part of the page it's pressed in.
 const add = h('button', { type: 'button', class: 'round add-new', onclick: () => (inClips() ? go('/clips/new') : newReview()) }, icon('plus', 21))
 const inClips = () => /^\/clips(\/|$)/.test(location.pathname)
+const isShared = () => /^\/s\/./.test(location.pathname)
 
 // Who's signed in, and the way out.
 const youMenu = () => menu('You', () => [
@@ -52,7 +56,7 @@ const youMenu = () => menu('You', () => [
 function bar() {
   const here = location.pathname
   const team = app.me?.role === 'team'
-  const gated = !app.me || needsGate(app)
+  const gated = !app.me || needsGate(app) || isShared()
   const reviews = here === '/' || here.startsWith('/r/') || here.startsWith('/review/')
   const places = gated ? [] : [
     ['/', 'Reviews', 'image', reviews],
@@ -94,7 +98,7 @@ function bar() {
   // Which bars the page has, put on with the page itself: until it's ready, the one before keeps its own.
   return () => {
     // A pastor's review takes the whole screen: its own bar has the way back.
-    const on = gated ? 'gate' : /^\/(r|review)\//.test(here) ? (team && here.startsWith('/r/') ? 'team-review' : 'review') : 'list'
+    const on = isShared() ? 'shared' : gated ? 'gate' : /^\/(r|review)\//.test(here) ? (team && here.startsWith('/r/') ? 'team-review' : 'review') : 'list'
     document.body.dataset.on = on
     document.body.classList.toggle('has-tabbar', several && on !== 'review')
     document.body.classList.toggle('has-side', several && on !== 'review')
@@ -132,6 +136,9 @@ async function view() {
     history.replaceState(null, '', '/')
     return view()
   }
+  // Whoever has the link, signed in or not.
+  if (parts[0] === 's' && parts[1]) return sharedPage(app, parts[1], parts[2])
+  filesFrom()
   if (!app.me) {
     if (app.setup) return setup(app, (to) => boot(to))
     return signedOut(app)
@@ -180,7 +187,7 @@ const QUICK = new Set(['/', '/clips', '/folders', '/settings'])
 
 // How a page arrives (app.css, data-enter): into something, back out of it, or across to another place. A page drawn
 // again a moment later, with what the server says, picks the movement up where the first one had got to.
-const level = (path) => (QUICK.has(path) ? 0 : /^\/(r|review|clips)\/[^/]+$/.test(path) ? 1 : 2)
+const level = (path) => (QUICK.has(path) ? 0 : /^\/(r|review|clips|s)\/[^/]+$/.test(path) ? 1 : 2)
 let at = ''
 let entered = 0
 function way() {
@@ -200,7 +207,7 @@ function show(result, how) {
   }
   bar()()
   fill(body, el)
-  document.title = `${app.team} review`
+  document.title = result.title || `${app.team} review`
 }
 
 async function draw({ how = '', top: toTop = false } = {}) {

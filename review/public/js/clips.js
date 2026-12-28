@@ -1,8 +1,9 @@
 // Clips from a sermon, for the media team: add the sermon (a link or the video), and its clips, the full sermon or both
 // come back on a page of its own. Tick the ones to send, and each goes to the pastors by itself.
-// Cutalong makes them (server/clips.js), on a computer this page opens it on and connects by itself.
+// Cutalong makes them (server/clips.js), on a computer this page opens it on and connects by itself. One that isn't right
+// yet is changed by asking, on its own page, and comes back in the same place.
 
-import { h, icon, api, link, go, menu, toast, problem, confirmBox, plural, fill, fileUrl, clock, day, called, face, firstName, long, ApiError, arrive, shift, softly } from './ui.js'
+import { h, icon, api, link, go, menu, toast, problem, confirmBox, plural, fill, fileUrl, clock, day, called, face, firstName, long, ApiError, arrive, shift, softly, filling } from './ui.js'
 import { whole as picture, cover, sign } from './media.js'
 import { drawSide, standsLine } from './side.js'
 import { askForKey } from './settings.js'
@@ -109,6 +110,8 @@ function says(s, computers) {
 // The day it was added, unless two were that day: then what each is called.
 const nameOf = (s) => (data.sermons.filter((x) => day(x.createdAt) === day(s.createdAt)).length > 1 ? s.title : day(s.createdAt))
 const isSent = (s) => s.clips.some((c) => c.review)
+// Being changed right now, so it isn't sent yet.
+const changing = (c) => ['waiting', 'working'].includes(c.ask?.status)
 
 // Where a sermon stands, in a word or two.
 function place(s, computers) {
@@ -156,7 +159,22 @@ async function look() {
 }
 function next() {
   clearTimeout(timer)
-  if (page) timer = setTimeout(look, data.sermons.some((s) => ['waiting', 'working', 'uploading'].includes(s.status)) ? 4000 : 20000)
+  if (page) timer = setTimeout(look, data.sermons.some((s) => ['waiting', 'working', 'uploading'].includes(s.status) || s.clips.some(changing)) ? 3000 : 20000)
+}
+// Kept up to date for as long as it's the page that's open.
+function watch(draw) {
+  const mine = { draw }
+  const back = () => !document.hidden && look()
+  document.addEventListener('visibilitychange', back)
+  page = mine
+  next()
+  return () => {
+    if (page === mine) {
+      page = null
+      clearTimeout(timer)
+    }
+    document.removeEventListener('visibilitychange', back)
+  }
 }
 
 // What all of these pages share: they're kept up to date, and a sermon can be dropped anywhere on one.
@@ -185,23 +203,15 @@ function live(el, draw, stop = null) {
       takeFiles([...event.dataTransfer.files], kept()).catch(problem)
     }
   }
-  const back = () => !document.hidden && look()
-  const mine = { draw }
   for (const [type, run] of Object.entries(dragging)) window.addEventListener(type, run)
-  document.addEventListener('visibilitychange', back)
   el.append(overlay)
-  page = mine
   draw()
-  next()
+  const away = watch(draw)
   return {
     el,
     stop: () => {
-      if (page === mine) {
-        page = null
-        clearTimeout(timer)
-      }
+      away()
       for (const [type, run] of Object.entries(dragging)) window.removeEventListener(type, run)
-      document.removeEventListener('visibilitychange', back)
       stop?.()
     }
   }
@@ -351,14 +361,14 @@ function clipTile(sid, c, ticked) {
   const name = called(c.name)
   const pic = link(c.review ? `/r/${c.review}/i/${c.id}` : `/clips/${sid}/${c.id}`, { class: 'clip-pic', 'aria-label': name, title: name },
     picture(fileUrl(c.version, 'view'), { small: fileUrl(c.version, 'thumb') }), c.duration ? h('span', { class: 'time' }, clock(c.duration)) : null)
-  const tick = c.review ? sign(c.answer, ANSWERS[c.answer]) : h('button', { type: 'button', class: 'tick', 'aria-label': `Send ${name}`, onclick: () => {
+  const tick = c.review ? sign(c.answer, ANSWERS[c.answer]) : changing(c) ? h('span', { class: 'busy-dot', role: 'img', 'aria-label': 'Being changed' }) : h('button', { type: 'button', class: 'tick', 'aria-label': `Send ${name}`, onclick: () => {
     leave(c.id, !leftOut.has(c.id))
     set()
     ticked()
   } }, h('span', null, icon('check', 19)))
   const el = h('li', { class: 'clip', dataset: { key: c.id } }, pic, tick)
   const set = () => {
-    if (c.review) return
+    if (c.review || changing(c)) return
     tick.setAttribute('aria-pressed', String(!leftOut.has(c.id)))
     el.dataset.out = leftOut.has(c.id) ? '1' : ''
   }
@@ -404,6 +414,8 @@ export async function sermonPage(app, id) {
   const line = h('p', { class: 'hero-line' })
   const part = h('i')
   const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', hidden: true }, part)
+  // An hour's work: it only ever edges ahead a hair.
+  const fills = filling(part, { lead: 0.01 })
   const whom = h('div', { class: 'progress', role: 'group', 'aria-label': 'Who they go to' }, pastors.map((p) => h('button', { type: 'button', class: 'progress-chip', 'aria-pressed': 'true', onclick: (event) => {
     if (to.has(p.id)) to.delete(p.id)
     else to.add(p.id)
@@ -485,7 +497,7 @@ export async function sermonPage(app, id) {
     const waits = (s.status === 'waiting' || (s.status === 'working' && s.quiet)) && !data.computers.some((c) => c.on)
     const ready = s.status === 'done' || s.status === 'failed' || s.status === 'stopped'
     const short = s.clips.filter((c) => !c.whole && !c.review)
-    const ticked = short.filter((c) => !leftOut.has(c.id))
+    const ticked = short.filter((c) => !leftOut.has(c.id) && !changing(c))
     const whole = s.clips.find((c) => c.whole)
     const noone = pastors.length && !to.size
     if (waits && desk.matches) put(act, 'open', () => button('Open Cutalong', openCutalong))
@@ -493,7 +505,7 @@ export async function sermonPage(app, id) {
     else if (ready && short.length) {
       put(act, `send-${ticked.length}`, () => button(ticked.length ? `Send ${ticked.length}` : 'Send', () => {
         if (!pastors.length) return toast('Add your pastors in Settings first.')
-        const list = now.clips.filter((c) => !c.whole && !c.review && !leftOut.has(c.id))
+        const list = now.clips.filter((c) => !c.whole && !c.review && !leftOut.has(c.id) && !changing(c))
         send(list, `${plural(list.length, 'clip')} sent`)
       }, { shape: 'send', rest: ticked.length === 1 ? ' clip' : ' clips' }))
       act.firstChild.disabled = going || !ticked.length || noone
@@ -501,7 +513,7 @@ export async function sermonPage(app, id) {
     if (ready && whole && !whole.review) {
       const run = () => (pastors.length ? send([now.clips.find((c) => c.whole)], 'Full sermon sent') : toast('Add your pastors in Settings first.'))
       put(fullAct, 'full', () => button('Send', run, { main: !short.length, shape: short.length ? '' : 'send', rest: ' full sermon' }))
-      fullAct.firstChild.disabled = going || noone
+      fullAct.firstChild.disabled = going || noone || changing(whole)
     } else if (whole?.review) put(fullAct, `sent-${whole.answer}`, () => link(`/r/${whole.review}`, { class: 'btn btn-quiet' }, sign(whole.answer, ANSWERS[whole.answer]), h('span', null, 'Full sermon')))
     else put(fullAct, '', null)
     whom.hidden = pastors.length < 2 || !(ready && s.clips.some((c) => !c.review))
@@ -580,16 +592,20 @@ export async function sermonPage(app, id) {
     line.dataset.bad = s.status === 'failed' ? '1' : ''
 
     const working = (s.status === 'uploading' && (sending.has(id) || !s.quiet)) || (s.status === 'working' && !s.quiet)
-    const share = Math.round((sending.get(id)?.part ?? s.percent) * 100)
-    bar.hidden = !working
-    bar.setAttribute('aria-valuenow', String(share))
+    const share = sending.get(id)?.part ?? s.percent
+    bar.setAttribute('aria-valuenow', String(Math.round(share * 100)))
     bar.setAttribute('aria-label', s.title)
-    part.style.width = `${share}%`
+    if (working) {
+      if (bar.hidden) fills.clear()
+      bar.hidden = false
+      fills.to(share)
+    } else if (!bar.hidden && s.status === 'done') fills.full().then(() => { bar.hidden = now.status === 'done' })
+    else bar.hidden = true
 
     const short = shorts()
     const coming = s.status === 'working' && ['making', 'sending'].includes(s.stage) ? Math.max(0, (s.of || 0) - short.length) : 0
     // A tile is drawn again only when it's been sent or answered since.
-    const keyOf = (c) => `${c.version} ${c.review} ${c.answer}`
+    const keyOf = (c) => `${c.version} ${c.review} ${c.answer} ${changing(c)}`
     const seen = new Map(short.map((c) => [c.version, keyOf(c)]))
     for (const [version, tile] of tiles) {
       if (seen.get(version) === tile.dataset.is) continue
@@ -651,7 +667,121 @@ export async function sermonPage(app, id) {
   })
 }
 
-// One of its clips, before it's been sent to anyone: watch it, send it, or put a fixed one in its place.
+// ---------- Asking for a change ----------
+
+// What's half typed about one stays while the others are looked at.
+const typed = new Map()
+
+const hasIt = (a) => a.status === 'working' && !a.quiet
+function step(a) {
+  if (!hasIt(a)) return data.computers.some((c) => c.on) && !a.quiet ? 'Starting' : 'Waiting for Cutalong'
+  return a.percent < 0.35 ? 'Working it out' : a.percent < 0.85 ? 'Making it' : 'Almost there'
+}
+
+// One field. What was asked takes its place while it's being done, and then what's different, which can be undone.
+function askBox(cid) {
+  let clip = null
+  // Asked this moment, before the page has heard back.
+  let sent = null
+  const base = `/api/clips/items/${cid}/ask`
+  const field = h('textarea', { class: 'ask-field', rows: '1', maxlength: '500', enterkeyhint: 'send', placeholder: 'Ask for a change', 'aria-label': 'Ask for a change', value: typed.get(cid) || '',
+    oninput: () => ready(),
+    onkeydown: (event) => {
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+      event.preventDefault()
+      form.requestSubmit()
+    } })
+  const go = h('button', { type: 'submit', class: 'ask-go', 'aria-label': 'Ask' }, icon('up', 22))
+  const form = h('form', { class: 'ask-form', novalidate: true, onsubmit: async (event) => {
+    event.preventDefault()
+    const words = field.value.trim()
+    if (!words || sent) return
+    sent = { text: words, status: 'waiting', percent: 0 }
+    put('')
+    draw()
+    try {
+      await api.post(base, { text: words })
+      await look()
+    } catch (error) {
+      put(words)
+      problem(error)
+    }
+    sent = null
+    draw()
+  } }, field, go)
+  const words = h('p', { class: 'ask-words' })
+  const state = h('span')
+  const part = h('i')
+  const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-label': 'How far it’s got', 'aria-valuemin': '0', 'aria-valuemax': '100' }, part)
+  const fills = filling(part)
+  const stop = h('button', { type: 'button', class: 'round ask-stop', 'aria-label': 'Stop', title: 'Stop', onclick: () => {
+    const was = clip.ask?.text
+    if (was && !field.value) put(was)
+    run(stop, `${base}/stop`)
+  } }, icon('x', 20))
+  const doing = h('div', { class: 'ask-doing' }, h('div', null, words, h('p', { class: 'ask-state', role: 'status' }, h('i', { class: 'busy-dot', 'aria-hidden': 'true' }), state)), stop, bar)
+  const reply = h('p')
+  const undo = h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => run(undo, `${base}/undo`) }, 'Undo')
+  const said = h('div', { class: 'ask-said', role: 'status' }, reply, undo)
+  const el = h('div', { class: 'ask' }, said, doing, form)
+
+  function put(text) {
+    field.value = text
+    ready()
+  }
+  function ready() {
+    typed.set(cid, field.value)
+    go.disabled = !field.value.trim()
+  }
+  async function run(button, path) {
+    button.disabled = true
+    try {
+      await api.post(path)
+    } catch (error) {
+      problem(error)
+    }
+    await look()
+    button.disabled = false
+  }
+
+  let shows = null
+  function draw(now = clip) {
+    clip = now
+    const a = sent || clip.ask
+    const busy = Boolean(sent) || changing(clip)
+    const is = busy ? 'doing' : a ? a.status : 'idle'
+    el.hidden = !busy && !clip.canAsk && !a
+    form.hidden = busy || !clip.canAsk
+    doing.hidden = !busy
+    said.hidden = busy || !a
+    if (busy) {
+      if (words.textContent !== a.text) fill(words, a.text)
+      const at = step(a)
+      if (state.textContent !== at) {
+        fill(state, at)
+        if (shows === 'doing') arrive(state, { ms: 160 })
+      }
+      if (shows !== 'doing') fills.clear()
+      bar.setAttribute('aria-valuenow', String(Math.round(a.percent * 100)))
+      // Empty while there's no computer to do it.
+      fills.to(a.percent, hasIt(a) ? 0.16 : at === 'Starting' ? 0.1 : 0)
+    } else if (a) {
+      if (reply.textContent !== a.reply) fill(reply, a.reply)
+      said.dataset.bad = a.status === 'failed' ? '1' : ''
+      undo.hidden = !a.undo
+      // What didn't work is there to change and ask again.
+      if (shows === 'doing' && a.status === 'failed' && !field.value) put(a.text)
+    }
+    if (shows !== null && shows !== is) arrive(busy ? doing : said.hidden ? form : said, { y: 6, ms: 240 })
+    shows = is
+  }
+  ready()
+  // Once it's done the bar gets to the end before what's different takes its place.
+  const over = (next) => (shows === 'doing' && !sent && next.ask?.status === 'done' ? fills.full() : null)
+  return { el, draw, field, over }
+}
+
+// One of its clips, before it's been sent to anyone: watch it, ask for a change, send it, or put a fixed one in its place.
 export async function clipPage(app, id, clipId) {
   await read({ within: 20000 })
   const s = data.sermons.find((x) => x.id === id)
@@ -676,5 +806,52 @@ export async function clipPage(app, id, clipId) {
       problem(error)
     }
   } }, icon('send', 20), 'Send it')
-  return teamItem(app, s.requestId, clipId, { to: `/clips/${id}`, title: nameOf(s), send })
+  const box = askBox(clipId)
+  const about = { to: `/clips/${id}`, title: nameOf(s), send, ask: box.el }
+  const now = () => data.sermons.find((x) => x.id === id)?.clips.find((x) => x.id === clipId)
+  let shown = c?.version
+  let one = await teamItem(app, s.requestId, clipId, about)
+  let gone = false
+  if (c) box.draw(c)
+  send.disabled = Boolean(c && changing(c))
+  const away = watch(async () => {
+    const clip = now()
+    if (!clip || clip.review) return
+    send.disabled = changing(clip)
+    const over = box.over(clip)
+    if (clip.version === shown) {
+      await over
+      return gone || box.draw(now() || clip)
+    }
+    // A new version, or the one before it back again: it takes the old one's place where it stands.
+    const was = shown
+    shown = clip.version
+    let next
+    try {
+      // The box goes into the new page as soon as that's made, so its bar gets to the end first.
+      await Promise.all([api.get(`/api/requests/${s.requestId}`), over])
+      if (gone) return
+      next = await teamItem(app, s.requestId, clipId, about)
+    } catch {
+      // Tried again the next time the page is.
+      shown = was
+      return
+    }
+    if (gone) return next.stop()
+    const typing = document.activeElement === box.field
+    one.stop()
+    one.el.replaceWith(next.el)
+    one = next
+    box.draw(clip)
+    if (typing) box.field.focus({ preventScroll: true })
+    arrive(next.el.querySelector('.frame'), { ms: 320 })
+  })
+  return {
+    el: one.el,
+    stop: () => {
+      gone = true
+      away()
+      one.stop()
+    }
+  }
 }

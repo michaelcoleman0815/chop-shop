@@ -21,14 +21,18 @@ out, and approve them.
   An answer goes on to the next one, and it's saved as it's given, so a pastor can stop and carry on later from any
   phone. The count in the corner ("4 of 28") shows all of them small, to jump to one. The last answer finishes it; from
   there, or from the small ones, a pastor can change any of them.
-- **Change** asks what should change, and **No** asks why it shouldn't go out. For either, a pastor can
-  type, record a voice note, and tap the photo (or a paused video) to show the spot. The media team sees it as **No**
-  with the reason, and a review with nothing left to post says **Not approved** too.
+- **Change** asks what should change, and **No** asks why it shouldn't go out, which they can leave blank. For either, a
+  pastor can type, record a voice note, and tap the photo (or a paused video) to show the spot. The media team sees it as **No**
+  with the reason if there is one, and a review with nothing left to post says **Not approved** too.
 - **Folders** keeps the links to the team's own folders in one place: raw footage, raw photos, the approved and the
   edited ones, in Google Drive or anywhere else with a link. Everyone signed in can open them, copy one, or **Send all
   the links** in one message; the media team adds and changes them. The page keeps only the links. Who can open a folder
   is still set in Drive (*Share → Anyone with the link*). Link to a folder that stays (the one each Sunday's folder goes
   inside) and the link never needs sending again.
+- **Share** on a review gives out a link to what's approved, for someone who doesn't sign in: whoever edits the photos.
+  A phone opens its own Share sheet, a computer copies the link. It shows only what everyone asked has approved, as it
+  stands when it's opened, with **Download all** for the originals, and nothing about who was asked or what they said.
+  **Stop sharing it** in the review's menu turns its links off, and they go when the review does.
 - **Approved photos file themselves in Google Drive**, once it's connected (below): when the last pastor sends their
   answers, the page makes a folder named after the review and copies the originals everyone approved into it.
 - **The media team** sees every answer and note, with pins on the picture where the pastors pointed, and can show just
@@ -297,8 +301,14 @@ to set up. From then on, with Cutalong 0.7.8 or later, it waits without a window
 sermon added from anywhere, a phone included, just starts. The computer has to be on and awake. An older Cutalong has
 to be open. Settings shows which computers are connected and can disconnect one.
 
+On a clip that hasn't been sent, **Ask for a change** takes plain words, like “start on the question”. Cutalong 0.7.9
+or later changes the edit behind it and the new version takes its place; **Undo** puts the one before back. It has to be
+the computer that made the clip, which keeps the edit for 30 days. Once it's sent, only the version it ended up as is
+kept.
+
 - Claude picks the moments, and where the sermon starts and ends, with the key in Settings, for roughly $0.50 to $1 a sermon (an estimate). The key stays here: Cutalong's questions go through this page
-  (`/api/computer/claude`), and only while it has a sermon to clip.
+  (`/api/computer/claude`), and only while it has a sermon to clip or a change to make. A change is one more question
+  or two to Claude.
 - A connected computer can fetch the sermon it was given, put clips in that sermon's review, and hear what was
   answered about clips it made. It can't read anything else, or who said what.
 - What the pastors approve, send back or disapprove, and why, goes to Cutalong, and the next sermon is picked with it

@@ -44,6 +44,7 @@ const PATHS = {
   chevron: ['m9 18 6-6-6-6'],
   back: ['m15 18-6-6 6-6'],
   plus: ['M5 12h14', 'M12 5v14'],
+  up: ['m6 11 6-6 6 6', 'M12 5v14'],
   upload: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm17 8-5-5-5 5', 'M12 3v12'],
   download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm7 10 5 5 5-5', 'M12 15V3'],
   message: ['M7.9 20A9 9 0 1 0 4 16.1L2 22Z'],
@@ -242,8 +243,11 @@ export const api = {
   form: (path, form) => request('POST', path, { body: form })
 }
 
+// Someone without a sign-in gets a review's files through the link they were given (shared.js).
+let filesAt = '/api/files'
+export const filesFrom = (path = '/api/files') => { filesAt = path }
 export const fileUrl = (versionId, which = 'original', download = false) =>
-  `/api/files/${encodeURIComponent(versionId)}/${which}${download ? '?download=1' : ''}`
+  `${filesAt}/${encodeURIComponent(versionId)}/${which}${download ? '?download=1' : ''}`
 
 // ---------- Moving things ----------
 
@@ -276,6 +280,78 @@ export function shift(root, change) {
     if (!was?.height) arrive(el, { y: 8, ms: 240 })
     else if (!still.matches && Math.hypot(was.left - now.left, was.top - now.top) > 1) {
       el.animate({ transform: [`translate(${was.left - now.left}px, ${was.top - now.top}px)`, 'none'] }, { id: 'shift', duration: 280, easing: MOVE })
+    }
+  }
+}
+
+// A bar that fills. What's told about how far something has got comes in jumps, seconds apart, so the bar makes its way
+// there on a spring with no bounce: it starts empty, never leaps and never goes back unless what it's showing does.
+// `lead` lets it edge a little past what's been told, slower and slower, while nothing new is heard. `full` fills it to
+// the end, for whatever takes its place to wait on.
+export function filling(part, { lead = 0, pull = 1.3, from = 0 } = {}) {
+  let at = from
+  let speed = 0
+  let goal = from
+  let told = 0
+  let ahead = 0
+  let since = 0
+  let last = 0
+  let frame = 0
+  let unseen = 0
+  // Opened with something half done, it gets there at once and then keeps pace.
+  let opening = true
+  let ending = null
+  const put = () => { part.style.transform = `translateX(${((Math.min(1, at) - 1) * 100).toFixed(2)}%)` }
+  function step(time) {
+    frame = 0
+    // Drawn before it's on the page, and gone with the page it was on.
+    unseen = part.isConnected ? 0 : unseen + 1
+    const passed = last ? (time - last) / 1000 : 0
+    last = time
+    if (!ending && ahead) goal = Math.max(goal, Math.min(0.97, told + (ahead * Math.max(0, time - since)) / (time - since + 8000)))
+    const k = ending ? 9 : opening ? 4 : pull
+    const off = at - goal
+    const push = speed + k * off
+    const less = Math.exp(-k * passed)
+    at = still.matches ? goal : goal + (off + push * passed) * less
+    speed = still.matches ? 0 : (speed - k * push * passed) * less
+    const there = Math.abs(goal - at) < 0.004
+    if (there) opening = false
+    if (there && ending) at = 1
+    put()
+    if (there && ending) return void setTimeout(ending.done, 120)
+    const resting = there && Math.abs(speed) < 0.0005 && (!ahead || time - since > 90000)
+    if (!resting && unseen < 120) frame = requestAnimationFrame(step)
+    else last = 0
+  }
+  const move = () => { frame ||= requestAnimationFrame(step) }
+  put()
+  return {
+    to(share, edge = lead) {
+      if (ending) return
+      if (share !== told || !since) since = performance.now()
+      goal = share < told ? share : Math.max(goal, share)
+      told = share
+      ahead = edge
+      unseen = 0
+      move()
+    },
+    // Empty again, for the next thing.
+    clear() {
+      at = speed = goal = told = ahead = since = 0
+      opening = true
+      ending = null
+      put()
+    },
+    full() {
+      if (document.hidden || !part.isConnected) return Promise.resolve()
+      if (!ending) {
+        ending = {}
+        ending.over = new Promise((done) => { ending.done = done })
+        goal = 1
+        move()
+      }
+      return ending.over
     }
   }
 }

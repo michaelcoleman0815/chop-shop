@@ -57,10 +57,11 @@ const newerVersion = (error) => error?.code === 'old-version'
 
 const ASKS = {
   changes: { title: 'What should change?', where: 'Type it here' },
-  out: { title: 'Why not?', where: 'Type it here' }
+  out: { title: 'Why not?', where: 'Optional' }
 }
 
-// The sheet No and Change bring up. Send waits for typed words or a voice note. Showing the spot puts the sheet away while
+// The sheet No and Change bring up. For Change, Send waits for typed words or a voice note; a No doesn't have to say why,
+// unless a spot was shown, which means nothing by itself. Showing the spot puts the sheet away while
 // the picture is tapped, then brings it back as it was. Closing it leaves the answer as it was.
 function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
   let spot = null
@@ -84,7 +85,8 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     where,
     send)
   const has = () => Boolean(words.value.trim() || voice.value() || voice.recording())
-  const ready = () => { send.disabled = !has() }
+  const plainNo = () => kind === 'out' && !spot && !has()
+  const ready = () => { send.disabled = !has() && !plainNo() }
 
   function show() {
     delete sheet.dataset.leaving
@@ -129,6 +131,7 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     fill(where, h('span', { class: 'where-chip' }, icon('pin', 18),
       p.t !== null && p.t !== undefined ? `Spot shown at ${clock(p.t)}` : 'Spot shown',
       h('button', { type: 'button', 'aria-label': 'Take the spot away', onclick: unmark }, icon('x', 18))))
+    ready()
     back()
   }
   // From showing the spot, or deciding not to.
@@ -143,6 +146,7 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     spot = null
     view.setPending(null)
     fill(where)
+    ready()
   }
 
   let saving = false
@@ -152,7 +156,8 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     if (voice.recording()) await voice.stop()
     const said = words.value.trim()
     const take = voice.value()
-    if (!said && !take) {
+    const no = plainNo()
+    if (!said && !take && !no) {
       saving = false
       return ready()
     }
@@ -173,8 +178,8 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     send.disabled = true
     sendWords('Sending')
     try {
-      const result = await track(api.form(`/api/versions/${item.current.id}/notes`, form))
-      item.current.notes.push(result.note)
+      const result = await track(no ? api.put(`/api/versions/${item.current.id}/decision`, { verdict: kind }) : api.form(`/api/versions/${item.current.id}/notes`, form))
+      if (result.note) item.current.notes.push(result.note)
       item.current.decisions = [{ by: app.me.id, verdict: result.verdict || kind }]
       close()
       onSaved()

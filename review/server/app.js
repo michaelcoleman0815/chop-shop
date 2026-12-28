@@ -667,7 +667,9 @@ route('DELETE', '/api/people/:id', async ({ db, params, me }) => {
     ['DELETE FROM push_subs WHERE person_id = ?', p.id],
     // The computers they connected, and any code not used yet. A sermon one was on goes to another once it's gone quiet.
     ['UPDATE computers SET removed_at = ? WHERE added_by = ? AND removed_at IS NULL', now(), p.id],
-    ['DELETE FROM computer_codes WHERE made_by = ?', p.id]
+    ['DELETE FROM computer_codes WHERE made_by = ?', p.id],
+    // And the links they gave out to what's approved.
+    ['DELETE FROM shares WHERE made_by = ?', p.id]
   ])
   return json({ ok: true })
 }, 'team')
@@ -936,7 +938,7 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
   const r = await findRequest(db, params.id, me)
   const team = me.role === 'team'
   const asked = await db.first('SELECT finished_at FROM reviewers WHERE request_id = ? AND person_id = ?', r.id, me.id)
-  const [items, versions, reviewers, decisions, notes, uploads, sermon] = await db.batch([
+  const [items, versions, reviewers, decisions, notes, uploads, sermon, shares] = await db.batch([
     ['SELECT id, kind, position, created_at FROM items WHERE request_id = ? ORDER BY position', r.id],
     [`SELECT v.*, pc.made_at AS phone_made, CASE WHEN pc.tries >= ${MAX_PHONE_TRIES} THEN pc.why END AS phone_why
       FROM versions v JOIN items i ON i.id = v.item_id
@@ -947,7 +949,8 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
     [`SELECT n.*, p.name AS person_name, p.role AS person_role FROM notes n JOIN versions v ON v.id = n.version_id
       JOIN items i ON i.id = v.item_id JOIN people p ON p.id = n.person_id WHERE i.request_id = ? ORDER BY n.created_at`, r.id],
     ['SELECT id, name, created_at FROM uploads WHERE request_id = ? ORDER BY position', r.id],
-    ['SELECT id FROM clip_jobs WHERE request_id = ? OR id = ?', r.id, r.sermon_id]
+    ['SELECT id FROM clip_jobs WHERE request_id = ? OR id = ?', r.id, r.sermon_id],
+    ['SELECT COUNT(*) AS n FROM shares WHERE request_id = ?', r.id]
   ]).then((results) => results.map((x) => x.results || []))
 
   const shapeNote = (n) => ({
@@ -993,7 +996,7 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
     ok: true,
     request: {
       id: r.id, title: r.title, note: r.note, createdAt: r.created_at, sentAt: r.sent_at, archivedAt: r.archived_at,
-      things: counted(shaped), ...(team ? { sermon: sermon[0]?.id || null } : {})
+      things: counted(shaped), ...(team ? { sermon: sermon[0]?.id || null, shared: shares[0].n > 0 } : {})
     },
     // A pastor sees the request and their own answers; the team sees who else was asked and every answer.
     reviewers: team
@@ -1040,6 +1043,7 @@ async function removeRequest(env, db, r) {
     // Its folder in Drive stays, with what's in it.
     ['DELETE FROM drive_saves WHERE request_id = ?', r.id],
     ['DELETE FROM drive_folders WHERE request_id = ?', r.id],
+    ['DELETE FROM shares WHERE request_id = ?', r.id],
     ['DELETE FROM requests WHERE id = ?', r.id]
   ])
 }
@@ -1071,7 +1075,7 @@ route('POST', '/api/requests/:id/send', async ({ request, env, url, db, params, 
 async function sendOut({ env, url, db, me }, r, data) {
   const items = await db.all('SELECT kind FROM items WHERE request_id = ?', r.id)
   if (!items.length) fail(409, 'empty', 'Add at least one photo or video first.')
-  if (await clipsComing(db, r.id)) fail(409, 'clips-coming', 'Cutalong is still putting clips in here. Send it when they’re all in.')
+  if (await clipsComing(db, r.id)) fail(409, 'clips-coming', 'Cutalong is still working on these. Send it when they’re all in.')
   const reviewers = await db.all(
     `SELECT p.id, p.name, p.role, p.phone, p.email, rv.told_at FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL
      WHERE rv.request_id = ?`, r.id
@@ -1169,7 +1173,7 @@ const STALLED_MS = 5 * 60 * 1000
 async function findUpload(db, uid, me) {
   const u = await db.first('SELECT * FROM uploads WHERE id = ?', uid)
   if (!u || (me.role === 'computer' && u.created_by !== me.id)) fail(404, 'no-upload', 'That upload was stopped. Drop the file in again.')
-  if (me.role === 'computer') await stillFilling(db, u.request_id, me)
+  if (me.role === 'computer') await stillFilling(db, u, me)
   return u
 }
 
@@ -1311,7 +1315,8 @@ route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) 
   // Heard from again, which holds the review back from being sent until this one is in. A computer's only goes in
   // while the review is still unsent, settled in the one write, so the two can't pass each other.
   const held = await db.run(
-    `UPDATE uploads SET created_at = ? WHERE id = ?${me.role === 'computer' ? ' AND EXISTS (SELECT 1 FROM requests r WHERE r.id = uploads.request_id AND r.sent_at IS NULL)' : ''}`, now(), u.id
+    `UPDATE uploads SET created_at = ? WHERE id = ?${me.role === 'computer' ? ` AND EXISTS (SELECT 1 FROM requests r WHERE r.id = uploads.request_id AND r.sent_at IS NULL)
+      AND (item_id IS NULL OR EXISTS (SELECT 1 FROM items i WHERE i.id = uploads.item_id AND i.request_id = uploads.request_id))` : ''}`, now(), u.id
   )
   if (!held.meta?.changes) fail(409, 'sent', 'Its review was sent before all the clips were in.')
   const multipart = files(env).resumeMultipartUpload(`v/${u.version_id}/original`, u.r2_id)
@@ -1327,7 +1332,8 @@ route('POST', '/api/uploads/:id/done', async ({ request, env, db, params, me }) 
     also: [
       ['DELETE FROM uploads WHERE id = ?', u.id],
       ['INSERT OR IGNORE INTO finished_uploads (id, item_id, version_id, at) VALUES (?, (SELECT item_id FROM versions WHERE id = ?), ?, ?)', u.id, u.version_id, u.version_id, now()],
-      ['DELETE FROM finished_uploads WHERE at < ?', new Date(Date.now() - DAY).toISOString()]
+      ['DELETE FROM finished_uploads WHERE at < ?', new Date(Date.now() - DAY).toISOString()],
+      ...(me.role === 'computer' && data.keeps ? [['INSERT OR REPLACE INTO clip_edits (version_id, computer_id, at) VALUES (?, ?, ?)', u.version_id, me.computer, now()]] : [])
     ]
   })
   // A RAW file the browser couldn't make pictures for gets them here, straight away.
@@ -1499,6 +1505,8 @@ async function removeVersions(env, db, where, ...args) {
     [`DELETE FROM decisions WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
     [`DELETE FROM phone_copies WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
     [`DELETE FROM drive_saves WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
+    [`DELETE FROM clip_edits WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
+    [`DELETE FROM clip_asks WHERE version_id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args],
     [`DELETE FROM versions WHERE id IN (SELECT v.id FROM versions v WHERE ${where})`, ...args]
   ])
 }
@@ -1561,18 +1569,89 @@ async function findVersion(db, vid, me) {
   return v
 }
 
+const WHICH = ['original', 'view', 'thumb', 'phone']
 route('GET', '/api/files/:version/:which', async ({ request, env, url, db, params, me }) => {
-  if (!['original', 'view', 'thumb', 'phone'].includes(params.which)) fail(404, 'not-found', 'There’s nothing at this address.')
-  const v = await findVersion(db, params.version, me)
-  const download = url.searchParams.get('download') === '1'
-  const base = v.name.replace(/\.[^.]+$/, '')
-  return serve(request, env, `v/${v.id}/${params.which}`, {
-    name: params.which === 'original' ? v.name : params.which === 'phone' ? `${base}-phone.mp4` : `${base}-${params.which}.jpg`,
-    download
-  })
+  if (!WHICH.includes(params.which)) fail(404, 'not-found', 'There’s nothing at this address.')
+  return serveVersion(request, env, url, await findVersion(db, params.version, me), params.which)
 })
 
-async function serve(request, env, key, { name, download }) {
+function serveVersion(request, env, url, v, which, keep) {
+  const base = v.name.replace(/\.[^.]+$/, '')
+  return serve(request, env, `v/${v.id}/${which}`, {
+    name: which === 'original' ? v.name : which === 'phone' ? `${base}-phone.mp4` : `${base}-${which}.jpg`,
+    download: url.searchParams.get('download') === '1', keep
+  })
+}
+
+// ---------- What's approved, for someone who doesn't sign in ----------
+
+// The newest version of everything in a review that everyone asked has approved, with no one against it: the same ones
+// its Approved tab shows, and the only ones a link given out ever opens. Someone changing their mind takes theirs out.
+const ASKED = 'SELECT rv.person_id FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL WHERE rv.request_id = i.request_id'
+const approved = (also = '') => `FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT} ${also}
+  WHERE i.request_id = ? AND EXISTS (${ASKED})
+  AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.verdict != 'approved')
+  AND NOT EXISTS (${ASKED} AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.person_id = rv.person_id))`
+const MOST_SHARES = 50
+
+// The page makes the key itself, so it can hand the link to the phone's Share sheet the moment the button is pressed;
+// a phone won't open that for something that comes back later. `off` takes back one that wasn't sent after all.
+route('POST', '/api/requests/:id/share', async ({ request, db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  const data = await body(request)
+  const key = text(data.key, 60)
+  if (!/^[\w-]{43}$/.test(key)) fail(400, 'no-key', 'That link didn’t save. Try again.')
+  const hash = await sha256(key)
+  if (data.off === true) {
+    await db.run('DELETE FROM shares WHERE hash = ? AND request_id = ?', hash, r.id)
+    return json({ ok: true })
+  }
+  if (!(await db.first(`SELECT v.id ${approved()} LIMIT 1`, r.id))) fail(409, 'none-approved', 'Nothing here is approved yet.')
+  await db.batch([
+    ['INSERT OR IGNORE INTO shares (hash, request_id, made_by, created_at) VALUES (?, ?, ?, ?)', hash, r.id, me.id, now()],
+    ['DELETE FROM shares WHERE request_id = ?1 AND hash NOT IN (SELECT hash FROM shares WHERE request_id = ?1 ORDER BY created_at DESC LIMIT ?2)', r.id, MOST_SHARES]
+  ])
+  return json({ ok: true })
+}, 'team')
+
+route('DELETE', '/api/requests/:id/share', async ({ db, params, me }) => {
+  const r = await findRequest(db, params.id, me)
+  await db.run('DELETE FROM shares WHERE request_id = ?', r.id)
+  return json({ ok: true })
+}, 'team')
+
+async function findShare(db, key) {
+  const r = await db.first('SELECT r.id, r.title FROM shares s JOIN requests r ON r.id = s.request_id WHERE s.hash = ?', await sha256(key))
+  if (!r) fail(404, 'no-share', 'This link has been turned off, or what it opened has been cleared away. Ask whoever sent it for a new one.')
+  return r
+}
+
+// Nothing about who approved it or what was said: the files, and what the review is called.
+route('GET', '/api/shared/:key', async ({ db, params }) => {
+  const r = await findShare(db, params.key)
+  const rows = await db.all(
+    `SELECT i.id AS item, i.kind, v.*, pc.made_at AS phone_made ${approved('LEFT JOIN phone_copies pc ON pc.version_id = v.id')} ORDER BY i.position`, r.id
+  )
+  const items = rows.map((v) => ({
+    id: v.item, kind: v.kind,
+    current: {
+      id: v.id, name: v.name, type: v.type, size: v.size, width: v.width, height: v.height, duration: v.duration,
+      view: Boolean(v.has_view), thumb: Boolean(v.has_thumb), phone: Boolean(v.phone_made), notes: [], decisions: []
+    }
+  }))
+  return json({ ok: true, title: r.title, things: counted(items), items })
+}, 'public')
+
+route('GET', '/api/shared/:key/files/:version/:which', async ({ request, env, url, db, params }) => {
+  if (!WHICH.includes(params.which)) fail(404, 'not-found', 'There’s nothing at this address.')
+  const r = await findShare(db, params.key)
+  const v = await db.first(`SELECT v.id, v.name ${approved()} AND v.id = ?`, r.id, params.version)
+  if (!v) fail(404, 'no-version', 'This one isn’t approved any more.')
+  // Not kept long by whoever opens it: it may be turned off, or stop being approved.
+  return serveVersion(request, env, url, v, params.which, 600)
+}, 'public')
+
+async function serve(request, env, key, { name, download, keep = 31536000 }) {
   const bucket = files(env)
   const head = await bucket.head(key)
   if (!head) return json({ ok: false, error: 'not-found', message: 'That file isn’t here any more.' }, 404)
@@ -1583,7 +1662,7 @@ async function serve(request, env, key, { name, download }) {
     'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(name)}`,
     'Accept-Ranges': 'bytes',
     // A version's files never change (a fix is a new version), so a phone can keep them.
-    'Cache-Control': 'private, max-age=31536000, immutable',
+    'Cache-Control': `private, max-age=${keep}, immutable`,
     'Content-Security-Policy': "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox",
     'X-Content-Type-Options': 'nosniff',
     'X-Robots-Tag': 'noindex, nofollow',
@@ -1824,4 +1903,4 @@ route('DELETE', '/api/notes/:id', async ({ env, db, params, me }) => {
 
 // ---------- Clips from a sermon ----------
 
-clipRoutes(route, { body, bytes, files, serve, guessesLeft, wrongGuess, background, removeRequest, removeItem, startUpload, sendOut })
+clipRoutes(route, { body, bytes, files, serve, guessesLeft, wrongGuess, background, removeRequest, removeItem, removeVersions, startUpload, sendOut })

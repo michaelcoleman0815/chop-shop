@@ -170,10 +170,36 @@ export const SCHEMA = [
     version TEXT,
     created_at TEXT NOT NULL,
     seen_at TEXT NOT NULL,
-    removed_at TEXT
+    removed_at TEXT,
+    wanted_at TEXT
   )`,
+  // The versions a computer still has the edit behind, so it can change them.
+  `CREATE TABLE IF NOT EXISTS clip_edits (version_id TEXT PRIMARY KEY, computer_id TEXT NOT NULL, at TEXT NOT NULL)`,
+  // What the team wants different about a clip nobody's been sent yet, and what came of it: the version they were
+  // looking at, the one it made (none when nothing changed), and what Cutalong said, or why it didn't work.
+  `CREATE TABLE IF NOT EXISTS clip_asks (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL,
+    version_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('waiting', 'working', 'done', 'failed')),
+    percent REAL NOT NULL DEFAULT 0,
+    reply TEXT,
+    made_version_id TEXT,
+    computer_id TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    seen_at TEXT,
+    finished_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS clip_asks_item ON clip_asks (item_id, created_at)`,
   // Codes for connecting one: good once, for a few minutes.
   `CREATE TABLE IF NOT EXISTS computer_codes (hash TEXT PRIMARY KEY, made_by TEXT NOT NULL, expires_at TEXT NOT NULL)`,
+  // Links to what's approved in a review, for someone who doesn't sign in (whoever edits the photos). Only a hash of each
+  // is kept, as with the sign-in links.
+  `CREATE TABLE IF NOT EXISTS shares (hash TEXT PRIMARY KEY, request_id TEXT NOT NULL, made_by TEXT NOT NULL, created_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS shares_request ON shares (request_id)`,
   // Links to the team's own folders (Google Drive and the like), shown to everyone signed in, so nobody has to ask
   // for them again.
   `CREATE TABLE IF NOT EXISTS folders (
