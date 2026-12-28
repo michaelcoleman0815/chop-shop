@@ -1,0 +1,4 @@
+# The page's own code under an address that changes whenever it does (scripts/stamp.mjs). Cloudflare lets a browser keep
+# .js and .css for four hours, whatever _headers says; a phone asks for a new address straight away.
+/v/:stamp/js/* /js/:splat 200
+/v/:stamp/app.css /app.css 200

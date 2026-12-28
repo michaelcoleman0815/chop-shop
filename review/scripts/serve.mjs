@@ -70,7 +70,8 @@ const matches = (pattern, path) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\
 createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`)
-    const path = decodeURIComponent(url.pathname)
+    // The code's address carries a stamp (public/_redirects).
+    const path = decodeURIComponent(url.pathname).replace(/^\/v\/[^/]+\/(?=js\/|app\.css$)/, '/')
     if (path === '/api' || path.startsWith('/api/') || path.startsWith('/in/')) {
       const chunks = []
       for await (const chunk of req) chunks.push(chunk)

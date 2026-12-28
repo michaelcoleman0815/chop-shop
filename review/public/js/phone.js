@@ -19,7 +19,7 @@ function load() {
   if (!library) {
     // Its helpers run in a worker; one made from a blob is refused by the page's content security policy, so it has
     // its own file.
-    globalThis[Symbol.for('mediabunny:workerUrl')] = '/js/vendor/mediabunny.worker.js'
+    globalThis[Symbol.for('mediabunny:workerUrl')] = new URL('./vendor/mediabunny.worker.js', import.meta.url).href
     library = import('./vendor/mediabunny.js').catch((error) => {
       library = null
       throw error
