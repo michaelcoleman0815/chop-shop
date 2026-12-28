@@ -18,7 +18,7 @@ import { initUpdater, updateFailure } from './updater'
  */
 describe('the updater', () => {
   it('downloads an update by itself and installs it on quit', () => {
-    initUpdater({} as BrowserWindow)
+    initUpdater(() => ({}) as BrowserWindow)
     expect(updater.autoDownload).toBe(true)
     expect(updater.autoInstallOnAppQuit).toBe(true)
   })

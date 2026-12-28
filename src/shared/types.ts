@@ -76,6 +76,11 @@ export interface Settings {
    */
   bufferFit: 'cover' | 'contain'
   autoCheckUpdates: boolean
+  /**
+   * Whether sermons from a church's page are made with Cutalong closed, and it starts with the computer
+   * (main/background). Absent until a page connects, which turns it on.
+   */
+  sermonsInBackground?: boolean
   whisperModel: 'base.en' | 'small.en' | 'medium.en' | 'large-v3-turbo'
   maxSuggestedClips: number
   clipModel: string

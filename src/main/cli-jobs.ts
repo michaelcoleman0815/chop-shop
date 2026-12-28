@@ -31,6 +31,8 @@ export interface Jobs {
   list(): Job[]
   /** One of this kind still running. */
   running(what: string): Job | undefined
+  /** Anything still running. */
+  busy(): boolean
   /** What the job came to, if it comes to it within `ms`; null while it is still going. Progress meanwhile goes to `progress`. */
   wait(id: string, ms: number, progress: Report): Promise<CliAnswer | null>
 }
@@ -65,6 +67,7 @@ export function cliJobs(now: () => number = Date.now): Jobs {
     get: (id) => jobs.get(id)?.job,
     list: () => [...jobs.values()].map((j) => j.job).sort((a, b) => b.startedAt - a.startedAt),
     running: (what) => [...jobs.values()].find((j) => j.job.what === what && !j.job.answer)?.job,
+    busy: () => [...jobs.values()].some((j) => !j.job.answer),
     async wait(id, ms, progress) {
       const j = jobs.get(id)
       if (!j) return null

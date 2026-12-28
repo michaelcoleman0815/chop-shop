@@ -4,10 +4,11 @@ import { SIGN_IN_LOCKED, signInBrowsers } from '../../../../../shared/platform'
 import type { Settings, UpdateState } from '../../../../../shared/types'
 import type { AgentToolsStatus } from '../../../../../shared/cli/skill'
 import type { PremierePanelStatus } from '../../../../../shared/premiere/panel'
+import type { SermonsStatus } from '../../../../../shared/sermons'
 import { api, device } from '../../api'
 import { Button } from '../../components/ui'
 import { grow } from '../../motion'
-import { SetGroup, SetRow, SetSelect } from './rows'
+import { SetGroup, SetRow, SetSelect, SetSwitch } from './rows'
 
 /**
  * What belongs to this computer itself: where exports go, whose sign-in
@@ -177,6 +178,26 @@ function ClaudeCodeRow(): JSX.Element {
   )
 }
 
+/** Sermons from a church's page (main/background), once one has connected: whether they're made with Cutalong closed. */
+function SermonsRow(): JSX.Element | null {
+  const [status, setStatus] = useState<SermonsStatus | null>(null)
+
+  useEffect(() => {
+    void api.sermonsStatus().then(setStatus, () => undefined)
+  }, [])
+
+  if (!status?.page) return null
+  return (
+    <SetRow
+      title="Sermons"
+      tag="Connected"
+      desc={`Sermons added on ${status.page} are made on ${device.here}, ${status.background ? 'with Cutalong closed too' : 'while Cutalong is open'}.`}
+      find="sermon clips church page background closed start login menu bar"
+      control={<SetSwitch checked={status.background} onChange={(on) => void api.sermonsInBackground(on).then(setStatus, () => undefined)} />}
+    />
+  )
+}
+
 /** Cutalong's panel inside Premiere Pro (main/panel-install): put in and taken out here, and put in again by an update. */
 function PremiereRow(): JSX.Element {
   const [status, setStatus] = useState<PremierePanelStatus | null>(null)
@@ -290,6 +311,7 @@ export function ThisComputerSection({
       {!device.away['feature:maps'] && <MapsRow />}
       {!phone && <ClaudeCodeRow />}
       {!phone && <PremiereRow />}
+      {!phone && <SermonsRow />}
       {!phone && (
         <SetRow
           title="Updates"

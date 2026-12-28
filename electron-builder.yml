@@ -35,6 +35,9 @@ extraResources:
     to: fonts
   - from: resources/voices
     to: voices
+  # What stands in the menu bar, or by Windows' clock, while there is no window (main/background-host).
+  - from: resources/tray
+    to: tray
   # The small satellite pictures every map starts from; the export reads them here.
   - from: resources/maps
     to: maps

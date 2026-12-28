@@ -1,5 +1,5 @@
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas'
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, nativeImage } from 'electron'
 import { spawn, spawnSync } from 'child_process'
 import { existsSync, promises as fs, readdirSync } from 'fs'
 import { arch, cpus, release, tmpdir } from 'os'
@@ -368,6 +368,9 @@ export async function selfCheck(reportPath: string): Promise<number> {
   if (process.platform === 'darwin') {
     add({ name: 'Vision helper', ok: existsSync(VISION_PATH()), detail: VISION_PATH() })
   }
+  // An icon that isn't there leaves Cutalong running with nothing to show for it (main/background-host).
+  const icon = resourcePath('tray', process.platform === 'darwin' ? 'waitingTemplate.png' : 'waiting.png')
+  add({ name: 'menu bar icon', ok: !nativeImage.createFromPath(icon).isEmpty(), detail: icon })
   add(
     await check('fonts', async () => {
       const dir = FONTS_DIR()

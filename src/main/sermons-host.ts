@@ -18,7 +18,7 @@ import { fetchVideo } from './fetch-video'
 import { FFMPEG_PATH, FFPROBE_PATH, probe } from './ffmpeg'
 import { keyFile } from './keychain'
 import { claudeErrorText, MODEL } from './planner'
-import { sermons, type Picked, type PickedWhole, type SermonTools, type Site } from './sermons'
+import { sermons, siteLink, type Picked, type PickedWhole, type SermonTools, type Site } from './sermons'
 import { cutOf, pickWhole } from './whole-pick'
 import { renderWhole } from './whole-render'
 
@@ -37,7 +37,24 @@ const site = {
       return null
     }
   },
-  save: (s: Site | null): void => (s ? kept.set(JSON.stringify(s)) : kept.clear())
+  save: (s: Site | null): void => {
+    if (s) kept.set(JSON.stringify(s))
+    else kept.clear()
+    // Let go of while a page is connecting: there's nothing to say until that's done.
+    if (s || !connecting) told.connection()
+  }
+}
+
+/** Where the page this computer is connected to is. */
+export const connectedTo = (): string | null => site.read()?.origin ?? null
+
+/** Pages connecting right now. */
+let connecting = 0
+
+/** What main/background goes by: a page connecting, letting go or failing to connect, and a sermon started or done. */
+let told = { connection: (): void => undefined, work: (): void => undefined }
+export function onSermons(tell: typeof told): void {
+  told = tell
 }
 
 /** What the person calls this computer. */
@@ -165,6 +182,9 @@ async function findWhole(path: string, ask: string, at: Site, progress: (stage: 
 
 let blocker: number | null = null
 
+/** Whether a sermon is being made. */
+export const working = (): boolean => blocker !== null
+
 const worker = sermons({
   fetch: (...given) => fetch(...given),
   version: app.getVersion(),
@@ -186,6 +206,7 @@ const worker = sermons({
       powerSaveBlocker.stop(blocker)
       blocker = null
     }
+    told.work()
   },
   wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   log: (...said) => console.error('[sermons]', ...said)
@@ -194,15 +215,30 @@ const worker = sermons({
 let started = false
 const before: string[] = []
 
+/** Whether a link is a church's page asking for this computer, rather than somebody after Cutalong's window. */
+export const fromPage = (link: string | undefined): boolean => !!link && siteLink(link, !app.isPackaged) !== null
+
+/** Whether a page is what opened Cutalong. */
+export const opensForPage = (): boolean => before.some(fromPage)
+
 /** A link that opened Cutalong; one that came before the app was ready waits for it. */
 export function openedByLink(link: string | undefined): void {
   if (!link?.startsWith('cutalong:')) return
-  if (started) void worker.opened(link, !app.isPackaged).catch((err) => console.error('[sermons] could not connect:', err))
-  else before.push(link)
+  if (!started) return void before.push(link)
+  connecting++
+  void worker
+    .opened(link, !app.isPackaged)
+    .catch((err) => console.error('[sermons] could not connect:', err))
+    .finally(() => {
+      connecting--
+      if (!connecting) told.connection()
+    })
 }
 
 export function startSermons(): void {
   started = true
+  const asked = opensForPage()
   for (const link of before.splice(0)) openedByLink(link)
+  if (!asked) told.connection()
   void worker.wake()
 }

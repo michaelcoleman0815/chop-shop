@@ -53,17 +53,27 @@ export function registerAgentSkillIpc(): void {
   ipcMain.handle('agent:remove', () => removeSkill(skillPlace()))
 }
 
+export interface Cli {
+  /** A window to ask, each time one is made. */
+  watch: (window: BrowserWindow) => void
+  /** Whether something the command started is still being made. */
+  busy: () => boolean
+}
+
 /**
  * Starts listening for the command once the window is made, and writes the skill again if this launch follows an
  * update. Neither keeps the app from opening: each failing only says so in the log.
  */
-export function startCli(window: () => BrowserWindow | null): void {
-  const bridge = cliBridge(() => window()?.webContents ?? null)
+export function startCli(window: () => BrowserWindow | null, openWindow: () => void): Cli {
+  const bridge = cliBridge(() => window()?.webContents ?? null, openWindow)
   ipcMain.handle('cli:answer', (_e, reply: WindowReply) => bridge.answered(reply))
   ipcMain.handle('cli:ready', () => bridge.ready())
-  window()?.webContents.on('render-process-gone', () => bridge.gone())
-  // The page itself loaded again (a reload): it says it is ready once more when its chat is in.
-  window()?.webContents.on('did-navigate', () => bridge.gone())
+  const watch = (made: BrowserWindow): void => {
+    made.webContents.on('render-process-gone', () => bridge.gone())
+    // The page itself loaded again (a reload): it says it is ready once more when its chat is in.
+    made.webContents.on('did-navigate', () => bridge.gone())
+    made.on('closed', () => bridge.gone())
+  }
 
   const jobs = cliJobs()
   const deps: VerbDeps = {
@@ -145,4 +155,5 @@ export function startCli(window: () => BrowserWindow | null): void {
   void refreshSkillOnLaunch(skillPlace())
     .then((done) => done === 'rewritten' && console.log('[cli] wrote the Claude Code skill again for', app.getVersion()))
     .catch((err) => console.error('[cli] could not write the Claude Code skill again:', err))
+  return { watch, busy: jobs.busy }
 }

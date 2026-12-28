@@ -315,6 +315,8 @@ export function createPhoneApi(parts: PhoneApiParts): CutalongApi {
     panelStatus: async () => NO_PREMIERE,
     panelInstall: async () => NO_PREMIERE,
     panelRemove: async () => NO_PREMIERE,
+    sermonsStatus: async () => ({ page: null, background: false }),
+    sermonsInBackground: async () => ({ page: null, background: false }),
     studyInspiration: async () => ({ ok: false as const, message: ON_THE_MAC.study }),
     onInspirationProgress: quiet,
     listPresets: () => savedPresets(),

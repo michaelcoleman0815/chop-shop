@@ -1,6 +1,6 @@
 import './app-paths'
 import './platform-electron'
-import { app, shell, BrowserWindow, ipcMain, dialog, desktopCapturer, nativeTheme, systemPreferences } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog, desktopCapturer, nativeTheme, session, systemPreferences } from 'electron'
 import { join, basename, extname } from 'path'
 import { createHash } from 'crypto'
 import { existsSync, statSync, promises as fs } from 'fs'
@@ -55,8 +55,9 @@ import { registerBrollIpc } from './broll/app'
 import { registerFxIpc } from './fx-ipc'
 import { registerRotoIpc } from './roto-ipc'
 import { selfCheck } from './self-check'
-import { registerAgentSkillIpc, startCli } from './cli-host'
-import { openedByLink, startSermons } from './sermons-host'
+import { registerAgentSkillIpc, startCli, type Cli } from './cli-host'
+import { keepsOn, leave, startBackground, startsQuietly, stays, windowGone, windowOpens } from './background-host'
+import { fromPage, openedByLink, startSermons } from './sermons-host'
 import { patchRenames } from './windows-rename'
 import { thisComputer } from '../shared/platform'
 import type {
@@ -83,7 +84,9 @@ const SIX_HOURS = 6 * 60 * 60 * 1000
 let mainWindow: BrowserWindow | null = null
 /** Started by Claude Code's `cutalong` command (main/cli-host), when the app was not running. */
 const fromCli = process.argv.includes('--from-cli')
+/** The window is going for good: the app is quitting, or staying on without one (main/background). */
 let quitting = false
+let cli: Cli | null = null
 
 /** Edit previews are kept briefly so the player is never reading a deleted file. */
 const previewDirs: string[] = []
@@ -115,7 +118,7 @@ function windowFrame(): Electron.BrowserWindowConstructorOptions {
   return {}
 }
 
-function createWindow(): void {
+function createWindow(inactive = false): void {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -131,8 +134,9 @@ function createWindow(): void {
     }
   })
 
-  // Started by Claude Code's `cutalong` command: shown without taking the person's focus from what they are doing.
-  mainWindow.on('ready-to-show', () => (fromCli ? mainWindow?.showInactive() : mainWindow?.show()))
+  // Opened by Claude Code's `cutalong` command: shown without taking the person's focus from what they are doing.
+  mainWindow.on('ready-to-show', () => (inactive ? mainWindow?.showInactive() : mainWindow?.show()))
+  cli?.watch(mainWindow)
 
   // Closing the window parks the app instead of killing it, so a running
   // rolling buffer survives a stray Cmd+W.
@@ -141,6 +145,12 @@ function createWindow(): void {
       e.preventDefault()
       mainWindow?.hide()
     }
+  })
+  mainWindow.on('closed', () => {
+    mainWindow = null
+    if (!stays()) return
+    quitting = false
+    windowGone()
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -152,6 +162,16 @@ function createWindow(): void {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
+/** The window, made if there is none, and in front unless Claude Code is the one asking. */
+function openWindow(inactive = false): void {
+  windowOpens()
+  if (!mainWindow) createWindow(inactive)
+  else if (!inactive) {
+    mainWindow.show()
+    mainWindow.focus()
   }
 }
 
@@ -1164,6 +1184,7 @@ function registerIpc(): void {
   ipcMain.handle('update:download', () => downloadUpdate())
   ipcMain.handle('update:install', () => {
     quitting = true
+    leave()
     installUpdate()
   })
   ipcMain.handle('update:openPage', () => openReleasesPage())
@@ -1204,17 +1225,19 @@ if (selfCheckReport) {
   app.on('open-url', (e, link) => {
     e.preventDefault()
     openedByLink(link)
+    if (!app.isReady()) return
+    if (!fromPage(link)) openWindow()
+    // With no window to bring forward, whoever pressed the button on the page is left on the page.
+    else if (!mainWindow) app.hide()
   })
   openedByLink(process.argv.find((a) => a.startsWith('cutalong:')))
   app.on('second-instance', (_e, argv) => {
     // A second start by the `cutalong` command (two at once) changes nothing on screen.
     if (argv.includes('--from-cli')) return
-    // A page that opened Cutalong, on Windows (main/sermons).
-    openedByLink(argv.find((a) => a.startsWith('cutalong:')))
-    if (mainWindow) {
-      mainWindow.show()
-      mainWindow.focus()
-    }
+    // A page that opened Cutalong, on Windows (main/sermons): it wants the computer, not the window.
+    const link = argv.find((a) => a.startsWith('cutalong:'))
+    openedByLink(link)
+    if (!fromPage(link)) openWindow()
   })
 
   app.whenReady().then(async () => {
@@ -1237,10 +1260,14 @@ if (selfCheckReport) {
     console.log('[ffmpeg] ffprobe:', FFPROBE_PATH, existsSync(FFPROBE_PATH))
 
     registerIpc()
-    createWindow()
+    const quiet = startsQuietly({ there: () => mainWindow !== null, open: () => openWindow(), busy: () => cli?.busy() ?? false })
+    if (quiet) windowGone()
+    else createWindow(fromCli)
     // Claude Code's way in: the skill's switch in Settings, and the `cutalong` command (main/cli-host).
     registerAgentSkillIpc()
-    startCli(() => mainWindow)
+    cli = startCli(() => mainWindow, () => openWindow(true))
+    if (mainWindow) cli.watch(mainWindow)
+    startBackground()
     startSermons()
     // Windows' own buttons follow the page into the night and back.
     if (process.platform === 'win32') {
@@ -1249,29 +1276,25 @@ if (selfCheckReport) {
       })
     }
 
-    if (mainWindow) {
-      initUpdater(mainWindow)
-      // Cutalong records nothing: no camera, microphone or screen. It only puts text on the
-      // clipboard, for the Copy buttons under a reply ("Copy the description").
-      mainWindow.webContents.session.setPermissionRequestHandler((_wc, permission, cb) =>
-        cb(permission === 'clipboard-sanitized-write')
-      )
-    }
+    initUpdater(() => mainWindow)
+    // Cutalong records nothing: no camera, microphone or screen. It only puts text on the
+    // clipboard, for the Copy buttons under a reply ("Copy the description").
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'clipboard-sanitized-write'))
 
     if (getSettings().autoCheckUpdates) {
       setTimeout(() => checkForUpdates(true), 4000)
       setInterval(() => checkForUpdates(true), SIX_HOURS)
     }
 
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow()
-      else mainWindow?.show()
-    })
+    app.on('activate', () => openWindow())
   })
 }
 
-app.on('before-quit', () => {
+app.on('before-quit', (e) => {
   quitting = true
+  if (!app.isReady() || !keepsOn()) return
+  e.preventDefault()
+  mainWindow?.close()
 })
 
 app.on('will-quit', () => {
@@ -1281,5 +1304,5 @@ app.on('will-quit', () => {
 app.on('window-all-closed', () => {
   // The self-check opens no window of its own, only the 3D export's hidden page (main/three-render): that page
   // closing is not the last window going, and the self-check quits by itself once its report is written.
-  if (process.platform !== 'darwin' && !selfCheckReport) app.quit()
+  if (process.platform !== 'darwin' && !selfCheckReport && !stays()) app.quit()
 })

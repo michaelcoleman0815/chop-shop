@@ -62,6 +62,8 @@ export type CutalongApi = Pick<
   | 'panelStatus'
   | 'panelInstall'
   | 'panelRemove'
+  | 'sermonsStatus'
+  | 'sermonsInBackground'
   | 'studyInspiration'
   | 'onInspirationProgress'
   | 'listPresets'

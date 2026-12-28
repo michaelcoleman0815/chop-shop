@@ -7,10 +7,14 @@ import type { CliWindow } from './cli-verbs'
  * Claude Code's changes, handed to the window that holds the chat (shared/cli/window): asked over `cli:ask`,
  * answered over `cli:answer`, once the window has said it is ready (`cli:ready`, after it has opened the chat it
  * reopens at launch). Nothing waits for ever: an ask the window doesn't answer fails with a sentence.
+ *
+ * With no window (main/background) no chat is open in one, so a change goes straight into the chat's file. Only a chat
+ * to be shown opens the window.
  */
 
 const READY_WAIT_MS = 30_000
 const ANSWER_WAIT_MS = 20_000
+const CLOSED = 'Cutalong’s window is closed. Open Cutalong and try again.'
 
 export interface Bridge extends CliWindow {
   /** The window's answer to an ask (`cli:answer`). */
@@ -21,7 +25,15 @@ export interface Bridge extends CliWindow {
   gone(): void
 }
 
-export function cliBridge(contents: () => WebContents | null): Bridge {
+/** What a window with nothing open in it would answer. */
+function noWindow(ask: WindowAsk): WindowAnswer | null {
+  if (ask.kind === 'open') return { kind: 'open', chat: null }
+  if (ask.kind === 'take') return { kind: 'take', open: false }
+  if (ask.kind === 'release' || ask.kind === 'changed') return { kind: ask.kind }
+  return null
+}
+
+export function cliBridge(contents: () => WebContents | null, openWindow: () => void): Bridge {
   const waiting = new Map<string, { resolve: (a: WindowAnswer) => void; reject: (e: Error) => void }>()
   let isReady = false
   let readyWaiters: (() => void)[] = []
@@ -38,9 +50,15 @@ export function cliBridge(contents: () => WebContents | null): Bridge {
         })
 
   const ask = async (a: WindowAsk): Promise<WindowAnswer> => {
+    if (!contents()) {
+      const answer = noWindow(a)
+      if (answer) return answer
+      if (a.kind !== 'show') throw new Error(CLOSED)
+      openWindow()
+    }
     await whenReady()
     const wc = contents()
-    if (!wc || wc.isDestroyed()) throw new Error('Cutalong’s window is closed. Open Cutalong and try again.')
+    if (!wc || wc.isDestroyed()) throw new Error(CLOSED)
     const id = randomUUID()
     return new Promise<WindowAnswer>((resolve, reject) => {
       const timer = setTimeout(() => {

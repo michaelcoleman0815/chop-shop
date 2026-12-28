@@ -966,6 +966,11 @@ export function createMockApi(): CutalongApi {
       panelInstalled = false
       return panelInPreview()
     },
+    sermonsStatus: async () => ({ page: 'tlcmedia.cutalong.io', background: settings.sermonsInBackground !== false }),
+    sermonsInBackground: async (on) => {
+      settings = { ...settings, sermonsInBackground: on }
+      return { page: 'tlcmedia.cutalong.io', background: on }
+    },
 
     studyInspiration: async ({ url, path }) => {
       await progress(listeners.study, ['Fetching the video', 'Measuring the cuts', 'Listening to the pacing'])

@@ -57,6 +57,7 @@ import type { Kept } from '../shared/make/kept'
 import type { WindowReply, WindowRequest } from '../shared/cli/window'
 import type { AgentToolsStatus } from '../shared/cli/skill'
 import type { PremierePanelStatus } from '../shared/premiere/panel'
+import type { SermonsStatus } from '../shared/sermons'
 
 type Progress = { stage: string; percent: number | null }
 
@@ -622,6 +623,9 @@ const api = {
   panelStatus: (): Promise<PremierePanelStatus> => ipcRenderer.invoke('panel:status'),
   panelInstall: (): Promise<PremierePanelStatus> => ipcRenderer.invoke('panel:install'),
   panelRemove: (): Promise<PremierePanelStatus> => ipcRenderer.invoke('panel:remove'),
+  /** Sermons from a church's page (main/background): the page this computer is connected to, and going on with Cutalong closed. */
+  sermonsStatus: (): Promise<SermonsStatus> => ipcRenderer.invoke('sermons:status'),
+  sermonsInBackground: (on: boolean): Promise<SermonsStatus> => ipcRenderer.invoke('sermons:background', on),
   /** `quick` takes a key Anthropic accepted before as working, without asking again: for launch. */
   checkKey: (opts?: {
     quick?: boolean

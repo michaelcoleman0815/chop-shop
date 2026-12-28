@@ -491,7 +491,10 @@ export function sermons(tools: SermonTools): {
         }
       } catch (err) {
         // Let go of from the page's Settings: it's connected again the next time the page opens Cutalong.
-        if (err instanceof Disconnected) tools.site.save(null)
+        // One that connected again meanwhile has a new key, and keeps it.
+        if (err instanceof Disconnected) {
+          if (tools.site.read()?.token === site.token) tools.site.save(null)
+        }
         else if (!(err instanceof Offline)) tools.log('asking for a sermon failed:', err)
       }
       return

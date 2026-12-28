@@ -7,10 +7,11 @@ const { autoUpdater } = electronUpdater
 export const RELEASES_URL = 'https://github.com/michaelcoleman0815/chop-shop/releases/latest'
 
 let current: UpdateState = { status: 'idle' }
-let win: BrowserWindow | null = null
+let window: () => BrowserWindow | null = () => null
 
 function push(state: UpdateState): void {
   current = state
+  const win = window()
   try {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
       win.webContents.send('update:state', state)
@@ -39,8 +40,8 @@ export function getUpdateState(): UpdateState {
   return current
 }
 
-export function initUpdater(target: BrowserWindow): void {
-  win = target
+export function initUpdater(target: () => BrowserWindow | null): void {
+  window = target
   // An update comes down by itself and goes in the next time Cutalong quits, so no one has to go
   // looking for it in Settings. The app says once that it is ready, and offers to restart now.
   autoUpdater.autoDownload = true
@@ -104,8 +105,10 @@ export function downloadUpdate(): void {
   })
 }
 
-export function installUpdate(): void {
-  autoUpdater.quitAndInstall()
+/** Quietly, Windows shows no installer; Cutalong comes back either way. */
+export function installUpdate(quietly = false): void {
+  if (quietly) autoUpdater.quitAndInstall(true, true)
+  else autoUpdater.quitAndInstall()
 }
 
 export function openReleasesPage(): void {

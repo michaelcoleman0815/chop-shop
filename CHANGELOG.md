@@ -4,6 +4,11 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
+## 0.7.8 — 2026-12-27
+
+- Sermons from a church's review page are made with Cutalong closed. Once the page has connected, Cutalong starts with your computer and waits in the menu bar, or by the clock on Windows, with no window, so a sermon added from a phone just starts. The page's button doesn't bring Cutalong up in front of you any more. Quit it from that icon, or turn it off in Settings, under This Mac or This PC.
+- With no window open, Cutalong puts its own updates in, once nothing is being made.
+
 ## 0.7.7 — 2026-12-27
 
 - Cutalong makes the full sermon for a church's review page, on its own or with the clips. Choose Full sermon there: Claude finds where the message starts and ends and what has nothing to do with it, and it comes back as one video, as wide as it was filmed, cut in the quiet between words, with the room's hiss taken down and the voice brought up.
