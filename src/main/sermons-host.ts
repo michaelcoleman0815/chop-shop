@@ -24,6 +24,7 @@ import { keyFile } from './keychain'
 import { claudeErrorText, MODEL, planEdit } from './planner'
 import { measureScopes } from './scopes'
 import { sermons, siteLink, type Picked, type PickedWhole, type SermonTools, type Site } from './sermons'
+import { getSettings } from './store'
 import { cutOf, pickAgain, pickWhole, samePick } from './whole-pick'
 import { renderWhole } from './whole-render'
 
@@ -182,8 +183,10 @@ const change: SermonTools['change'] = async (path, pick, ask, chat, at) => {
   const fromSec = Math.max(0, Math.min(own.startSec, ...near.map((w) => w.startSec)) - 1)
   const toSec = Math.max(own.endSec, ...near.map((w) => w.endSec)) + 1
   const env = near.length ? await tools.envelope(path, fromSec, toSec - fromSec).then((e) => ({ ...e, fromSec }), () => null) : null
+  // Stills of the footage go only where this computer's own setting lets Claude see them, as they do in the app.
+  const { claudeSeesFrames } = getSettings()
   const { doc, said } = await withClaudeVia(through(at), () =>
-    askClip({ doc: withAround(here, near, env), ask, chat }, (input) => planEdit(input, { through: through(at), prefs: { planQuality: 'quick', claudeSeesFrames: true } }))
+    askClip({ doc: withAround(here, near, env), ask, chat }, (input) => planEdit(input, { through: through(at), prefs: { planQuality: 'quick', claudeSeesFrames } }))
   )
   if (!doc) return { made: null, said }
   const plays = stretchOf(doc)
