@@ -7,6 +7,7 @@ import { h, icon, api, link, go, menu, toast, problem, confirmBox, plural, fill,
 import { whole as picture, cover, sign } from './media.js'
 import { drawSide, standsLine } from './side.js'
 import { askForKey } from './settings.js'
+import { stages } from './steps.js'
 import { goesIn, goesNote, tellDialog, teamItem } from './team.js'
 import { prepare, inParts, patiently, keepAwake, kindOf, typeOf, usable } from './upload.js'
 
@@ -85,6 +86,40 @@ const STAGE = {
   whole: () => 'Making the full sermon'
 }
 
+// What a sermon goes through, and how much of the whole job each step is (Cutalong's own shares, src/main/sermons.ts).
+// One from this device goes up first, and coming down again to Cutalong is the end of the same step.
+const SHARES = {
+  clips: { getting: [0, 0.12], listening: [0.12, 0.5], finding: [0.5, 0.58], making: [0.58, 1] },
+  full: { getting: [0, 0.12], listening: [0.12, 0.5], whole: [0.5, 1] },
+  both: { getting: [0, 0.08], listening: [0.08, 0.34], finding: [0.34, 0.4], making: [0.4, 0.68], whole: [0.68, 1] }
+}
+const STEPS = { getting: 'Getting the video', listening: 'Listening to the sermon', finding: 'Finding the best moments', making: 'Making the clips', whole: 'Making the full sermon' }
+const UP = 0.8
+// About to begin: there's a Cutalong open that can make it, and nothing else before it.
+const starting = (s, computers) => s.status === 'waiting' && computers.some((c) => c.on && canMake(s, c)) && !data.sermons.some((x) => x.status === 'working' && !x.quiet)
+function steps(s) {
+  const shares = SHARES[s.make] || SHARES.clips
+  const names = Object.keys(shares).map((k) => (k === 'getting' && s.from === 'file' ? 'Uploading the video' : STEPS[k]))
+  const from = s.from === 'file' ? UP : 0
+  if (s.status === 'done') return { names, at: names.length }
+  if (s.status === 'uploading') {
+    const up = sending.get(s.id)?.part ?? s.percent
+    return { names, at: 0, part: up * UP, more: `${Math.floor(up * UP * 100)}%` }
+  }
+  if (s.status !== 'working') return { names, at: from || starting(s, data.computers) ? 0 : -1, part: from, more: '' }
+  const stage = s.stage === 'sending' ? 'making' : shares[s.stage] ? s.stage : 'getting'
+  const [a, b] = shares[stage]
+  const got = Math.min(1, Math.max(0, (s.percent - a) / (b - a)))
+  const part = stage === 'getting' ? from + (1 - from) * got : got
+  return { names, at: Object.keys(shares).indexOf(stage), part, more: stage === 'making' ? (s.n && s.of ? `${s.n} of ${s.of}` : '') : part ? `${Math.floor(part * 100)}%` : '' }
+}
+
+// What it's called, if anyone ever called it something: not where it came from, or what a camera named the file.
+function titled(title) {
+  const name = title.replace(/\.(mp4|mov|m4v|mkv|webm|avi)$/i, '')
+  return /^(YouTube|Google Drive) video$/.test(name) || /^\p{L}{1,4}[ _-]?\d{3,}$/u.test(name) || !/\p{L}{3}/u.test(name) ? '' : name
+}
+
 // "Full sermon and 6 clips"
 function made(clips) {
   const full = clips.filter((c) => c.whole).length
@@ -98,7 +133,7 @@ const canMake = (s, c) => s.make === 'clips' || c.whole
 function says(s, computers) {
   if (s.status === 'uploading') return s.quiet && !sending.has(s.id) ? 'The upload stopped' : 'Uploading'
   if (s.status === 'waiting') {
-    if (computers.some((c) => c.on && canMake(s, c))) return 'Up next'
+    if (computers.some((c) => c.on && canMake(s, c))) return starting(s, computers) ? 'Starting' : 'Up next'
     return computers.length && !computers.some((c) => canMake(s, c)) ? 'Update Cutalong to start' : 'Waiting for Cutalong'
   }
   if (s.status === 'working') return s.quiet ? 'Waiting for Cutalong' : (STAGE[s.stage] || STAGE.getting)(s)
@@ -107,8 +142,8 @@ function says(s, computers) {
   return 'Stopped'
 }
 
-// The day it was added, unless two were that day: then what each is called.
-const nameOf = (s) => (data.sermons.filter((x) => day(x.createdAt) === day(s.createdAt)).length > 1 ? s.title : day(s.createdAt))
+// The day it was added, unless two were that day: then what each is called, if it's called anything.
+const nameOf = (s) => (data.sermons.filter((x) => day(x.createdAt) === day(s.createdAt)).length > 1 && titled(s.title)) || day(s.createdAt)
 const isSent = (s) => s.clips.some((c) => c.review)
 // Clips delete themselves like a review does: this long after they were sent, or made if they never were. Only worth a
 // word once that's close.
@@ -416,14 +451,14 @@ export async function sermonPage(app, id) {
     return h('main', { class: 'page stack', id: 'main' }, link('/clips', { class: 'back' }, icon('back', 20), 'Clips'), h('h1', null, 'Not here any more'))
   }
 
-  const heroPic = h('div', { class: 'hero-pic' })
-  const title = h('h1')
-  const sub = h('p', { class: 'hero-sub' })
+  const heroPic = h('div', { class: 'hero-pic', dataset: { key: 'pic' } })
+  const title = h('h1', { dataset: { key: 'day' } })
+  const sub = h('p', { class: 'hero-sub', dataset: { key: 'name' } })
   const line = h('p', { class: 'hero-line' })
-  const part = h('i')
-  const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', hidden: true }, part)
-  // An hour's work: it only ever edges ahead a hair.
-  const fills = filling(part, { lead: 0.01 })
+  const way = stages()
+  way.el.hidden = true
+  // Between the last step being done and the list of them making way: what comes next waits for that.
+  let ending = false
   const whom = h('div', { class: 'progress', role: 'group', 'aria-label': 'Who they go to' }, pastors.map((p) => h('button', { type: 'button', class: 'progress-chip', 'aria-pressed': 'true', onclick: (event) => {
     if (to.has(p.id)) to.delete(p.id)
     else to.add(p.id)
@@ -442,7 +477,7 @@ export async function sermonPage(app, id) {
   const marks = h('div', { class: 'talk-line' })
   const wires = document.createElementNS(SVG, 'svg')
   wires.setAttribute('class', 'wires')
-  const talk = h('div', { class: 'talk', hidden: true, 'aria-hidden': 'true' }, marks, wires)
+  const talk = h('div', { class: 'talk', hidden: true, 'aria-hidden': 'true', dataset: { key: 'talk' } }, marks, wires)
   const clips = h('ul', { class: 'clips', hidden: true })
   // On a phone the full sermon has a line of its own under the clips.
   const fullRow = h('div', { class: 'full-row', hidden: true })
@@ -504,7 +539,7 @@ export async function sermonPage(app, id) {
   function drawActs() {
     const s = now
     const waits = (s.status === 'waiting' || (s.status === 'working' && s.quiet)) && !data.computers.some((c) => c.on)
-    const ready = s.status === 'done' || s.status === 'failed' || s.status === 'stopped'
+    const ready = !ending && ['done', 'failed', 'stopped'].includes(s.status)
     const short = s.clips.filter((c) => !c.whole && !c.review)
     const ticked = short.filter((c) => !leftOut.has(c.id) && !changing(c))
     const whole = s.clips.find((c) => c.whole)
@@ -579,7 +614,7 @@ export async function sermonPage(app, id) {
       heroPic.dataset.shows = shown
       const src = whole ? fileUrl(whole.version, 'view') : s.hasThumb ? `/api/clips/${id}/thumb` : ''
       root.dataset.pic = src ? 'yes' : 'no'
-      fill(heroPic, src ? softly(h('img', { src, alt: '', decoding: 'async' })) : null,
+      fill(heroPic, src ? softly(h('img', { src, alt: '', decoding: 'async' })) : icon('video', 40),
         // The full sermon plays from its own picture.
         whole ? link(whole.review ? `/r/${whole.review}/i/${whole.id}` : `/clips/${id}/${whole.id}`, { class: 'hero-play', 'aria-label': 'Play the full sermon' }, h('span', { class: 'play' }, icon('play', 26)), whole.duration ? h('span', null, clock(whole.duration)) : null) : null)
     }
@@ -587,11 +622,15 @@ export async function sermonPage(app, id) {
     if (title.textContent !== name) {
       title.dataset.long = long(name)
       fill(title, name)
-      fill(sub, s.title)
     }
-    // Once there's something to look at, the clips speak for themselves, until they're about to go.
+    const named = titled(s.title)
+    if (sub.textContent !== named) fill(sub, named)
+    sub.hidden = !named
+    // Its steps say how it's going, and once there's something to look at, the clips speak for themselves until they're
+    // about to go. What's left for the line is anything that's holding it up.
     const soon = s.status === 'done' ? goesSoon(s, app.keepDays) : ''
-    const words = s.status === 'done' ? soon : says(s, computers)
+    const working = (s.status === 'uploading' && (sending.has(id) || !s.quiet)) || (s.status === 'working' && !s.quiet) || starting(s, computers)
+    const words = s.status === 'done' ? soon : working ? '' : says(s, computers)
     if (line.textContent !== words) {
       // Only its number going up isn't news.
       const same = line.textContent.replace(/\d+/g, '') === words.replace(/\d+/g, '')
@@ -601,16 +640,31 @@ export async function sermonPage(app, id) {
     }
     line.dataset.bad = s.status === 'failed' || soon ? '1' : ''
 
-    const working = (s.status === 'uploading' && (sending.has(id) || !s.quiet)) || (s.status === 'working' && !s.quiet)
-    const share = sending.get(id)?.part ?? s.percent
-    bar.setAttribute('aria-valuenow', String(Math.round(share * 100)))
-    bar.setAttribute('aria-label', s.title)
-    if (working) {
-      if (bar.hidden) fills.clear()
-      bar.hidden = false
-      fills.to(share)
-    } else if (!bar.hidden && s.status === 'done') fills.full().then(() => { bar.hidden = now.status === 'done' })
-    else bar.hidden = true
+    const busy = ['uploading', 'waiting', 'working'].includes(s.status)
+    if (busy) {
+      ending = false
+      const { names, at, ...how } = steps(s)
+      way.draw(names, at, { ...how, still: !working })
+      way.el.hidden = false
+    } else if (!way.el.hidden && s.status === 'done') {
+      // The last ring gets to the end and has its tick for a moment, then the clips move up into the room, and can be sent.
+      way.draw(steps(s).names, steps(s).at)
+      if (!ending) {
+        ending = true
+        way.over().then(() => setTimeout(() => {
+          if (!ending) return
+          ending = false
+          shift(root, () => {
+            way.el.hidden = true
+            root.dataset.busy = ''
+            drawActs()
+            placeFull()
+          })
+          drawTalk()
+        }, 700))
+      }
+    } else if (!ending) way.el.hidden = true
+    root.dataset.busy = busy || ending ? '1' : ''
 
     const short = shorts()
     const coming = s.status === 'working' && ['making', 'sending'].includes(s.stage) ? Math.max(0, (s.of || 0) - short.length) : 0
@@ -664,7 +718,7 @@ export async function sermonPage(app, id) {
   const acts = h('div', { class: 'acts' }, act, fullAct, more)
   const root = h('main', { class: 'page wide sermon-page', id: 'main' },
     h('header', { class: 'hero hero-sermon' }, heroPic,
-      h('div', { class: 'hero-say' }, title, sub, line, bar, whom, acts),
+      h('div', { class: 'hero-say' }, title, sub, line, way.el, whom, acts),
       link('/clips', { class: 'round rbar-back', 'aria-label': 'All sermons' }, icon('back', 25))),
     talk, clips, fullRow)
   const measure = window.ResizeObserver ? new ResizeObserver(() => now && !talk.hidden && wire()) : null

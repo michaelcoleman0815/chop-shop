@@ -593,7 +593,25 @@ button.progress-chip[aria-pressed='false'] b { text-decoration: line-through; }
 .hero-line { color: var(--color-muted); font-size: 1.0625rem; font-variant-numeric: tabular-nums; }
 .hero-line[data-bad='1'] { color: var(--out-ink); }
 .hero-line[hidden] { display: none; }
-.hero-say > .bar { width: min(100%, 360px); }
+/* What it's going through, one step under the other: a ring that fills round the one it's on, joined to the next. */
+.job { display: grid; width: min(100%, 330px); margin: 4px 0 0; padding: 0; list-style: none; }
+.job[hidden] { display: none; }
+.job-step { position: relative; display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 0 16px; min-height: 54px; color: var(--color-muted); font-size: 1.125rem; font-weight: 500; letter-spacing: -0.012em; transition: color var(--base) var(--ease); }
+.job-step + .job-step::before { content: ''; position: absolute; left: 15px; top: -8px; width: 2px; height: 16px; border-radius: 1px; background: var(--color-rule-mid); transition: background-color var(--base) var(--ease); }
+.job-step[aria-current] { color: var(--color-ink); font-weight: 700; }
+.job-more { color: var(--color-ink-2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.job-mark { position: relative; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; }
+.job-mark > svg { grid-area: 1 / 1; }
+.job-mark > svg:first-child { width: 32px; height: 32px; transform: rotate(-90deg); }
+.job-mark circle { fill: none; stroke: var(--color-rule-mid); stroke-width: 2; }
+.job-mark .job-part { stroke: var(--color-ink); stroke-width: 4; stroke-linecap: round; opacity: 0; }
+.job-mark > svg:last-child { stroke-width: 3; color: var(--color-on-ink); opacity: 0; transform: scale(0.6); transition: opacity var(--fast) var(--ease), transform var(--base) var(--ease-enter); }
+.job-step[aria-current] .job-track { stroke-width: 4; animation: breathe 2.4s ease-in-out infinite; }
+.job-step[data-still='1'] .job-track { animation: none; }
+.job-step[data-is='done'] .job-mark { background: var(--color-ink); }
+.job-step[data-is='done'] .job-mark > svg:first-child { opacity: 0; }
+.job-step[data-is='done'] .job-mark > svg:last-child { opacity: 1; transform: none; }
+.job-step[data-is='done'] + .job-step::before, .job-step[data-is='ending'] + .job-step::before { background: var(--color-ink); }
 .hero-play { position: absolute; z-index: 1; right: 28px; bottom: 28px; display: inline-flex; align-items: center; gap: 12px; padding: 0 18px 0 0; border-radius: 999px; background: #0009; color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; text-decoration: none; transition: transform var(--fast) var(--ease); }
 .hero-play:active { transform: scale(0.97); }
 .hero-play .play { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; background: #fff; color: #101114; }
@@ -805,6 +823,15 @@ audio { width: 100%; min-width: 0; height: 44px; }
 [data-pic='no'] > .hero { min-height: 0; }
 .hero-pic { position: absolute; top: 0; right: 0; width: min(calc(var(--tall) * var(--shape, 1.7778)), 78%); aspect-ratio: var(--shape, 1.7778); }
 .hero-pic:not(:has(img)) { display: none; }
+.hero-pic > svg { color: var(--color-rule-strong); }
+.sermon-page[data-busy='1'] > .hero { min-height: var(--tall); }
+/* While it's being made there's no button, so its menu goes beside the day. */
+@media (min-width: 48rem) {
+  .sermon-page[data-busy='1'] .hero-say:not(:has(.act:not(.act-full, [hidden]))) { grid-template-columns: auto minmax(0, 1fr); }
+  .sermon-page[data-busy='1'] .hero-say > * { grid-column: 1 / -1; }
+  .sermon-page[data-busy='1'] .hero-say:not(:has(.act:not(.act-full, [hidden]))) > h1 { grid-column: 1; }
+  .sermon-page[data-busy='1'] .hero-say:not(:has(.act:not(.act-full, [hidden]))) > .acts { grid-area: 1 / 2; align-self: center; }
+}
 .hero-pic img {
   width: 100%; height: 100%; object-fit: cover;
   -webkit-mask-image: linear-gradient(90deg, #0000 7%, #0002 18%, #0009 34%, #000 54%), linear-gradient(0deg, #0000 0, #000 34%); -webkit-mask-composite: source-in; -webkit-mask-repeat: no-repeat;
@@ -1034,20 +1061,24 @@ audio { width: 100%; min-width: 0; height: 44px; }
   .page.sermon-page { padding-left: 14px; padding-right: 14px; }
   .sermon-page .hero { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 0 4px; min-height: 0; margin: 0; padding: calc(8px + var(--safe-top)) 0 0; }
   .sermon-page :is(.hero-say, .acts) { display: contents; }
-  .sermon-page .rbar-back { position: static; grid-area: 1 / 1; width: 40px; margin-left: -8px; background: none; color: var(--color-ink); }
+  .sermon-page > .hero .rbar-back { position: static; grid-area: 1 / 1; width: 40px; margin-left: -8px; background: none; color: var(--color-ink); }
   .sermon-page .hero h1 { grid-area: 1 / 2; min-width: 0; overflow: hidden; font-size: 1.375rem; font-weight: 650; line-height: 1.2; letter-spacing: -0.02em; text-overflow: ellipsis; white-space: nowrap; }
   .sermon-page .hero .act { grid-area: 1 / 3 / 2 / 5; }
   .sermon-page .hero .act .btn { min-height: 46px; padding: 0 20px; }
-  .sermon-page .hero-sub { grid-area: 2 / 1 / 3 / 3; margin: 0; padding: 0 6px; overflow: hidden; color: var(--color-muted); font-size: 1.0625rem; text-overflow: ellipsis; white-space: nowrap; }
+  .sermon-page .hero-sub { grid-area: 2 / 1 / 3 / 3; margin: 0; padding: 0 6px 4px; overflow: hidden; color: var(--color-muted); font-size: 1.0625rem; text-overflow: ellipsis; white-space: nowrap; }
   .sermon-page .hero .progress { grid-area: 2 / 3; flex-wrap: nowrap; gap: 0; }
   .sermon-page .hero .progress-chip { min-width: 38px; justify-content: center; }
   .sermon-page .hero .face { width: 32px; height: 32px; }
   .sermon-page .hero .face i { width: 28px; height: 28px; font-size: 0.8125rem; }
   .sermon-page .hero .acts > .menu { grid-area: 2 / 4; margin-right: -8px; }
+  /* With no button beside the day, the menu goes there. */
+  .sermon-page .hero-say:not(:has(.act:not(.act-full, [hidden]))) .acts > .menu { grid-area: 1 / 4; }
+  .sermon-page[data-busy='1'] > .hero { min-height: 0; }
+  .sermon-page[data-busy='1'] .hero-pic:not(:has(img)) { display: grid; place-items: center; background: var(--color-well); }
   .sermon-page .hero-pic { position: relative; grid-area: 3 / 1 / 4 / 5; width: 100%; height: auto; margin-top: 8px; aspect-ratio: 16 / 9; border-radius: 18px; overflow: hidden; }
   .sermon-page .hero-pic img { -webkit-mask: none; mask: none; }
   .sermon-page .hero-line { grid-area: 4 / 1 / 5 / 5; padding: 14px 6px 0; }
-  .sermon-page .hero-say > .bar { grid-area: 5 / 1 / 6 / 5; width: 100%; margin-top: 12px; }
+  .sermon-page .job { grid-area: 5 / 1 / 6 / 5; width: auto; margin: 14px 6px 0; }
   .rest { display: none; }
   .hero-play { right: 10px; bottom: 10px; padding-right: 14px; gap: 9px; font-size: 0.9375rem; }
   .hero-play .play { width: 40px; height: 40px; }

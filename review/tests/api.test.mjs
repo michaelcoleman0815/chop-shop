@@ -1654,6 +1654,20 @@ async function fakeYouTube() {
   return { url: base, close: () => new Promise((resolve) => server.close(resolve)) }
 }
 
+// Google Drive, as somebody with only a link sees it: a page named after the video, and a picture of it. One that isn't
+// shared is a page to sign in on.
+async function sharedDrive() {
+  const server = createServer((request, response) => {
+    const url = new URL(request.url, 'http://x')
+    if (url.pathname === '/thumbnail' && url.searchParams.get('id') === 'sharedVideo01') return response.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+    if (url.pathname === '/file/d/sharedVideo01/view') return response.writeHead(200, { 'Content-Type': 'text/html' }).end('<html><title>Rooted &amp; Built Up.mp4 - Google Drive</title></html>')
+    if (url.pathname.startsWith('/file/')) return response.writeHead(200, { 'Content-Type': 'text/html' }).end('<html><title>Google Drive: Sign-in</title></html>')
+    response.writeHead(404, { 'Content-Type': 'text/html' }).end('Not Found')
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((resolve) => server.close(resolve)) }
+}
+
 // Cutalong on a computer: no cookie, no Origin, only the key it was given.
 function cutalong(env) {
   const c = { token: null }
@@ -1686,6 +1700,8 @@ async function clipsWorld() {
   const { env, done } = world()
   const youtube = await fakeYouTube()
   env.YOUTUBE = youtube.url
+  const drive = await sharedDrive()
+  env.DRIVE = drive.url
   // Anthropic, as far as it's asked anything here: what it was sent, sent back.
   const asked = []
   const anthropic = createServer(async (request, response) => {
@@ -1708,7 +1724,7 @@ async function clipsWorld() {
   }
   const sermons = async () => (await lead.api('GET', '/api/clips')).sermons
   const age = (table, column, minutes, where = '1 = 1') => env.DB.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${where}`).bind(new Date(Date.now() - minutes * 60000).toISOString()).run()
-  return { env, lead, pastor, connect, sermons, age, asked, done: async () => { await youtube.close(); await new Promise((resolve) => anthropic.close(resolve)); done() } }
+  return { env, lead, pastor, connect, sermons, age, asked, done: async () => { await youtube.close(); await drive.close(); await new Promise((resolve) => anthropic.close(resolve)); done() } }
 }
 
 test('a sermon goes from a link to a review full of clips, made by a connected computer', async () => {
@@ -1772,6 +1788,24 @@ test('a sermon goes from a link to a review full of clips, made by a connected c
     await lead.api('DELETE', `/api/clips/${id}`)
     assert.deepEqual(await sermons(), [])
     assert.equal((await lead.api('GET', `/api/requests/${s.requestId}`)).status, 200)
+  } finally {
+    await done()
+  }
+})
+
+test('a sermon shared from Drive has its name and picture as soon as it’s added, and one that isn’t is left for Cutalong to open', async () => {
+  const { lead, connect, sermons, done } = await clipsWorld()
+  try {
+    const add = async (which) => (await lead.api('POST', '/api/clips', { json: { link: `https://drive.google.com/file/d/${which}/view?usp=sharing` } })).id
+    const shared = await add('sharedVideo01')
+    const [first] = await sermons()
+    assert.deepEqual([first.id, first.title, first.hasThumb], [shared, 'Rooted & Built Up.mp4', true])
+    assert.equal((await lead.call('GET', `/api/clips/${shared}/thumb`)).headers.get('Content-Type'), 'image/jpeg')
+    const mac = await connect('Church Mac')
+    assert.equal((await mac.api('POST', '/api/computer/next', { json: { version: '0.7.9' } })).sermon.needsPicture, false)
+    const closed = await add('privateVideo1')
+    const other = (await sermons()).find((s) => s.id === closed)
+    assert.deepEqual([other.title, other.hasThumb], ['Google Drive video', false])
   } finally {
     await done()
   }

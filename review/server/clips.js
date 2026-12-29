@@ -79,6 +79,25 @@ export function sermonLink(given) {
   return null
 }
 
+// The same for a video in Drive that anyone with its link can open: its page is named after it, and Drive has a picture of
+// it. One that isn't shared that way, or that Drive won't show just now, is left for Cutalong to open.
+async function aboutDrive(env, link) {
+  const base = env.DRIVE || 'https://drive.google.com'
+  const get = (address) => fetch(address, { signal: AbortSignal.timeout(4000) })
+  const name = async () => {
+    const page = await get(`${base}/file/d/${link.id}/view`)
+    const said = page.ok ? /<title>([^<]{1,300}) - Google Drive<\/title>/.exec(await page.text())?.[1] : ''
+    return (said || '').replace(/&(?:amp|lt|gt|quot|#39);/g, (c) => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': '’' })[c])
+  }
+  const picture = async () => {
+    const p = await get(`${base}/thumbnail?id=${link.id}&sz=w1280`)
+    const bytes = p.ok && p.headers.get('Content-Type') === 'image/jpeg' ? await p.arrayBuffer() : null
+    return bytes?.byteLength && bytes.byteLength <= MAX_PICTURE ? bytes : null
+  }
+  const [title, thumb] = await Promise.all([name().catch(() => ''), picture().catch(() => null)])
+  return { title: text(title, 120), thumb }
+}
+
 // A YouTube video's own name and picture, which YouTube gives to anyone. Not worth waiting long for: without them the
 // row says "YouTube video" until Cutalong has opened it.
 async function aboutYouTube(env, link) {
@@ -275,7 +294,7 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
     const link = sermonLink(data.link)
     if (link?.from === 'folder') fail(400, 'a-folder', 'That’s a whole Drive folder. Open the sermon’s video in Drive and copy the link to that.')
     if (!link) fail(400, 'not-a-link', 'Paste a link to a YouTube video or to a video in Google Drive.')
-    const about = link.from === 'youtube' ? await aboutYouTube(env, link) : {}
+    const about = await (link.from === 'youtube' ? aboutYouTube : aboutDrive)(env, link)
     if (about.gone) fail(400, 'no-video', 'YouTube won’t open that video. Check the link, and that the video is Public or Unlisted.')
     title ||= about.title || (link.from === 'youtube' ? 'YouTube video' : 'Google Drive video')
     if (about.thumb) await files(env).put(still(jid), about.thumb, { httpMetadata: { contentType: 'image/jpeg' } })

@@ -39,7 +39,9 @@ const env = {
   ...Object.fromEntries([
     'GOOGLE_SERVICE_ACCOUNT', 'GOOGLE_API_KEY', 'DRIVE_API', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_OAUTH', 'GOOGLE_CONSENT',
     'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM', 'PUSH_ALLOW_LOCAL', 'RESEND_API_KEY', 'MAIL_FROM',
-    'ANTHROPIC_API_KEY', 'CLAUDE_API'
+    'ANTHROPIC_API_KEY', 'CLAUDE_API',
+    // Where a shared video's name and picture come from, for trying it without the internet.
+    'DRIVE', 'YOUTUBE'
   ].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
   ...(args.includes('--outbox') ? { OUTBOX: outbox } : {})
 }

@@ -288,8 +288,8 @@ export function shift(root, change) {
 // A bar that fills. What's told about how far something has got comes in jumps, seconds apart, so the bar makes its way
 // there on a spring with no bounce: it starts empty, never leaps and never goes back unless what it's showing does.
 // `lead` lets it edge a little past what's been told, slower and slower, while nothing new is heard. `full` fills it to
-// the end, for whatever takes its place to wait on.
-export function filling(part, { lead = 0, pull = 1.3, from = 0 } = {}) {
+// the end, for whatever takes its place to wait on. A bar slides along; anything else says how it's `paint`ed.
+export function filling(part, { lead = 0, pull = 1.3, from = 0, paint = (share) => { part.style.transform = `translateX(${((share - 1) * 100).toFixed(2)}%)` } } = {}) {
   let at = from
   let speed = 0
   let goal = from
@@ -302,7 +302,7 @@ export function filling(part, { lead = 0, pull = 1.3, from = 0 } = {}) {
   // Opened with something half done, it gets there at once and then keeps pace.
   let opening = true
   let ending = null
-  const put = () => { part.style.transform = `translateX(${((Math.min(1, at) - 1) * 100).toFixed(2)}%)` }
+  const put = () => paint(Math.min(1, at))
   function step(time) {
     frame = 0
     // Drawn before it's on the page, and gone with the page it was on.
