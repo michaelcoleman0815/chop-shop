@@ -1,6 +1,7 @@
 // What a pastor sees: what's waiting for them, then each photo or clip by itself, as big as the screen allows, with three
-// answers under it: No, Change, Approve. No asks why, and Change asks what, on a sheet that comes up over the picture:
-// typed words or a voice note, and the spot if it helps. An answer goes on to the next one by itself.
+// answers under it: No, Change, Approve. No is saved as it's pressed and then asks why, for anyone who wants to say;
+// Change asks what. Both on a sheet that comes up over the picture: typed words or a voice note, and the spot if it
+// helps. An answer goes on to the next one by itself.
 //
 // Nothing is answered beforehand. After the last one the answers go to the media team; anyone who stops early finds where
 // they were, and the count at the top shows all of them at once.
@@ -16,10 +17,11 @@ import { recorder } from './voice.js'
 const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1)
 const touch = () => window.matchMedia?.('(pointer: coarse)').matches
 
-// "24 approved, 3 changes, 1 no", or "All approved".
-function tallyWords({ approved = 0, changes = 0, out = 0 }) {
-  if (approved && !changes && !out) return 'Approved'
-  return [approved ? `${approved} approved` : '', changes ? `${changes} change${changes === 1 ? '' : 's'}` : '', out ? `${out} no` : ''].filter(Boolean).join(', ')
+// "24 approved, 3 changes, 1 no, 2 not answered", or "Approved" for all of them.
+function tallyWords({ approved = 0, changes = 0, out = 0, skipped = 0 }) {
+  if (approved && !changes && !out && !skipped) return 'Approved'
+  return [approved ? `${approved} approved` : '', changes ? `${changes} change${changes === 1 ? '' : 's'}` : '', out ? `${out} no` : '',
+    skipped ? `${skipped} not answered` : ''].filter(Boolean).join(', ')
 }
 
 export async function pastorHome(app, you) {
@@ -28,12 +30,12 @@ export async function pastorHome(app, you) {
   const done = requests.filter((r) => r.count && r.mine.waiting === 0 && r.mine.finished)
   const card = (r, open) => {
     const answered = Math.max(0, r.count - r.mine.waiting)
-    const only = !r.mine.changes && !r.mine.out ? 'fine' : !r.mine.approved && !r.mine.changes ? 'out' : ''
+    const only = r.mine.skipped ? '' : !r.mine.changes && !r.mine.out ? 'fine' : !r.mine.approved && !r.mine.changes ? 'out' : ''
     return link(`/r/${r.id}`, { class: 'rev' },
       cover(r.thumbs, r.tall, { shape: r.shape }),
       h('span', { class: 'rev-line' }, h('b', null, r.title || 'Photos and videos'),
         open ? h('span', { class: 'stands' }, answered ? `${answered} of ${r.count}` : r.things)
-          : standsLine({ is: only, sign: { fine: 'check', out: 'x' }[only], words: tallyWords(r.mine) })),
+          : standsLine({ is: only, sign: { fine: 'check', out: 'x' }[only], words: r.mine.skipped ? `${r.count - r.mine.skipped} of ${r.count} answered` : tallyWords(r.mine) })),
       open ? h('span', { class: 'btn btn-primary' }, answered === 0 ? 'Start' : answered < r.count ? 'Carry on' : 'Finish') : null)
   }
   return h('main', { class: 'page wide stack-lg', id: 'main' },
@@ -60,10 +62,11 @@ const ASKS = {
   out: { title: 'Why not?', where: 'Optional' }
 }
 
-// The sheet No and Change bring up. For Change, Send waits for typed words or a voice note; a No doesn't have to say why,
-// unless a spot was shown, which means nothing by itself. Showing the spot puts the sheet away while
-// the picture is tapped, then brings it back as it was. Closing it leaves the answer as it was.
-function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
+// The sheet No and Change bring up. For Change, Send waits for typed words or a voice note, and closing it leaves the
+// answer as it was. A No is saved before it opens, so every way out of it goes on: the button only says Send once there's
+// a reason to send. A spot means nothing by itself. Showing one puts the sheet away while the picture is tapped, then
+// brings it back as it was.
+function whySheet(app, item, view, { onChange, onSaved, onClosed, last, track, onNewer }) {
   let spot = null
   let kind = 'changes'
   let pointing = false
@@ -77,7 +80,11 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     ? h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: point }, icon('pin', 20), 'Show the spot')
     : null
   const send = h('button', { type: 'button', class: 'btn btn-primary btn-tall btn-block', onclick: () => save() })
-  const sendWords = (words) => fill(send, icon('send', 20), words)
+  const sendWords = (words = plainNo() ? (last() ? 'Done' : 'Next') : 'Send') => {
+    if (send.dataset.words === words) return
+    send.dataset.words = words
+    fill(send, words === 'Next' ? null : icon(words === 'Done' ? 'check' : 'send', 20), words)
+  }
   const sheet = h('dialog', { class: 'why dark', 'aria-labelledby': title.id },
     h('div', { class: 'why-head' }, title, h('button', { type: 'button', class: 'round', 'aria-label': 'Close', onclick: () => close() }, icon('x', 22))),
     words,
@@ -86,7 +93,11 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     send)
   const has = () => Boolean(words.value.trim() || voice.value() || voice.recording())
   const plainNo = () => kind === 'out' && !spot && !has()
-  const ready = () => { send.disabled = !has() && !plainNo() }
+  const ready = () => {
+    send.disabled = !has() && !plainNo()
+    if (!saving) sendWords()
+  }
+  let saving = false
 
   function show() {
     delete sheet.dataset.leaving
@@ -107,7 +118,6 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     kind = what
     title.textContent = ASKS[kind].title
     words.placeholder = ASKS[kind].where
-    sendWords('Send')
     ready()
     show()
     onChange()
@@ -118,6 +128,7 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     words.value = ''
     unmark()
     onChange()
+    onClosed(kind)
   }
   function point() {
     pointing = true
@@ -149,15 +160,14 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     ready()
   }
 
-  let saving = false
   async function save() {
     if (saving) return
+    if (plainNo()) return close()
     saving = true
     if (voice.recording()) await voice.stop()
     const said = words.value.trim()
     const take = voice.value()
-    const no = plainNo()
-    if (!said && !take && !no) {
+    if (!said && !take) {
       saving = false
       return ready()
     }
@@ -178,8 +188,8 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
     send.disabled = true
     sendWords('Sending')
     try {
-      const result = await track(no ? api.put(`/api/versions/${item.current.id}/decision`, { verdict: kind }) : api.form(`/api/versions/${item.current.id}/notes`, form))
-      if (result.note) item.current.notes.push(result.note)
+      const result = await track(api.form(`/api/versions/${item.current.id}/notes`, form))
+      item.current.notes.push(result.note)
       item.current.decisions = [{ by: app.me.id, verdict: result.verdict || kind }]
       close()
       onSaved()
@@ -190,7 +200,6 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
       } else problem(error)
     } finally {
       saving = false
-      sendWords('Send')
       ready()
     }
   }
@@ -210,6 +219,12 @@ function whySheet(app, item, view, { onChange, onSaved, track, onNewer }) {
   window.addEventListener('beforeunload', unsaved)
   return {
     open, mark, back,
+    // The No behind it didn't save: nothing to add a reason to, unless one is being given, which sends both.
+    drop: () => {
+      if (has()) return
+      if (pointing) view.point(pointing = false)
+      close()
+    },
     pointing: () => pointing,
     // What it's asking for while it's up: 'changes' or 'out'.
     asking: () => (sheet.open || pointing ? kind : null),
@@ -229,7 +244,9 @@ export async function pastorReview(app, id, itemId) {
   const r = data.request
   const items = data.items
   const root = h('main', { class: 'review dark', id: 'main' })
-  const verdictOf = (item) => item.current.decisions.find((d) => d.by === app.me.id)?.verdict || null
+  // Your answer, and whether one is still to come: anything without one when the answers were sent has neither.
+  const said = (item) => item.current.decisions.find((d) => d.by === app.me.id)
+  const verdictOf = (item) => (said(item)?.skipped ? null : said(item)?.verdict || null)
   const setVerdict = (item, verdict) => (item.current.decisions = verdict ? [{ by: app.me.id, verdict }] : [])
   let stopCurrent = () => {}
   let sent = data.finished
@@ -257,8 +274,8 @@ export async function pastorReview(app, id, itemId) {
   }
 
   const tally = () => {
-    const out = { approved: 0, changes: 0, out: 0, waiting: 0 }
-    for (const item of items) out[verdictOf(item) || 'waiting'] += 1
+    const out = { approved: 0, changes: 0, out: 0, skipped: 0, waiting: 0 }
+    for (const item of items) out[verdictOf(item) || (said(item) ? 'skipped' : 'waiting')] += 1
     return out
   }
 
@@ -271,17 +288,17 @@ export async function pastorReview(app, id, itemId) {
     return promise
   }
 
-  // An answer, saved straight away; put back if it didn't save.
+  // An answer, saved straight away; put back if it didn't save, unless another has been given since.
   async function decide(item, verdict, redraw) {
-    const was = verdictOf(item)
-    setVerdict(item, verdict)
+    const was = item.current.decisions
+    const now = setVerdict(item, verdict)
     redraw()
     try {
       const result = await track(api.put(`/api/versions/${item.current.id}/decision`, { verdict }))
       sent = result.finished
       return true
     } catch (error) {
-      setVerdict(item, was)
+      if (item.current.decisions === now) item.current.decisions = was
       redraw()
       if (newerVersion(error)) newer()
       else problem(error)
@@ -292,7 +309,7 @@ export async function pastorReview(app, id, itemId) {
   // The next one still without an answer, looking on from here and then from the start.
   const nextOpen = (i) => {
     const order = [...items.keys()]
-    return [...order.slice(i + 1), ...order.slice(0, i)].find((k) => !verdictOf(items[k]))
+    return [...order.slice(i + 1), ...order.slice(0, i)].find((k) => !said(items[k]))
   }
 
   const preload = new Image()
@@ -321,14 +338,23 @@ export async function pastorReview(app, id, itemId) {
         else show(next, next > i ? 1 : -1)
       }, 420)
     }
-    why = whySheet(app, item, view, { onChange: redraw, onSaved: onward, track, onNewer: newer })
+    // On from a No once it's saved, whichever way its sheet was closed.
+    let no = Promise.resolve(false)
+    why = whySheet(app, item, view, {
+      onChange: redraw, onSaved: onward, track, onNewer: newer, last: () => nextOpen(i) === undefined,
+      onClosed: async (kind) => kind === 'out' && (await no) && !gone && onward()
+    })
 
     const button = (kind, verdict, shape, words, run) => h('button', { type: 'button', class: `answer answer-${kind}`, dataset: { verdict }, onclick: () => {
       clearTimeout(timer)
       run()
     } }, icon(shape, 28), h('span', null, words))
     const buttons = [
-      button('out', 'out', 'x', 'No', () => why.open('out')),
+      button('out', 'out', 'x', 'No', async () => {
+        no = decide(item, 'out', redraw)
+        why.open('out')
+        if (!(await no) && !gone) why.drop()
+      }),
       button('change', 'changes', 'message', 'Change', () => why.open('changes')),
       button('good', 'approved', 'check', 'Approve', async () => (await decide(item, 'approved', redraw)) && !gone && onward())
     ]
@@ -358,7 +384,7 @@ export async function pastorReview(app, id, itemId) {
       mine.querySelector(`[data-id="${noteId}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     }
     async function removeNote(n) {
-      const last = item.current.notes.length === 1 && ['changes', 'out'].includes(verdictOf(item))
+      const last = item.current.notes.length === 1 && verdictOf(item) === 'changes'
       if (!(await confirmBox('Delete this note?', last ? `This ${word} goes back to having no answer.` : 'This can’t be undone.', 'Delete it', { danger: true }))) return
       try {
         const result = await api.del(`/api/notes/${n.id}`)
@@ -418,7 +444,7 @@ export async function pastorReview(app, id, itemId) {
     const upright = items.every((i) => shape(i.current, i.kind) < 0.8)
     const words = { approved: ['fine', 'approved'], changes: ['changes', 'change asked for'], out: ['out', 'not approved'] }
     return h('div', { class: `items ${upright ? 'upright' : 'rows'}` }, items.map((item, k) => {
-      const [is, says] = words[verdictOf(item)] || ['waiting', 'not answered']
+      const [is, says] = words[verdictOf(item)] || [said(item) ? 'skipped' : 'waiting', 'not answered']
       return h('a', { class: 'item', href: `${base}/${item.id}`, style: { '--shape': shape(item.current, item.kind) }, dataset: { is }, title: called(item.current.name),
         'aria-label': `${capital(kindWord(item.kind))} ${k + 1}: ${says}`, onclick: (event) => {
           event.preventDefault()
@@ -435,8 +461,8 @@ export async function pastorReview(app, id, itemId) {
   function all() {
     leave()
     const t = tally()
-    const go = h('button', { type: 'button', class: 'btn btn-primary btn-tall', onclick: () => show(items.findIndex((i) => !verdictOf(i))) }, t.waiting === items.length ? 'Start' : `Look at the ${t.waiting === 1 ? 'last one' : `other ${t.waiting}`}`)
-    // Sent before the last one: whatever hasn't been looked at isn't approved, so it says so first.
+    const go = h('button', { type: 'button', class: 'btn btn-primary btn-tall', onclick: () => show(items.findIndex((i) => !said(i))) }, t.waiting === items.length ? 'Start' : `Look at the ${t.waiting === 1 ? 'last one' : `other ${t.waiting}`}`)
+    // Sent before the last one: whatever hasn't been answered won't go out, so it says so first.
     const send = h('button', { type: 'button', class: 'btn btn-quiet btn-tall', onclick: async () => {
       if (await confirmBox('Send what you’ve answered?', t.waiting === 1 ? 'The one you haven’t answered won’t go out.' : `The ${t.waiting} you haven’t answered won’t go out.`, 'Send')) sendAnswers(send)
     } }, 'Send now')
@@ -459,7 +485,7 @@ export async function pastorReview(app, id, itemId) {
     try {
       await Promise.allSettled([...saving])
       await api.post(`/api/requests/${id}/all`, { do: 'send' })
-      for (const item of items) if (!verdictOf(item)) setVerdict(item, 'out')
+      for (const item of items) if (!said(item)) item.current.decisions = [{ by: app.me.id, verdict: 'out', skipped: true }]
       sent = true
       thanks()
       // If that was the last answer, what's approved goes to the team's Drive: this page helps while it's open.
@@ -484,7 +510,7 @@ export async function pastorReview(app, id, itemId) {
 
   // ---------- Where to start: the first without an answer ----------
 
-  const start = itemId ? items.findIndex((i) => i.id === itemId) : items.findIndex((i) => !verdictOf(i))
+  const start = itemId ? items.findIndex((i) => i.id === itemId) : items.findIndex((i) => !said(i))
   if (start >= 0) show(start)
   else if (itemId) show(0)
   else if (sent) thanks()

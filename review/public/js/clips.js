@@ -362,7 +362,7 @@ function leave(cid, out) {
   }
 }
 
-const ANSWERS = { fine: 'Approved', some: 'Partly approved', changes: 'A change asked for', out: 'Not approved', waiting: 'Waiting for an answer' }
+const ANSWERS = { fine: 'Approved', some: 'Partly approved', changes: 'A change asked for', out: 'Not approved', skipped: 'Not answered', waiting: 'Waiting for an answer' }
 
 // Upright and whole, as it's posted. On a computer, resting the pointer on one plays it without sound.
 function clipTile(sid, c, ticked) {

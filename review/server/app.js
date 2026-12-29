@@ -811,7 +811,9 @@ async function readSummaries(db, scope, args) {
     [`SELECT r.* FROM requests r WHERE ${scope} ORDER BY COALESCE(r.sent_at, r.created_at) DESC LIMIT 200`, ...args],
     [`SELECT i.request_id, COUNT(*) AS n, SUM(i.kind = 'photo') AS photos, SUM(i.kind = 'video') AS videos,
         SUM(EXISTS (SELECT 1 FROM versions v JOIN decisions d ON d.version_id = v.id AND d.verdict = 'out'
-          WHERE v.item_id = i.id AND ${CURRENT})) AS out
+          WHERE v.item_id = i.id AND ${CURRENT})) AS out,
+        SUM(EXISTS (SELECT 1 FROM versions v JOIN decisions d ON d.version_id = v.id AND d.verdict = 'out' AND d.skipped = 0
+          WHERE v.item_id = i.id AND ${CURRENT})) AS no
       FROM requests r JOIN items i ON i.request_id = r.id WHERE ${scope} GROUP BY i.request_id`, ...args],
     // Four pictures from across the review, not its first four: those are often one moment shot four times.
     [`SELECT request_id, version_id, tall, shape FROM (
@@ -821,7 +823,7 @@ async function readSummaries(db, scope, args) {
         WHERE ${scope}) WHERE n <= 4 OR k IN (1, 1 + n / 4, 1 + n / 2, 1 + n * 3 / 4) ORDER BY request_id, k`, ...args],
     [`SELECT rv.request_id, rv.told_at, rv.finished_at, p.id, p.name, p.role,
         COALESCE(SUM(d.verdict = 'approved'), 0) AS approved, COALESCE(SUM(d.verdict = 'changes'), 0) AS changes,
-        COALESCE(SUM(d.verdict = 'out'), 0) AS out
+        COALESCE(SUM(d.verdict = 'out' AND d.skipped = 0), 0) AS out, COALESCE(SUM(d.skipped), 0) AS skipped
       FROM requests r JOIN reviewers rv ON rv.request_id = r.id JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL
       LEFT JOIN items i ON i.request_id = r.id
       LEFT JOIN versions v ON v.item_id = i.id AND ${CURRENT}
@@ -841,11 +843,11 @@ async function readSummaries(db, scope, args) {
   const reviewersOf = by(reviewers)
   const notesOf = by(notes)
   return requests.map((r) => {
-    const c = countOf.get(r.id)?.[0] || { n: 0, photos: 0, videos: 0, out: 0 }
+    const c = countOf.get(r.id)?.[0] || { n: 0, photos: 0, videos: 0, out: 0, no: 0 }
     const list = (reviewersOf.get(r.id) || [])
       .map((p) => ({
         id: p.id, name: p.name, role: p.role, toldAt: p.told_at, finished: Boolean(p.finished_at),
-        approved: p.approved, changes: p.changes, out: p.out, waiting: c.n - p.approved - p.changes - p.out
+        approved: p.approved, changes: p.changes, out: p.out, skipped: p.skipped, waiting: c.n - p.approved - p.changes - p.out - p.skipped
       }))
       .sort((a, b) => a.name.localeCompare(b.name))
     return {
@@ -868,15 +870,15 @@ async function readSummaries(db, scope, args) {
   })
 }
 
-// Not sent yet; nothing in it may go out; someone asked for changes; everyone has answered (a photo left out is an
-// answer); or waiting.
+// Not sent yet; all of it turned down; someone asked for changes; everyone has sent their answers, with something to go
+// out or, for want of an answer, nothing; or waiting.
 function status(r, count, reviewers) {
   if (!r.sent_at) return 'draft'
   if (!count.n || !reviewers.length) return 'waiting'
-  if (count.out === count.n) return 'out'
+  if (count.no === count.n) return 'out'
   if (reviewers.some((p) => p.changes)) return 'changes'
   // Ready once everyone asked has sent their answers, not just answered them all.
-  if (reviewers.every((p) => p.waiting === 0 && p.finished)) return 'approved'
+  if (reviewers.every((p) => p.waiting === 0 && p.finished)) return count.out === count.n ? 'skipped' : 'approved'
   return 'waiting'
 }
 
@@ -911,8 +913,8 @@ route('GET', '/api/requests', async ({ url, db, me }) => {
   return json({
     ok: true,
     requests: list.map(({ reviewers, openNotes, ...r }) => {
-      const mine = reviewers.find((p) => p.id === me.id) || { approved: 0, changes: 0, out: 0, waiting: r.count, finished: false }
-      return { ...r, mine: { approved: mine.approved, changes: mine.changes, out: mine.out, waiting: mine.waiting, finished: mine.finished } }
+      const mine = reviewers.find((p) => p.id === me.id) || { approved: 0, changes: 0, out: 0, skipped: 0, waiting: r.count, finished: false }
+      return { ...r, mine: { approved: mine.approved, changes: mine.changes, out: mine.out, skipped: mine.skipped, waiting: mine.waiting, finished: mine.finished } }
     })
   })
 })
@@ -982,7 +984,7 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
     duration: v.duration, view: Boolean(v.has_view), thumb: Boolean(v.has_thumb), at: v.created_at,
     // A video's copy for phones, once it's made; the team also hears why one couldn't be, once it's given up on.
     phone: Boolean(v.phone_made), ...(team && v.phone_why ? { phoneWhy: v.phone_why } : {}),
-    decisions: (decisionsOf.get(v.id) || []).map((d) => ({ by: d.person_id, verdict: d.verdict, at: d.at })),
+    decisions: (decisionsOf.get(v.id) || []).map((d) => ({ by: d.person_id, verdict: d.verdict, at: d.at, ...(d.skipped ? { skipped: true } : {}) })),
     notes: (notesOf.get(v.id) || []).map(shapeNote)
   })
   const shaped = items.map((i) => {
@@ -991,10 +993,10 @@ route('GET', '/api/requests/:id', async ({ db, params, me }) => {
   }).filter((i) => i.current)
 
   const progress = (pid) => {
-    const out = { approved: 0, changes: 0, out: 0, waiting: 0 }
+    const out = { approved: 0, changes: 0, out: 0, skipped: 0, waiting: 0 }
     for (const i of shaped) {
-      const v = i.current.decisions.find((d) => d.by === pid)?.verdict
-      out[v || 'waiting'] += 1
+      const d = i.current.decisions.find((x) => x.by === pid)
+      out[d?.skipped ? 'skipped' : d?.verdict || 'waiting'] += 1
     }
     return out
   }
@@ -1727,12 +1729,12 @@ async function maybeFinished(env, ctx, db, url, requestId, me, { send = false } 
   const [[r], [tally], [reviewer]] = await db.batch([
     ['SELECT * FROM requests WHERE id = ?', requestId],
     [`SELECT COUNT(*) AS n, COALESCE(SUM(d.verdict = 'approved'), 0) AS good, COALESCE(SUM(d.verdict = 'changes'), 0) AS changes,
-        COALESCE(SUM(d.verdict = 'out'), 0) AS out
+        COALESCE(SUM(d.verdict = 'out' AND d.skipped = 0), 0) AS out, COALESCE(SUM(d.skipped), 0) AS skipped
       FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
       LEFT JOIN decisions d ON d.version_id = v.id AND d.person_id = ? WHERE i.request_id = ?`, me.id, requestId],
     ['SELECT finished_at FROM reviewers WHERE request_id = ? AND person_id = ?', requestId, me.id]
   ]).then((results) => results.map((x) => x.results || []))
-  const done = tally.n > 0 && tally.good + tally.changes + tally.out === tally.n
+  const done = tally.n > 0 && tally.good + tally.changes + tally.out + tally.skipped === tally.n
   if (!reviewer) return done
   if (!send && done) return Boolean(reviewer.finished_at)
   if (!done) {
@@ -1755,13 +1757,14 @@ async function maybeFinished(env, ctx, db, url, requestId, me, { send = false } 
   return true
 }
 
-// "180 approved, 33 not approved, 1 needs changes", or "all 3 approved".
-export function tallyWords({ n, good, changes, out }) {
+// "180 approved, 33 not approved, 1 needs changes, 4 not answered", or "all 3 approved".
+export function tallyWords({ n, good, changes, out, skipped = 0 }) {
   if (good === n) return n === 1 ? 'approved' : `all ${n} approved`
   return [
     good ? `${good} approved` : '',
     out ? `${out} not approved` : '',
-    changes ? `${changes} need${changes === 1 ? 's' : ''} changes` : ''
+    changes ? `${changes} need${changes === 1 ? 's' : ''} changes` : '',
+    skipped ? `${skipped} not answered` : ''
   ].filter(Boolean).join(', ')
 }
 
@@ -1775,7 +1778,7 @@ route('PUT', '/api/versions/:id/decision', async ({ request, env, ctx, url, db, 
   if (verdict) {
     await db.run(
       `INSERT INTO decisions (version_id, person_id, verdict, at) VALUES (?, ?, ?, ?)
-       ON CONFLICT (version_id, person_id) DO UPDATE SET verdict = excluded.verdict, at = excluded.at`,
+       ON CONFLICT (version_id, person_id) DO UPDATE SET verdict = excluded.verdict, at = excluded.at, skipped = 0`,
       v.id, me.id, verdict, now()
     )
   } else {
@@ -1790,15 +1793,16 @@ route('PUT', '/api/versions/:id/decision', async ({ request, env, ctx, url, db, 
 // however many photos there are:
 //   check    approve every photo this person hasn't answered ("Check all")
 //   uncheck  take back every approval ("Uncheck all"); a "Needs changes" stays
-//   send     send the answers: every photo still unchecked is not approved
+//   send     send the answers: every photo still without one stays out of what's approved, marked as not answered
 const ALL = {
   check: `INSERT INTO decisions (version_id, person_id, verdict, at)
     SELECT v.id, ?1, 'approved', ?2 FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
-    WHERE i.request_id = ?3 AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.person_id = ?1)`,
+    WHERE i.request_id = ?3 AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.person_id = ?1 AND d.skipped = 0)
+    ON CONFLICT (version_id, person_id) DO UPDATE SET verdict = excluded.verdict, at = excluded.at, skipped = 0`,
   uncheck: `DELETE FROM decisions WHERE person_id = ?1 AND verdict = 'approved' AND ?2 IS NOT NULL AND version_id IN (
     SELECT v.id FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT} WHERE i.request_id = ?3)`,
-  send: `INSERT INTO decisions (version_id, person_id, verdict, at)
-    SELECT v.id, ?1, 'out', ?2 FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
+  send: `INSERT INTO decisions (version_id, person_id, verdict, at, skipped)
+    SELECT v.id, ?1, 'out', ?2, 1 FROM items i JOIN versions v ON v.item_id = i.id AND ${CURRENT}
     WHERE i.request_id = ?3 AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.version_id = v.id AND d.person_id = ?1)`
 }
 
@@ -1846,7 +1850,7 @@ route('POST', '/api/versions/:id/notes', async ({ request, env, ctx, url, db, pa
     const answer = ['changes', 'out'].find((x) => x === form.get('answer')) || (form.get('changes') === '1' ? 'changes' : null)
     writes.push([
       `INSERT INTO decisions (version_id, person_id, verdict, at) VALUES (?, ?, ?, ?)
-       ON CONFLICT (version_id, person_id) DO ${answer ? 'UPDATE SET verdict = excluded.verdict, at = excluded.at' : 'NOTHING'}`,
+       ON CONFLICT (version_id, person_id) DO UPDATE SET verdict = excluded.verdict, at = excluded.at, skipped = 0 ${answer ? '' : 'WHERE decisions.skipped = 1'}`,
       v.id, me.id, answer || 'changes', at
     ])
   }
@@ -1890,19 +1894,19 @@ route('DELETE', '/api/notes/:id', async ({ env, db, params, me }) => {
   const n = await findNote(db, params.id, me)
   if (n.person_id !== me.id && me.role !== 'team') fail(403, 'not-yours', 'Only the person who left a note can delete it.')
   if (n.voice_type) await files(env).delete(`n/${n.id}/voice`)
-  // Taking back the only note on something you said needs changes, or shouldn't go out, takes back the answer too: the
-  // team shouldn't be left with nothing to go on.
+  // Taking back the only note on something you said needs changes takes back the answer too: the team shouldn't be left
+  // with nothing to go on. A No stands by itself, with a reason or without.
   const [, [left], [said]] = (await db.batch([
     ['DELETE FROM notes WHERE id = ?', n.id],
     ['SELECT COUNT(*) AS n FROM notes WHERE version_id = ? AND person_id = ?', n.version_id, n.person_id],
     ['SELECT verdict FROM decisions WHERE version_id = ? AND person_id = ?', n.version_id, n.person_id]
   ])).map((r) => r.results || [])
   let verdict = said?.verdict || null
-  if (n.person_id === me.id && ['changes', 'out'].includes(verdict) && !left.n) {
+  if (n.person_id === me.id && verdict === 'changes' && !left.n) {
     // It has no answer now, so they aren't finished with the review: reminders start again, and sending
     // their answers tells the team again.
     await db.batch([
-      ["DELETE FROM decisions WHERE version_id = ? AND person_id = ? AND verdict IN ('changes', 'out')", n.version_id, n.person_id],
+      ["DELETE FROM decisions WHERE version_id = ? AND person_id = ? AND verdict = 'changes'", n.version_id, n.person_id],
       [`UPDATE reviewers SET finished_at = NULL WHERE person_id = ? AND request_id = (
           SELECT i.request_id FROM versions v JOIN items i ON i.id = v.item_id WHERE v.id = ?)`, n.person_id, n.version_id]
     ])

@@ -218,7 +218,7 @@ test('the review loop, from setup to a fixed version', async () => {
     // The pastor sees it waiting, and can play the video from any point.
     let list = await dave.api('GET', '/api/requests')
     assert.equal(list.requests.length, 1)
-    assert.deepEqual(list.requests[0].mine, { approved: 0, changes: 0, out: 0, waiting: 2, finished: false })
+    assert.deepEqual(list.requests[0].mine, { approved: 0, changes: 0, out: 0, skipped: 0, waiting: 2, finished: false })
     assert.equal(list.requests[0].reviewers, undefined, 'a pastor doesn’t see everyone’s answers')
     const ranged = await dave.call('GET', `/api/files/${clip.current.id}/original`, { headers: { Range: 'bytes=8388600-8388610' } })
     assert.equal(ranged.status, 206)
@@ -256,7 +256,7 @@ test('the review loop, from setup to a fixed version', async () => {
     assert.equal(fixed.current.number, 2)
     assert.equal(fixed.earlier[0].notes[0].text, 'Please crop out the boy in the back row')
     list = await dave.api('GET', '/api/requests')
-    assert.deepEqual(list.requests[0].mine, { approved: 1, changes: 0, out: 0, waiting: 1, finished: false })
+    assert.deepEqual(list.requests[0].mine, { approved: 1, changes: 0, out: 0, skipped: 0, waiting: 1, finished: false })
     assert.equal((await dave.api('PUT', `/api/versions/${choir.current.id}/decision`, { json: { verdict: 'approved' } })).status, 409, 'the old version can’t be answered')
     assert.equal((await dave.api('PUT', `/api/versions/${fixed.current.id}/decision`, { json: { verdict: 'approved' } })).finished, false)
     assert.equal((await dave.api('POST', `/api/requests/${made.id}/all`, { json: { do: 'send' } })).finished, true)
@@ -335,7 +335,7 @@ test('the last person on the media team stays on it', async () => {
   }
 })
 
-test('a Sunday of 300 photos: checked to approve, all at once or one by one, the unchecked not approved, every request inside D1’s 50 queries', async () => {
+test('a Sunday of 300 photos: checked to approve, all at once or one by one, the unchecked not answered, every request inside D1’s 50 queries', async () => {
   const outbox = []
   const { env, done } = world({ outbox })
   try {
@@ -374,9 +374,9 @@ test('a Sunday of 300 photos: checked to approve, all at once or one by one, the
 
     // Check all, and uncheck all, each in one go.
     assert.equal((await counted(dave, 'POST', `/api/requests/${r.id}/all`, { json: { do: 'check' } })).changed, 300)
-    assert.deepEqual(await mineNow(), { approved: 300, changes: 0, out: 0, waiting: 0, finished: false }, 'checking all is not finishing')
+    assert.deepEqual(await mineNow(), { approved: 300, changes: 0, out: 0, skipped: 0, waiting: 0, finished: false }, 'checking all is not finishing')
     assert.equal((await counted(dave, 'POST', `/api/requests/${r.id}/all`, { json: { do: 'uncheck' } })).changed, 300)
-    assert.deepEqual(await mineNow(), { approved: 0, changes: 0, out: 0, waiting: 300, finished: false })
+    assert.deepEqual(await mineNow(), { approved: 0, changes: 0, out: 0, skipped: 0, waiting: 300, finished: false })
 
     // Check all again, uncheck two, and ask for a change on a third.
     await counted(dave, 'POST', `/api/requests/${r.id}/all`, { json: { do: 'check' } })
@@ -386,10 +386,10 @@ test('a Sunday of 300 photos: checked to approve, all at once or one by one, the
     const form = new FormData()
     form.set('text', 'Brighten this one, it’s dark on the left')
     await counted(dave, 'POST', `/api/versions/${c}/notes`, { body: form })
-    assert.deepEqual(await mineNow(), { approved: 297, changes: 1, out: 0, waiting: 2, finished: false })
+    assert.deepEqual(await mineNow(), { approved: 297, changes: 1, out: 0, skipped: 0, waiting: 2, finished: false })
     // Unchecking all keeps the change asked for.
     await counted(dave, 'POST', `/api/requests/${r.id}/all`, { json: { do: 'uncheck' } })
-    assert.deepEqual(await mineNow(), { approved: 0, changes: 1, out: 0, waiting: 299, finished: false })
+    assert.deepEqual(await mineNow(), { approved: 0, changes: 1, out: 0, skipped: 0, waiting: 299, finished: false })
     await counted(dave, 'POST', `/api/requests/${r.id}/all`, { json: { do: 'check' } })
     await dave.api('PUT', `/api/versions/${a}/decision`, { json: { verdict: null } })
     await dave.api('PUT', `/api/versions/${b}/decision`, { json: { verdict: null } })
@@ -397,13 +397,13 @@ test('a Sunday of 300 photos: checked to approve, all at once or one by one, the
     // Nobody has been told Dave finished: he hasn't sent his answers.
     assert.equal(outbox.filter((m) => /finished looking/.test(m.body)).length, 0)
 
-    // Sending: what's still unchecked is not approved, and the sender hears.
+    // Sending: what's still unchecked says it was never answered, which isn't a no, and the sender hears.
     outbox.length = 0
     const sentAnswers = await counted(dave, 'POST', `/api/requests/${r.id}/all`, { json: { do: 'send' } })
     assert.equal(sentAnswers.changed, 2)
     assert.equal(sentAnswers.finished, true)
-    assert.deepEqual(await mineNow(), { approved: 297, changes: 1, out: 2, waiting: 0, finished: true })
-    assert.match(outbox[0].body, /Pastor Dave Collins finished looking at “Sunday, December 7”: 297 approved, 2 not approved, 1 needs changes/)
+    assert.deepEqual(await mineNow(), { approved: 297, changes: 1, out: 0, skipped: 2, waiting: 0, finished: true })
+    assert.match(outbox[0].body, /Pastor Dave Collins finished looking at “Sunday, December 7”: 297 approved, 1 needs changes, 2 not answered/)
     // Sending again changes nothing.
     assert.equal((await dave.api('POST', `/api/requests/${r.id}/all`, { json: { do: 'send' } })).changed, 0)
     assert.equal((await dave.api('POST', `/api/requests/${r.id}/all`, { json: { do: 'tidy' } })).status, 400)
@@ -411,8 +411,8 @@ test('a Sunday of 300 photos: checked to approve, all at once or one by one, the
     const summary = (await counted(lead, 'GET', '/api/requests')).requests[0]
     assert.equal(summary.status, 'changes')
     assert.equal(summary.thumbs.length, 0)
-    assert.deepEqual(summary.reviewers.map((p) => [p.name, p.approved, p.changes, p.out, p.waiting]),
-      [['Pastor Dave Collins', 297, 1, 2, 0], ['Pastor Ruth Okafor', 0, 0, 0, 300]])
+    assert.deepEqual(summary.reviewers.map((p) => [p.name, p.approved, p.changes, p.out, p.skipped, p.waiting]),
+      [['Pastor Dave Collins', 297, 1, 0, 2, 0], ['Pastor Ruth Okafor', 0, 0, 0, 0, 300]])
 
     // Deleting all 300, with their files, still fits.
     assert.equal(env.FILES.keys().length, 300)
@@ -1037,7 +1037,7 @@ test('an iPhone’s Home Screen copy signs in once with its own link, and a note
   }
 })
 
-test('disapproving says why, shows as not approved, and goes if the reason is taken back', async () => {
+test('disapproving can say why, shows as not approved, and stays if the reason is taken back', async () => {
   const { env, done } = world({ outbox: [] })
   try {
     const lead = browser(env)
@@ -1084,9 +1084,9 @@ test('disapproving says why, shows as not approved, and goes if the reason is ta
     // An answer that isn't one of the two is read as a plain note, which leaves the answer alone.
     assert.equal((await say(ruth, versions[1], 'approved', 'Hm')).verdict, 'out')
 
-    // Taking the reason back takes the answer with it.
-    assert.equal((await dave.api('DELETE', `/api/notes/${no.note.id}`)).verdict, null)
-    assert.equal(await statusNow(), 'waiting')
+    // Taking the reason back leaves the no: it never needed one.
+    assert.equal((await dave.api('DELETE', `/api/notes/${no.note.id}`)).verdict, 'out')
+    assert.equal(await statusNow(), 'out')
   } finally {
     done()
   }
@@ -1128,10 +1128,79 @@ test('a review is finished only when the answers are sent, and taking back a lon
     await dave.api('PUT', `/api/versions/${versions[1]}/decision`, { json: { verdict: 'changes' } })
     assert.equal((await mineNow()).finished, true)
     assert.equal((await dave.api('DELETE', `/api/notes/${note.note.id}`)).verdict, null)
-    assert.deepEqual(await mineNow(), { approved: 1, changes: 0, out: 0, waiting: 1, finished: false })
+    assert.deepEqual(await mineNow(), { approved: 1, changes: 0, out: 0, skipped: 0, waiting: 1, finished: false })
     assert.equal(await statusNow(), 'waiting')
     assert.equal((await dave.api('POST', `/api/requests/${r.id}/all`, { json: { do: 'send' } })).finished, true)
-    assert.deepEqual(await mineNow(), { approved: 1, changes: 0, out: 1, waiting: 0, finished: true })
+    assert.deepEqual(await mineNow(), { approved: 1, changes: 0, out: 0, skipped: 1, waiting: 0, finished: true })
+  } finally {
+    done()
+  }
+})
+
+test('sent before the end: what had no answer says so, stays out of what’s approved, and can still be answered', async () => {
+  const { env, done } = world({ outbox: [] })
+  try {
+    // The live site's database is from before an answer said whether it was one: its Nos are kept as they were.
+    env.DB.batch([env.DB.prepare(`CREATE TABLE decisions (version_id TEXT NOT NULL, person_id TEXT NOT NULL,
+      verdict TEXT NOT NULL CHECK (verdict IN ('approved', 'changes', 'out')), at TEXT NOT NULL, PRIMARY KEY (version_id, person_id))`).bind(),
+    env.DB.prepare("INSERT INTO decisions VALUES ('old', 'someone', 'out', '2026-12-20T10:00:00.000Z')").bind()])
+    const lead = browser(env)
+    await lead.api('POST', '/api/setup', { json: { code: 'grace-2026', name: 'Sam Rivera', email: 'sam@example.org' } })
+    assert.deepEqual({ ...(await env.DB.prepare('SELECT verdict, skipped FROM decisions').bind().first()) }, { verdict: 'out', skipped: 0 })
+    const people = []
+    for (const name of ['Dave', 'Ruth']) {
+      const added = await lead.api('POST', '/api/people', { json: { name: `Pastor ${name}`, email: `${name.toLowerCase()}@example.org` } })
+      const invite = await lead.api('POST', `/api/people/${added.person.id}/link`, { json: {} })
+      people.push({ id: added.person.id, ...(await signInWith(env, invite.url)) })
+    }
+    const [{ b: dave, id: daveId }, { b: ruth }] = people
+    const r = await lead.api('POST', '/api/requests', { json: { title: 'Sunday' } })
+    const v = []
+    for (const name of ['a.jpg', 'b.jpg', 'c.jpg']) {
+      const up = await lead.api('POST', `/api/requests/${r.id}/uploads`, { json: { name, type: 'image/jpeg', size: 4, kind: 'photo' } })
+      const part = await lead.api('PUT', `/api/uploads/${up.id}/part/1`, { body: new Uint8Array([1, 2, 3, 4]), headers: { 'Content-Type': 'application/octet-stream' } })
+      v.push((await lead.api('POST', `/api/uploads/${up.id}/done`, { json: { parts: [part] } })).versionId)
+    }
+    await lead.api('POST', `/api/requests/${r.id}/send`, { json: {} })
+    const answer = (b, version, verdict) => b.api('PUT', `/api/versions/${version}/decision`, { json: { verdict } })
+    const send = (b) => b.api('POST', `/api/requests/${r.id}/all`, { json: { do: 'send' } })
+    const listed = async () => (await lead.api('GET', '/api/requests')).requests[0]
+    const seen = async (b, version) => (await b.api('GET', `/api/requests/${r.id}`)).items.find((i) => i.current.id === version).current.decisions
+
+    // Dave says yes to one and no to another, and sends. The third is neither, for him and for the team.
+    await answer(dave, v[0], 'approved')
+    await answer(dave, v[1], 'out')
+    assert.equal((await send(dave)).finished, true)
+    for (const b of [dave, lead]) {
+      assert.deepEqual((await seen(b, v[1])).map((d) => [d.verdict, d.skipped]), [['out', undefined]])
+      assert.deepEqual((await seen(b, v[2])).map((d) => [d.by, d.skipped]), [[daveId, true]])
+    }
+    // He isn't being waited for any more; the review waits on Ruth, and not for him.
+    const his = (await listed()).reviewers.find((p) => p.id === daveId)
+    assert.deepEqual([his.approved, his.out, his.skipped, his.waiting, his.finished], [1, 1, 1, 0, true])
+    assert.equal((await listed()).status, 'waiting')
+
+    // It isn't given out with what's approved, even once Ruth has approved it.
+    for (const version of v) await answer(ruth, version, 'approved')
+    const key = 'k'.repeat(43)
+    assert.equal((await lead.api('POST', `/api/requests/${r.id}/share`, { json: { key } })).status, 200)
+    await send(ruth)
+    assert.equal((await listed()).status, 'approved')
+    const given = async () => (await browser(env).api('GET', `/api/shared/${key}`)).items.map((i) => i.current.name)
+    assert.deepEqual(await given(), ['a.jpg'])
+    // An answer to it later is an answer like any other, and he's still finished.
+    assert.equal((await answer(dave, v[2], 'approved')).finished, true)
+    assert.deepEqual((await seen(lead, v[2])).map((d) => [d.verdict, d.skipped]), [['approved', undefined], ['approved', undefined]])
+    assert.deepEqual(await given(), ['a.jpg', 'c.jpg'])
+
+    // Nothing left to go out, and not all of it for a no: the review says it wasn't answered.
+    await answer(dave, v[0], 'out')
+    await answer(dave, v[2], null)
+    assert.equal((await listed()).status, 'waiting')
+    await send(dave)
+    assert.equal((await listed()).status, 'skipped')
+    await answer(dave, v[2], 'out')
+    assert.equal((await listed()).status, 'out')
   } finally {
     done()
   }
@@ -2195,6 +2264,10 @@ test('Cutalong hears what was said about the clips it made, and nothing else', a
     }
     assert.equal((await say(one.versionId, 'approved')).status, 200)
     assert.equal((await say(two.versionId, 'out', 'Nobody outside the room needs this')).status, 200)
+    // Sent without an answer to the third: that's no word on it either way, and the Clips page says as much.
+    await pastor.api('POST', `/api/requests/${s.requestId}/all`, { json: { do: 'send' } })
+    assert.deepEqual((await sermons())[0].clips.map((c) => [c.name, c.answer]).sort(),
+      [['Fear is a liar.mp4', 'fine'], ['Not looked at.mp4', 'skipped'], ['The offering.mp4', 'out']])
     const { clips } = await mac.api('GET', '/api/computer/answers')
     const plain = Object.fromEntries(clips.map((c) => [c.name, [c.item, c.sermon, c.approved, c.changes, c.out, c.why]]))
     assert.deepEqual(plain, {

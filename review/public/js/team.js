@@ -126,19 +126,21 @@ export async function tellDialog(app, results, title) {
 
 // ---------- One review ----------
 
-// Where an item stands across everyone asked: someone didn't approve it, someone wants changes, everyone
-// approved it, some approved it and the rest haven't answered, or nobody has answered yet.
+// Where an item stands across everyone asked: someone didn't approve it, someone wants changes, someone sent their
+// answers without one for it, everyone approved it, some approved it and the rest haven't answered, or nobody has
+// answered yet.
 export function standing(item, reviewers) {
   const said = item.current.decisions
-  if (said.some((d) => d.verdict === 'out')) return 'out'
+  if (said.some((d) => d.verdict === 'out' && !d.skipped)) return 'out'
   if (said.some((d) => d.verdict === 'changes')) return 'changes'
+  if (said.some((d) => d.skipped)) return 'skipped'
   if (reviewers.length && reviewers.every((p) => said.some((d) => d.by === p.id && d.verdict === 'approved'))) return 'fine'
   if (said.some((d) => d.verdict === 'approved')) return 'some'
   return 'waiting'
 }
 
 // The words over a review's photos. Partly approved is still waiting on someone.
-const SHOWS = [['all', 'All'], ['fine', 'Approved'], ['waiting', 'Waiting'], ['changes', 'Changes'], ['out', 'No']]
+const SHOWS = [['all', 'All'], ['fine', 'Approved'], ['waiting', 'Waiting'], ['changes', 'Changes'], ['out', 'No'], ['skipped', 'Not answered']]
 const groupOf = (item, reviewers) => {
   const is = standing(item, reviewers)
   return is === 'some' ? 'waiting' : is
@@ -151,8 +153,8 @@ const askedFor = (query) => {
 // Who has said what about one, for its sign: "Approved by everyone", "Changes asked for by Ruth".
 function saidWords(item, reviewers) {
   const is = standing(item, reviewers)
-  const by = (verdict) => listWords(item.current.decisions.filter((d) => d.verdict === verdict).map((d) => reviewers.find((p) => p.id === d.by)?.name || 'someone no longer asked'))
-  return { fine: 'Approved by everyone', some: `Approved by ${by('approved')}`, changes: `Changes asked for by ${by('changes')}`, out: `Not approved by ${by('out')}`, waiting: 'Nobody has answered yet' }[is]
+  const by = (verdict) => listWords(item.current.decisions.filter((d) => (d.skipped ? 'skipped' : d.verdict) === verdict).map((d) => reviewers.find((p) => p.id === d.by)?.name || 'someone no longer asked'))
+  return { fine: 'Approved by everyone', some: `Approved by ${by('approved')}`, changes: `Changes asked for by ${by('changes')}`, out: `Not approved by ${by('out')}`, skipped: `Not answered by ${by('skipped')}`, waiting: 'Nobody has answered yet' }[is]
 }
 
 // Saves the originals: into a folder the person picks where the browser can (Chrome and Edge on a computer),
@@ -1366,7 +1368,7 @@ export async function teamRequest(app, id) {
   const body = h('div', { class: 'stack-lg review-body' })
 
   const groupsOf = () => {
-    const groups = { all: data.items, fine: [], waiting: [], changes: [], out: [] }
+    const groups = { all: data.items, fine: [], waiting: [], changes: [], out: [], skipped: [] }
     for (const item of data.items) groups[groupOf(item, data.reviewers)].push(item)
     return groups
   }
@@ -1747,7 +1749,7 @@ function onePanel(data, item, tall = 0.72) {
     fill(said, data.reviewers.map((p) => {
       const d = v.decisions.find((x) => x.by === p.id)
       const mine = notes.filter((n) => n.by.id === p.id)
-      return [row(p, d ? sign(words[d.verdict][0], words[d.verdict][1]) : h('span', { class: 'muted' }, 'Not yet')), mine.map(quote)]
+      return [row(p, d && !d.skipped ? sign(...words[d.verdict]) : h('span', { class: 'muted' }, d ? 'Not answered' : 'Not yet')), mine.map(quote)]
     }), others.map((p) => [row(p), notes.filter((n) => n.by.id === p.id).map(quote)]))
   }
   function light(noteId) {

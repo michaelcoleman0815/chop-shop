@@ -340,8 +340,8 @@ export function cover(versionIds = [], tall = false, { shape: ratio = 0, little 
 }
 
 // Where one photo or clip stands, as a small round sign on its corner: approved, approved by some of the people asked,
-// a change asked for, or turned down. A blue dot while nobody has answered.
-const SIGNS = { fine: ['yes', 'check'], some: ['part', 'check'], changes: ['wants', 'message'], out: ['no', 'x'] }
+// a change asked for, turned down, or left without an answer when the answers were sent. A blue dot while nobody has answered.
+const SIGNS = { fine: ['yes', 'check'], some: ['part', 'check'], changes: ['wants', 'message'], out: ['no', 'x'], skipped: ['none', 'minus'] }
 export function sign(state, words = '') {
   const said = words ? h('span', { class: 'visually-hidden' }, words) : null
   if (!SIGNS[state]) return h('span', { class: 'sign wait', title: words || null }, said)

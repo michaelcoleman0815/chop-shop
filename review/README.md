@@ -21,9 +21,10 @@ out, and approve them.
   An answer goes on to the next one, and it's saved as it's given, so a pastor can stop and carry on later from any
   phone. The count in the corner ("4 of 28") shows all of them small, to jump to one. The last answer finishes it; from
   there, or from the small ones, a pastor can change any of them.
-- **Change** asks what should change, and **No** asks why it shouldn't go out, which they can leave blank. For either, a
+- **Change** asks what should change. **No** is saved as it's pressed, then asks why, which they can leave blank. For either, a
   pastor can type, record a voice note, and tap the photo (or a paused video) to show the spot. The media team sees it as **No**
-  with the reason if there is one, and a review with nothing left to post says **Not approved** too.
+  with the reason if there is one, and a review with nothing left to post says **Not approved** too. A pastor who stops
+  early can **Send now**: what they never answered stays out of what's approved and says **Not answered**, not No.
 - **Folders** keeps the links to the team's own folders in one place: raw footage, raw photos, the approved and the
   edited ones, in Google Drive or anywhere else with a link. Everyone signed in can open them, copy one, or **Send all
   the links** in one message; the media team adds and changes them. The page keeps only the links. Who can open a folder
@@ -37,7 +38,7 @@ out, and approve them.
 - **Approved photos file themselves in Google Drive**, once it's connected (below): when the last pastor sends their
   answers, the page makes a folder named after the review and copies the originals everyone approved into it.
 - **The media team** sees every answer and note, with pins on the picture where the pastors pointed, and can show just
-  the photos that are approved by everyone asked, not approved, need changes, or haven't been answered. **Download these** saves the
+  the photos that are approved by everyone asked, need changes, not approved, never answered, or still waiting. **Download these** saves the
   originals of what's showing into a folder (in Chrome or Edge; other browsers download them one by one). A fixed
   version goes back to the pastors for one more look.
 

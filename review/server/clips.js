@@ -190,7 +190,7 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
   const OF_SERMON = '(r.id = j.request_id OR r.sermon_id = j.id)'
 
   // What everyone asked has said about one, as the review's own page has it.
-  const answer = (said, asked) => said.includes('out') ? 'out' : said.includes('changes') ? 'changes'
+  const answer = (said, asked) => said.includes('out') ? 'out' : said.includes('changes') ? 'changes' : said.includes('skipped') ? 'skipped'
     : asked && said.length >= asked ? 'fine' : said.length ? 'some' : 'waiting'
   // What was last asked about one, and whether what it made is the version there now, so it can be undone.
   const shapeAsk = (a, current) => ({
@@ -234,7 +234,7 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
         WHERE j.status != 'done' OR EXISTS (SELECT 1 FROM requests r JOIN items i ON i.request_id = r.id WHERE ${OF_SERMON}) ORDER BY j.created_at DESC LIMIT 60`],
       [COMPUTERS],
       [`SELECT j.id AS sermon, r.id AS review, r.sent_at, r.created_at AS review_at, i.id, i.position, i.from_sec, v.id AS version, v.name, v.duration,
-          (SELECT GROUP_CONCAT(d.verdict) FROM decisions d JOIN reviewers rv ON rv.request_id = r.id AND rv.person_id = d.person_id WHERE d.version_id = v.id) AS said,
+          (SELECT GROUP_CONCAT(CASE WHEN d.skipped THEN 'skipped' ELSE d.verdict END) FROM decisions d JOIN reviewers rv ON rv.request_id = r.id AND rv.person_id = d.person_id WHERE d.version_id = v.id) AS said,
           (SELECT COUNT(*) FROM reviewers rv JOIN people p ON p.id = rv.person_id AND p.removed_at IS NULL WHERE rv.request_id = r.id) AS asked,
           ${CHANGEABLE} AS can_ask,
           (SELECT json_object('id', a.id, 'text', a.text, 'status', a.status, 'percent', a.percent, 'reply', a.reply, 'made_version_id', a.made_version_id, 'seen_at', a.seen_at)
@@ -540,14 +540,15 @@ export function clipRoutes(route, { body, bytes, files, serve, guessesLeft, wron
   }, 'computer')
 
   // What the pastors said about clips Cutalong made, for it to learn from: the answers, and what was typed with them,
-  // with nobody's name. Only its own cuts (a fixed one somebody sent later says nothing about the pick). A Cutalong that
-  // makes whole sermons asks for what was said about those as well; an older one would take them for clips.
+  // with nobody's name. Only its own cuts (a fixed one somebody sent later says nothing about the pick, and neither does
+  // one left without an answer). A Cutalong that makes whole sermons asks for what was said about those as well; an
+  // older one would take them for clips.
   route('GET', '/api/computer/answers', async ({ url, db }) => {
     const made = `versions v JOIN items i ON i.id = v.item_id JOIN requests r ON r.id = i.request_id
       WHERE v.uploaded_by LIKE 'computer:%'${url.searchParams.get('whole') ? '' : ` AND i.position != ${WHOLE_PLACE}`}`
     const [clips, notes] = (await db.batch([
       [`SELECT i.id AS item, i.position, COALESCE((SELECT j.title FROM clip_jobs j WHERE j.id = r.sermon_id), r.title) AS sermon, v.name, v.duration, MAX(d.at) AS at, SUM(d.verdict = 'approved') AS approved, SUM(d.verdict = 'changes') AS changes, SUM(d.verdict = 'out') AS out
-        FROM decisions d JOIN ${made} AND v.id = d.version_id GROUP BY v.id ORDER BY at DESC LIMIT ${MOST_ANSWERS}`],
+        FROM decisions d JOIN ${made} AND v.id = d.version_id AND d.skipped = 0 GROUP BY v.id ORDER BY at DESC LIMIT ${MOST_ANSWERS}`],
       [`SELECT i.id AS item, n.text, d.verdict FROM notes n JOIN decisions d ON d.version_id = n.version_id AND d.person_id = n.person_id JOIN ${made} AND v.id = n.version_id AND n.text != ''
         ORDER BY n.created_at DESC LIMIT ${MOST_ANSWERS * 2}`]
     ])).map((r) => r.results || [])

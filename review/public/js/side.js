@@ -16,6 +16,7 @@ export function stands(r) {
   if (!r.sentAt) return { words: 'Not sent yet' }
   if (r.status === 'approved') return { is: 'fine', sign: 'check', words: 'Approved' }
   if (r.status === 'out') return { is: 'out', sign: 'x', words: 'Not approved' }
+  if (r.status === 'skipped') return { is: 'skipped', sign: 'minus', words: 'Not answered' }
   const changes = r.reviewers.reduce((n, p) => n + p.changes, 0)
   if (changes) return { is: 'changes', sign: 'message', words: plural(changes, 'change') }
   const waiting = r.reviewers.filter((p) => p.waiting || !hasSent(p))

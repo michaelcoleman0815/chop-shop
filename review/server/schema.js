@@ -109,12 +109,14 @@ export const SCHEMA = [
     tries INTEGER NOT NULL DEFAULT 0,
     at TEXT NOT NULL
   )`,
-  // Approved, needs changes, or not approved (someone said why, or a photo left unchecked when they sent their answers).
+  // Approved, needs changes, or not approved. `skipped`: nobody said no, it just had no answer when they sent theirs. It
+  // stays out of what's approved like any other `out`, and is shown as not answered.
   `CREATE TABLE IF NOT EXISTS decisions (
     version_id TEXT NOT NULL,
     person_id TEXT NOT NULL,
     verdict TEXT NOT NULL CHECK (verdict IN ('approved', 'changes', 'out')),
     at TEXT NOT NULL,
+    skipped INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (version_id, person_id)
   )`,
   // What someone said: typed, spoken, or both, and where (x and y are 0 to 1 across the picture, t is seconds).
