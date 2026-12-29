@@ -292,7 +292,13 @@ export function onPictureCuts(words: TranscriptWord[], cuts: readonly number[], 
       // than hanging into the next shot ("healed." over the pastor's face on the owner's church reel, 13 December 2026).
       let k = out.length - 1
       while (k >= 0 && out[k].startSec >= at) k--
-      if (k >= 0 && out[k].endSec <= at) out[k] = { ...out[k], until: Math.min(out[k].until ?? Infinity, at) }
+      // Its own end may be the cut itself, half a frame past the new shot's first.
+      if (k >= 0 && out[k].endSec <= at + 1 / fps)
+        out[k] = {
+          ...out[k],
+          endSec: Math.min(out[k].endSec, at),
+          ...((out[k].until ?? Infinity) > at ? { until: at, cutAfter: true } : {})
+        }
       continue
     }
     out[i] = { ...out[i], startSec: at }
@@ -435,8 +441,10 @@ function cuesOf(groups: TranscriptWord[][]): SubtitleCue[] {
         : next.startSec - word.endSec <= CAPTION_JOIN_SEC
           ? next.startSec
           : word.endSec + CAPTION_HOLD_SEC
-      // Never on into a card or a beat without captions.
-      const end = Math.min(held, Math.max(word.until ?? Infinity, word.endSec))
+      // Never on into a card or a beat without captions. A cut in the middle of a phrase is neither: "this is my
+      // last" went out at the cut and came back for "sunrise." a fifth of a second later (a sermon clip, 28 December 2026).
+      const until = word.cutAfter && i < group.length - 1 ? Infinity : (word.until ?? Infinity)
+      const end = Math.min(held, Math.max(until, word.endSec))
       const start = Math.max(word.startSec, free)
       free = Math.max(end, start + LEAST_CUE_SEC)
       cues.push({ start, end: free, words: group, active: i })
@@ -533,6 +541,10 @@ export function landedGroups<T extends TranscriptWord>(words: T[], perGroup: num
  * "twitch-" and said 'gamers"' (9 December 2026). With `stops` those go and the comma and full stop stay.
  */
 export function bareGroups(groups: TranscriptWord[][], stops = false): TranscriptWord[][] {
+  // What someone said, begun after a comma: with its quote mark off, its capital stands in the middle of the line
+  // ('I said, "The next report'). Only a word that is never a name.
+  const all = groups.flat()
+  const midLine = new Set(all.filter((w, i) => i > 0 && /,$/.test(all[i - 1].text.trim()) && OPENS_QUOTE.test(w.text.trim())))
   const bare = (text: string, last: boolean, quoted: boolean): string => {
     const own = (quoted ? text : text.replace(/["“”]/g, '')).replace(/[-–—]+$/, '')
     if (stops) return own || text
@@ -541,9 +553,17 @@ export function bareGroups(groups: TranscriptWord[][], stops = false): Transcrip
   }
   return groups.map((g) => {
     const marks = g.reduce((n, w) => n + (w.text.match(/["“”]/g)?.length ?? 0), 0)
-    return g.map((w, i) => ({ ...w, text: bare(w.text, i === g.length - 1, marks > 0 && marks % 2 === 0) }))
+    return g.map((w, i) => {
+      const quoted = marks > 0 && marks % 2 === 0
+      const text = bare(w.text, i === g.length - 1, quoted)
+      return { ...w, text: !quoted && midLine.has(w) ? text.toLowerCase() : text }
+    })
   })
 }
+
+/** A quote's first word that is never a name, its mark still on it. */
+const OPENS_QUOTE =
+  /^["“](The|A|An|This|That|These|Those|There|What|Where|When|Why|How|Who|You|You're|We|We're|He|She|It|It's|They|If|Do|Don't|Did|Are|Is|My|Your|No|Yes|Well|So|And|But|Not)[,.!?]?$/
 
 /** Whether a cue is set as a landed line: big, in the key face, its key words on their own line. */
 export function landsLine(cue: SubtitleCue, style: Pick<CaptionStyle, 'keyFont'>): boolean {

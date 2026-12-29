@@ -80,6 +80,7 @@ import {
   type Source,
   type Treatment
 } from '../../../../shared/edit'
+import { plainCut } from '../../../../shared/stage/plain'
 import { assetSizes } from '../../../../shared/fx/masks'
 import type { Rect } from '../../../../shared/stream/layout'
 import { anchorOf, CAM_RIM, fillsAsIs, grownBox, ownCamera } from '../../../../shared/edit/player-cam'
@@ -168,7 +169,7 @@ const PREVIEW_MOMENTS = 15
  */
 export function Editor({ app }: { app: Cutalong }): JSX.Element {
   const doc = app.doc as EditDoc
-  const cut = currentCut(doc)
+  const cut = plainCut(currentCut(doc))
   const version = currentVersion(doc)
   const resolved = useMemo(() => resolveCut(cut, doc.words, doc.sources), [cut, doc.words, doc.sources])
   const deckA = useRef<HTMLVideoElement>(null)
@@ -577,7 +578,7 @@ function Preview({
 }): JSX.Element {
   const well = useRef<HTMLDivElement>(null)
   const [box, setBox] = useState({ w: 0, h: 0 })
-  const cut = currentCut(doc)
+  const cut = plainCut(currentCut(doc))
   // The mixer (mix-graph): the voice, the music and each track through their strips.
   const mixer = useMixGraph(cut, resolved.durationSec, time, playing)
   useEffect(() => {
@@ -1252,7 +1253,7 @@ function Deck({
   frameAspect: number
   theme: MotionTheme
 }): JSX.Element {
-  const cut = currentCut(doc)
+  const cut = plainCut(currentCut(doc))
   const piece = view.piece !== null ? resolved.pieces[view.piece] : undefined
   const rb = piece ? resolved.beats.find((b) => b.id === piece.beat) : undefined
   // Its cutaways with their slow zooms, as the export has them (edit/cutaway-camera): about the middle here, where the

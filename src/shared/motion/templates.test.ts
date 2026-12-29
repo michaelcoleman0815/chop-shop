@@ -1363,6 +1363,26 @@ describe('boards, steps, clouds, cards: what ranking and career videos show', ()
     }
   })
 
+  it('has a sermon card on the chest whole from the first frame, words and all, with the captions waiting', () => {
+    const scene = sceneOf(docWith('vertical', [{ op: 'motion-add', kind: 'banner', style: 'card', place: 'chest', from: 'start', to: '2.5s', text: ['A dying man joined our duck hunt'] }]))
+    // Dark letters on the white plate, as many on the first frame as a second in.
+    const count = (t: number): [number, number] => {
+      const f = draw(scene, t)
+      let [white, dark] = [0, 0]
+      for (let y = 1000; y < 1300; y += 3)
+        for (let x = 60; x < 1020; x += 3) {
+          const [r, g, b, alpha] = f.at(x, y)
+          if (alpha > 200 && r > 240 && g > 240 && b > 240) white++
+          if (alpha > 200 && r < 60 && g < 60 && b < 60) dark++
+        }
+      return [white, dark]
+    }
+    const [opening, later] = [count(0), count(1)]
+    expect(opening[1]).toBeGreaterThan(200)
+    expect(opening).toEqual(later)
+    expect(scene.items.find((i) => i.kind === 'banner')?.covers).toBe('card')
+  })
+
   it('widens a card lower third as each word of the role is said', () => {
     const said = 'Hello my name is Ali I am a doctor turned entrepreneur and author and I make videos'
     const doc = docWith('wide', [{ op: 'motion-add', kind: 'lower-third', style: 'card', from: 'w1', to: '9s', text: ['Ali Abdaal', 'Doctor-turned entrepreneur & author'] }], said)

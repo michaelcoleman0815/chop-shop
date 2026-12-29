@@ -77,6 +77,8 @@ import { factsOf, momentSpan } from '../shared/clipping/testing'
 import { EMPTY_BRAND } from '../shared/brand'
 import { currentCut, resolveCut } from '../shared/edit'
 import { overlapWith, sentencesOf } from '../shared/clipping'
+import type { VisionSample } from './track'
+import type { ClipKind } from './key-words'
 import { NO_FACE_FINDER, thisComputer } from '../shared/platform'
 
 const PATHS: Record<string, Planted> = {
@@ -192,11 +194,7 @@ describe('clipping a long recording, start to finish', () => {
     // A brand that waits to be asked leaves the captions as a short's own: a service's clips wear the sermon look.
     const off = await findClips(req, tools({ brand: async () => ({ ...brand, autoApply: false }) }), quiet)
     if (!off.ok) throw new Error(off.message)
-    // In turn, so no two in a row look alike: the square, one heavy word on film, the key words in yellow, wide
-    // capitals, the quiet captions under a card, one italic word in black and white.
-    expect(off.clips.map((c) => currentCut(c.doc).captions.preset)).toEqual(
-      ['sermon-box', 'film-word', 'sermon', 'wide-caps', 'sermon-quiet', 'whisper'].slice(0, off.clips.length)
-    )
+    expect([...new Set(off.clips.map((c) => currentCut(c.doc).captions.preset))]).toEqual(['sermon'])
     for (const c of off.clips) expect(currentCut(c.doc).captions.on).toBe(true)
     expect(off.reply.chips).toContain('Captions on')
   })
@@ -221,12 +219,45 @@ describe('clipping a long recording, start to finish', () => {
     expect(r.clips.length).toBeGreaterThan(0)
     for (const c of r.clips) {
       const cut = currentCut(c.doc)
-      // The first clip of a set takes the first look, the square under its hook.
-      expect(cut.captions.preset).toBe('sermon-box')
+      expect(cut.captions.preset).toBe('sermon')
       expect(cut.captions.keys).toEqual([c.doc.words[0].id, c.doc.words[2].id])
-      expect(cut.box).toEqual({ aspect: 1, top: 0.19 })
-      expect(cut.motion.map((m) => [m.kind, m.style, m.text[0]])).toEqual([['banner', 'title', 'Grace Found Her First']])
+      expect(cut.motion.map((m) => [m.kind, m.style, m.text[0]])).toEqual([['banner', 'card', 'Grace Found Her First']])
     }
+  })
+
+  it('mixes the stage looks over the set, and asks for a word in every phrase of each', async () => {
+    const timeline = factsOf(SERVICE).timeline
+    const spans = [momentSpan(timeline, SERVICE.moments[0]), momentSpan(timeline, SERVICE.moments[1])]
+    const face = async (_p: string, _s: number, sec: number): Promise<VisionSample[]> =>
+      Array.from({ length: Math.ceil(sec * 2) }, (_, i) => ({ t: i / 2, faces: [{ x: 0.45, y: 0.2, w: 0.08, h: 0.14, conf: 0.9 }] })) as unknown as VisionSample[]
+    let kinds: ClipKind[] | undefined
+    const make = async (page?: ClippingTools['page']): Promise<(string | undefined)[]> => {
+      const r = await findClips(
+        { paths: ['/rec/Sunday service.mp4'], ask: '' },
+        tools({
+          engine: async () => ({ by: 'claude', model: MODEL }),
+          suggest: async () => spans.map((s, i) => ({ ...s, title: `Grace ${i}`, hook: '', reason: '', score: 90 - i })),
+          faces: face,
+          page,
+          keyWords: async (clips, k) => {
+            kinds = k
+            return { keys: clips.map(() => []), hooks: clips.map(() => 'Grace Found Her'), opens: clips.map(() => 0) }
+          }
+        }),
+        quiet
+      )
+      if (!r.ok) throw new Error(r.message)
+      return r.clips.map((c) => currentCut(c.doc).stage?.style)
+    }
+    expect(await make(async () => ({ busy: false, bars: [] }))).toEqual(['wall', 'duet'])
+    expect(kinds).toEqual(['page', 'page'])
+    // A verse behind the first one's head sends the big word to the other.
+    let n = 0
+    expect(await make(async () => ({ busy: n++ === 0, bars: [] }))).toEqual(['duet', 'wall'])
+    // A computer that cannot cut them out, or cannot read the picture, makes the plain ones.
+    expect(await make()).toEqual([undefined, undefined])
+    expect(await make(async () => Promise.reject(new Error('no')))).toEqual([undefined, undefined])
+    expect(kinds).toEqual(['talk', 'talk'])
   })
 
   it('opens each clip on the line Claude chose, past the filler, never short of a clip', async () => {
@@ -251,7 +282,7 @@ describe('clipping a long recording, start to finish', () => {
     const second = words.findIndex((t, i) => i > 0 && /[.!?]$/.test(words[i - 1]))
     const doc = r.clips[0].doc
     // Opened on the chosen sentence, or kept whole where that would leave too little.
-    const cap = (t: string): string => t.replace(/\p{Ll}/u, (c) => c.toUpperCase())
+    const cap = (t: string): string => t.replace(/^\P{L}*\p{Ll}/u, (c) => c.toUpperCase())
     expect([cap(words[second]), words[0]]).toContain(doc.words[0].text)
     if (doc.words[0].text === cap(words[second])) expect(r.clips[0].startSec).toBeGreaterThan(span.startSec)
   })
@@ -309,6 +340,32 @@ describe('clipping a long recording, start to finish', () => {
     expect(many.notes.join(' ')).not.toMatch(/behind the congregation/)
   })
 
+  it('takes a moment said under a verse on the screen only where too few have a clear wall', async () => {
+    const timeline = factsOf(SERVICE).timeline
+    const spans = SERVICE.moments.slice(0, 3).map((m) => momentSpan(timeline, m))
+    const make = async (count: number, picks: number, under: number): Promise<{ titles: string[]; notes: string }> => {
+      const r = await findClips(
+        { paths: ['/rec/Sunday service.mp4'], ask: 'clips', asked: { said: 'clips', count, length: null, funny: false, topic: null, single: false, profile: null } },
+        tools({
+          engine: async () => ({ by: 'claude', model: MODEL }),
+          suggest: async () => spans.slice(0, picks).map((s, i) => ({ ...s, title: `M${i}`, hook: '', reason: '', score: 90 - i })),
+          faces: async (_p, _s, sec) => Array.from({ length: Math.ceil(sec * 2) }, (_, i) => ({ t: i / 2, faces: [{ x: 0.45, y: 0.2, w: 0.08, h: 0.15 }] })),
+          // The first of them has the verse up.
+          page: async (_p, start) => (Math.abs(start - spans[0].startSec) < 2 ? { busy: true, under, bars: [] } : { busy: false, bars: [] })
+        }),
+        quiet
+      )
+      if (!r.ok) throw new Error(r.message)
+      return { titles: r.clips.map((c) => c.title), notes: r.notes.join(' ') }
+    }
+    const two = await make(2, 3, 0.6)
+    expect(two.titles).toEqual(['M1', 'M2'])
+    expect(two.notes).toMatch(/left out a moment said under a verse on the screen/)
+    // Up for a line or two of it, or needed to make up the set, it stays.
+    expect((await make(2, 3, 0.2)).titles).toEqual(['M0', 'M1'])
+    expect(await make(3, 3, 0.6)).toMatchObject({ titles: ['M0', 'M1', 'M2'], notes: expect.not.stringMatching(/verse/) })
+  })
+
   it('makes every clip in the chat’s brand, without what its never list rules out', async () => {
     const r = await findClips({ paths: ['/rec/Sunday service.mp4'], ask: '' }, tools(), quiet)
     if (!r.ok) throw new Error(r.message)
@@ -364,23 +421,18 @@ describe('clipping a long recording, start to finish', () => {
     expect(over.ok && over.clips.length).toBeGreaterThan(0)
   })
 
-  it('lays a soft bed under each of a service’s clips, a different pad each, and none under a podcast’s', async () => {
+  it('lays no music of its own making under anybody’s clips', async () => {
     const made: number[] = []
     const pad = async (n: number) => {
       made.push(n)
       return { path: `/pads/pad-${n}.wav`, durationSec: 120, lufs: -16.7 }
     }
-    const service = await findClips({ paths: ['/rec/Sunday service.mp4'], ask: '' }, tools({ pad }), quiet)
-    if (!service.ok) throw new Error(service.message)
-    expect(service.clips.length).toBeGreaterThan(0)
-    service.clips.forEach((c, k) => {
-      const music = currentCut(c.doc).music
-      expect(music).toMatchObject({ path: `/pads/pad-${k}.wav`, levelDb: -13, duckDb: 5, lufs: -16.7 })
-    })
-    made.length = 0
-    const podcast = await findClips({ paths: ['/rec/Long Table 41.mp4'], ask: '' }, tools({ pad }), quiet)
-    if (!podcast.ok) throw new Error(podcast.message)
-    for (const c of podcast.clips) expect(currentCut(c.doc).music ?? null).toBeNull()
+    for (const path of ['/rec/Sunday service.mp4', '/rec/Long Table 41.mp4']) {
+      const r = await findClips({ paths: [path], ask: '' }, tools({ pad }), quiet)
+      if (!r.ok) throw new Error(r.message)
+      expect(r.clips.length).toBeGreaterThan(0)
+      for (const c of r.clips) expect(currentCut(c.doc).music ?? null).toBeNull()
+    }
     expect(made).toEqual([])
   })
 
@@ -571,6 +623,39 @@ describe('the clips Claude picks', () => {
       expect(facts.words.some((w) => w.endSec === c.endSec)).toBe(true)
     }
     expect(lineAt(lines[0])).toBeGreaterThan(0)
+  })
+
+  /** One pick in the service: the first story, ending on the last sentence that leaves it this long at the most. */
+  const landing = async (seconds: number, score: number): Promise<{ clips: { startSec: number; endSec: number }[]; end: number }> => {
+    const facts = factsOf(SERVICE)
+    const { startSec } = momentSpan(facts.timeline, SERVICE.moments[0])
+    const end = sentencesOf(facts.words).filter((s) => s.endSec <= startSec + seconds).pop()!.endSec
+    fake.key = 'sk-ant-test'
+    fake.parse = () => ({ stop_reason: 'end_turn', parsed_output: { clips: [{ startSec, endSec: end, title: 'Lands', hook: '', reason: '', score }] } })
+    const r = await findClips({ paths: ['/rec/Sunday service.mp4'], ask: '' }, tools({ engine: chooseEngine }), quiet)
+    if (!r.ok) throw new Error(r.message)
+    return { clips: r.clips, end }
+  }
+
+  it('makes only the strong ones of a sermon, however few that leaves', async () => {
+    expect((await landing(45, 69)).clips).toHaveLength(0)
+    expect((await landing(45, 70)).clips).toHaveLength(1)
+  })
+
+  it('ends a sermon’s clip on the line it lands on, rather than running on to make half a minute', async () => {
+    const { clips, end } = await landing(27, 90)
+    expect(clips[0].endSec).toBeCloseTo(end, 2)
+    expect(clips[0].endSec - clips[0].startSec).toBeLessThan(30)
+    expect(clips[0].endSec - clips[0].startSec).toBeGreaterThanOrEqual(20)
+  })
+
+  it('tells Claude the church’s own rules for its clips, and how long one may run', async () => {
+    await landing(45, 90)
+    const prompt = lastPrompt()
+    for (const rule of [/Standalone\./, /75 to 150 spoken words/, /No warm-up/, /ends on the landing, the punchline or the declaration/, /Teaching only\./, /politics/, /never a target/])
+      expect(prompt).toMatch(rule)
+    expect(prompt).toMatch(/between 30 and 60 seconds/)
+    expect(prompt).toMatch(/up to 100 seconds/)
   })
 
   /**

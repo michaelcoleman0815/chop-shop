@@ -136,8 +136,11 @@ export function exportCues(
   cues: Cue[]
   burned: boolean
 } {
-  if (drawsCaptions(input.cut.captions)) return { cues: drawnCues(input.scene), burned: true }
-  const burned = input.pass.cut.captions.on
+  // A page of the picture's own has its words set round the speaker, small and large and behind them (shared/stage): the
+  // file has them as they are said.
+  const page = !!input.cut.stage
+  if (!page && drawsCaptions(input.cut.captions)) return { cues: drawnCues(input.scene), burned: true }
+  const burned = !page && input.pass.cut.captions.on
   const from = burned ? input.pass : { cut: input.cut, resolved: input.resolved }
   // The words as burned in, the ones the speaker leans on marked, so the groups are the burned ones.
   const said = shownWords(from.resolved.words, from.cut.captions, input.resolved.words)
@@ -148,7 +151,7 @@ export function exportCues(
   const words =
     burned && first ? onPictureCuts(said, pictureCuts(input.cut, input.resolved, sources), frameRate(first.fps)) : said
   const style = captionStyleFor(from.cut.captions, input.width, null, input.height)
-  return { cues: subtitleCues(words, style), burned }
+  return { cues: subtitleCues(words, style), burned: burned || page }
 }
 
 /** The request for Claude: what kind of video, the brand, the chapters and the words as they play. */

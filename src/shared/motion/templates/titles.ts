@@ -346,7 +346,7 @@ function banner(ctx0: BuildContext): Layer[] {
         ? frame.height * 0.42
         : frame.height - frame.safe.bottom - 24 * u
   const valign = place === 'top' ? 'top' : place === 'middle' ? 'middle' : 'bottom'
-  if (style === 'title' || style === 'card') return sermonHook(ctx, style, place)
+  if (style === 'title' || style === 'card') return sermonHook(ctx, style, style === 'card' && item.place === 'chest' ? 'chest' : place)
   if (style === 'ink') return inkHook(ctx, place)
   if (style === 'header') return headerHook(ctx)
   if (style === 'marker') return markerHook(ctx, place)
@@ -775,9 +775,10 @@ export function inkSpans(hook: string, accent: string): Span[] {
 /**
  * The sermon hooks, set in Inter in title case. title: white words with a soft shadow, their foot just above
  * a square picture (edit/box, its top at 19% of the frame) at the top, for the whole clip. card: dark words
- * on a white card, The Life Church's opening line, gone after a few seconds.
+ * on a white card, The Life Church's opening line, gone after a few seconds; place chest sets it under the
+ * speaker's face, where the sermon clips that travel put theirs.
  */
-function sermonHook(ctx: BuildContext, style: 'title' | 'card', place: 'top' | 'middle' | 'bottom'): Layer[] {
+function sermonHook(ctx: BuildContext, style: 'title' | 'card', place: 'top' | 'middle' | 'chest' | 'bottom'): Layer[] {
   const { frame, theme, item, span } = ctx
   const { start, end } = span
   const u = frame.u
@@ -789,6 +790,8 @@ function sermonHook(ctx: BuildContext, style: 'title' | 'card', place: 'top' | '
   const width = frame.width - 2 * frame.safe.left
   const cx = frame.width / 2
   const card = style === 'card'
+  // Under a face and opening the clip, it is there from the first frame, which is the picture the feed shows.
+  const there = place === 'chest' && start < 0.05
   // The title's foot sits above a square that starts at 19% of the frame; elsewhere as the banner places it.
   const y =
     place === 'top'
@@ -797,8 +800,10 @@ function sermonHook(ctx: BuildContext, style: 'title' | 'card', place: 'top' | '
         : frame.height * 0.17
       : place === 'middle'
         ? frame.height * 0.42
-        : frame.height - frame.safe.bottom - 24 * u
-  const valign = place === 'top' ? (card ? 'top' : 'bottom') : place === 'middle' ? 'middle' : 'bottom'
+        : place === 'chest'
+          ? frame.height * 0.6
+          : frame.height - frame.safe.bottom - 24 * u
+  const valign = place === 'top' ? (card ? 'top' : 'bottom') : place === 'middle' || place === 'chest' ? 'middle' : 'bottom'
   const ink = card ? '#111111' : '#FFFFFF'
   // The starred words: in the accent over the picture; on the white card, in a colour that reads on it.
   const accent = accentOf(item.color, theme)
@@ -822,19 +827,21 @@ function sermonHook(ctx: BuildContext, style: 'title' | 'card', place: 'top' | '
       maxWidth: width * (card ? 0.88 : 0.9),
       balance: true,
       plate: card
-        ? { color: '#FFFFFF', radius: 10 * u, padX: 26 * u, padY: 14 * u, scaleY: keys([0, 0, 'snap'], [0.24, 1]) }
+        ? { color: '#FFFFFF', radius: 10 * u, padX: 26 * u, padY: 14 * u, ...(there ? {} : { scaleY: keys([0, 0, 'snap'], [0.24, 1]) }) }
         : undefined,
-      animators: [
-        {
-          by: 'word',
-          delay: card ? 0.12 : 0.05,
-          stagger: 0.05,
-          duration: 0.34,
-          ease: 'snap',
-          from: { y: 18 * u, opacity: 0 },
-          clip: card
-        }
-      ],
+      animators: there
+        ? undefined
+        : [
+            {
+              by: 'word',
+              delay: card ? 0.12 : 0.05,
+              stagger: 0.05,
+              duration: 0.34,
+              ease: 'snap',
+              from: { y: 18 * u, opacity: 0 },
+              clip: card
+            }
+          ],
       transform: {
         x: cx,
         y,
@@ -850,11 +857,12 @@ register({
   kind: 'banner',
   title: 'Hook banner',
   about:
-    'States the payoff at the top of the frame from the first frame and is gone by about five seconds: text is the hook in a few words, then an optional smaller line. In every style, words between *asterisks* are set apart in the accent (or a colour that reads on the plate) and the asterisks are not drawn. box is a white box with dark capitals. ink is white capitals on a black plate per line, the starred words (or else the last word) in the accent, as The Diary of a CEO sets its hooks; place middle sets it over the speaker’s chest. marker is black words in title case on a yellow box a line, there from the first frame, as Colin & Samir open their Shorts. title is white words in title case above a square picture, for the whole clip; card is dark words in title case on a white card. header is a show’s standing header for the whole clip, as Club Shay Shay frames its Shorts: the brand’s logo on a dark band across the top and the title in dark capitals on a bar of the colour (color) under it, over a picture boxed beneath (box with top 0.22); icon names which of the brand’s logos. condensed is heavy condensed white capitals on tight lines, no plate or edge, as Lecrae holds the title of his Shorts over the speaker’s chest (place middle) for as long as to says, often the opening eight seconds across the cuts; the captions drop below it while it is up.',
+    'States the payoff at the top of the frame from the first frame and is gone by about five seconds: text is the hook in a few words, then an optional smaller line. In every style, words between *asterisks* are set apart in the accent (or a colour that reads on the plate) and the asterisks are not drawn. box is a white box with dark capitals. ink is white capitals on a black plate per line, the starred words (or else the last word) in the accent, as The Diary of a CEO sets its hooks; place middle sets it over the speaker’s chest. marker is black words in title case on a yellow box a line, there from the first frame, as Colin & Samir open their Shorts. title is white words in title case above a square picture, for the whole clip; card is dark words in title case on a white card (place chest sets it under the speaker’s face, and the captions wait for it). header is a show’s standing header for the whole clip, as Club Shay Shay frames its Shorts: the brand’s logo on a dark band across the top and the title in dark capitals on a bar of the colour (color) under it, over a picture boxed beneath (box with top 0.22); icon names which of the brand’s logos. condensed is heavy condensed white capitals on tight lines, no plate or edge, as Lecrae holds the title of his Shorts over the speaker’s chest (place middle) for as long as to says, often the opening eight seconds across the cuts; the captions drop below it while it is up.',
   styles: BANNER_STYLES,
-  places: ['top', 'middle', 'bottom'],
-  // The ink and marker hooks say the opening line themselves, so the captions wait for them to go.
-  coversFor: (call) => (call.style === 'ink' || call.style === 'marker' ? 'card' : undefined),
+  places: ['top', 'middle', 'chest', 'bottom'],
+  // The ink and marker hooks say the opening line themselves, so the captions wait for them to go; so they do for a
+  // card on the chest, which is where the captions sit.
+  coversFor: (call) => (call.style === 'ink' || call.style === 'marker' || (call.style === 'card' && call.place === 'chest') ? 'card' : undefined),
   // A condensed title held over the chest: the captions drop below it while it is up.
   band: (ctx) => (ctx.item.style === 'condensed' ? condensedBand(ctx) : null),
   length: 5,

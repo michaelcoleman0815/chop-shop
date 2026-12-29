@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MOST_BOOST_DB, pauseKeys, planSound, printRuns, roomOf, WINDOW_SEC, type SoundLevels } from './levels'
+import { MOST_BOOST_DB, pauseKeys, planSound, printRuns, rideVoice, roomOf, WINDOW_SEC, type SoundLevels } from './levels'
 
 /** Levels for one stretch read from 10 s into a recording, landing at 0 on the output clock: `db` for each window. */
 const levelsOf = (db: number[], lufs = -30, room?: number): SoundLevels => {
@@ -44,19 +44,55 @@ describe('how much of the room is taken out', () => {
     expect(planSound(-14, levelsOf([], -30, -50), false).clean).toBeNull()
   })
 
-  it('takes out more the more the room would be heard, up to 18 dB, and dips the pauses past what that takes', () => {
+  it('takes out what would be heard, but never enough to hollow out the voice or switch the room off between words', () => {
     // A room at -72 under a voice at -29.4, turned up 15.4 dB: heard at -51.6 after a quiet stretch.
     const quiet = planSound(-14, levelsOf([], -29.4, -72), true)
-    expect(quiet.clean).toEqual({ reduceDb: 8.4, floorDb: -72 })
-    expect(quiet.dipDb).toBe(0)
+    expect(quiet.clean).toEqual({ reduceDb: 6, floorDb: -72 })
+    expect(quiet.dipDb).toBe(2.4)
     // A room with air handling, at -54: heard at -33.6, more than any clean takes out.
     const noisy = planSound(-14, levelsOf([], -29.4, -54), true)
-    expect(noisy.clean).toEqual({ reduceDb: 18, floorDb: -54 })
-    expect(noisy.dipDb).toBe(8)
+    expect(noisy.clean).toEqual({ reduceDb: 6, floorDb: -54 })
+    expect(noisy.dipDb).toBe(3)
   })
 
   it('cleans by the room as it is when the voice is left as recorded', () => {
-    expect(planSound(null, levelsOf([], -20, -50), true).clean).toEqual({ reduceDb: 15, floorDb: -50 })
+    expect(planSound(null, levelsOf([], -20, -50), true).clean).toEqual({ reduceDb: 6, floorDb: -50 })
+  })
+})
+
+describe('how a preacher is brought to one loudness', () => {
+  /** Ten seconds of talk at each level, a pause of room after every second of it. */
+  const build = (...parts: number[]): number[] => parts.flatMap((db) => Array(10).fill(0).flatMap(() => [...Array(16).fill(db), ...Array(4).fill(-64)]))
+  const at = (keys: { t: number; db: number }[], t: number): number => {
+    const i = keys.findIndex((k) => k.t > t)
+    const [p, q] = [keys[i - 1], keys[i]]
+    return p.db + ((q.db - p.db) * (t - p.t)) / (q.t - p.t)
+  }
+
+  it('turns soft talk up and shouting down, and leaves the shouting the louder of the two', () => {
+    const ride = rideVoice(-14, levelsOf(build(-44, -31), -33, -64))!
+    const [soft, loud] = [at(ride.keys, 5), at(ride.keys, 15)]
+    expect(soft).toBeGreaterThan(4)
+    expect(loud).toBeLessThan(0)
+    // 13 dB between them as they were preached: some of it stays.
+    expect(-31 + loud - (-44 + soft)).toBeGreaterThan(4)
+    expect(-31 + loud - (-44 + soft)).toBeLessThan(9)
+  })
+
+  it('never moves a stretch by more than 8 dB up or 4 down, however soft it was', () => {
+    const { keys } = rideVoice(-14, levelsOf(build(-50, -20, -50), -22, -64))!
+    expect(Math.max(...keys.map((k) => k.db))).toBeLessThanOrEqual(8)
+    expect(Math.min(...keys.map((k) => k.db))).toBeGreaterThanOrEqual(-4)
+  })
+
+  it('leaves an even voice alone, in a couple of keys', () => {
+    const { keys } = rideVoice(-14, levelsOf(build(-33, -33, -33), -33, -64))!
+    expect(keys.every((k) => Math.abs(k.db) < 0.5)).toBe(true)
+    expect(keys.length).toBeLessThan(4)
+  })
+
+  it('has nothing to say of a stretch with no voice in it', () => {
+    expect(rideVoice(-14, levelsOf(Array(40).fill(-64), -60, -64))).toBeNull()
   })
 })
 

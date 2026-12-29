@@ -17,6 +17,8 @@ export interface Picked {
   hook: string
   reason: string
   score: number
+  /** Stretches inside it that are left out. */
+  skips?: { startSec: number; endSec: number }[]
 }
 
 export interface ShapeContext {
@@ -96,7 +98,7 @@ function clearSpans(regions: Region[], a: number, b: number): { a: number; b: nu
  * outside every region. Null when no clip that keeps them is left.
  */
 export function fitPick(
-  p: { startSec: number; endSec: number },
+  p: { startSec: number; endSec: number; skips?: { startSec: number; endSec: number }[] },
   ctx: ShapeContext
 ): { startSec: number; endSec: number; fromWord: number; toWord: number } | null {
   const { words, sentences, regions, bounds } = ctx
@@ -119,7 +121,12 @@ export function fitPick(
   while (last >= first && inRegion(last)) last--
   if (last < first) return null
 
-  const len = (): number => words[last].endSec - words[first].startSec
+  // How long it plays between two words, without the side stories left out of it.
+  const plays = (f: number, l: number): number => {
+    const [from, to] = [words[f].startSec, words[l].endSec]
+    return to - from - (p.skips ?? []).reduce((n, s) => n + Math.max(0, Math.min(to, s.endSec) - Math.max(from, s.startSec)), 0)
+  }
+  const len = (): number => plays(first, last)
   const blocked = (from: number, to: number): boolean => {
     for (let i = from + 1; i <= to; i++) {
       if (words[i].startSec - words[i - 1].endSec > MAX_INNER_GAP || inRegion(i)) return true
@@ -133,19 +140,16 @@ export function fitPick(
 
   // Too long: back to the last sentence that ends inside the bounds, else the last word that does.
   if (len() > bounds.maxSec) {
-    const limit = words[first].startSec + bounds.maxSec
-    const s = sentences.filter(
-      (x) => x.to <= last && x.to >= first && x.endSec <= limit && x.endSec - words[first].startSec >= bounds.minSec
-    )
+    const s = sentences.filter((x) => x.to <= last && x.to >= first && plays(first, x.to) <= bounds.maxSec && plays(first, x.to) >= bounds.minSec)
     if (s.length > 0) last = s[s.length - 1].to
-    else last = Math.max(first, lastWordTo(words, limit))
+    else while (last > first && len() > bounds.maxSec) last--
   }
   // Too short: on to the next sentence ends, then back to earlier sentence starts.
   if (len() < bounds.minSec) {
     let s = sentenceOf(sentences, last)
     while (len() < bounds.minSec && s + 1 < sentences.length) {
       const next = sentences[++s]
-      if (next.endSec - words[first].startSec > bounds.maxSec || blocked(last, next.to)) break
+      if (plays(first, next.to) > bounds.maxSec || blocked(last, next.to)) break
       last = next.to
     }
     let k = sentenceOf(sentences, first)
@@ -154,13 +158,13 @@ export function fitPick(
       first = sentences[k].from
     while (len() < bounds.minSec && k > 0) {
       const prev = sentences[--k]
-      if (words[last].endSec - prev.startSec > bounds.maxSec || blocked(prev.from, first)) break
+      if (plays(prev.from, last) > bounds.maxSec || blocked(prev.from, first)) break
       first = prev.from
     }
   }
   // On whole sentences: a clip starts where a sentence starts and ends where one ends, when the bounds allow.
   const fits = (f: number, l: number): boolean => {
-    const n = words[l].endSec - words[f].startSec
+    const n = l >= f ? plays(f, l) : 0
     return l >= f && n >= bounds.minSec - 0.01 && n <= bounds.maxSec + 0.01
   }
   const opening = sentences[sentenceOf(sentences, first)]

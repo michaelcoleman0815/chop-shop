@@ -7,6 +7,8 @@ export interface RawClip {
   hook: string
   reason: string
   score: number
+  /** Stretches inside it to leave out. */
+  skips?: { startSec: number; endSec: number }[]
 }
 
 /**
@@ -42,6 +44,28 @@ export function transcriptLines(words: TranscriptWord[]): string {
  * its arithmetic. Times get clamped to the video, snapped to word boundaries so
  * a clip never opens mid-word, and dropped if they are too short to use.
  */
+/** Fewest seconds worth leaving out of the middle of a clip: shorter, the join shows more than the words cost. */
+const LEAST_SKIP = 2
+/** As many as a story bears before it plays in pieces. */
+const MOST_SKIPS = 6
+
+/**
+ * The stretches to leave out of a clip, onto the words they hold: from the first word starting inside to the last
+ * one ending inside, never the clip's own first or last word, in order, and none that overlap.
+ */
+function skipsIn(skips: { startSec: number; endSec: number }[], words: TranscriptWord[], from: number, to: number): { startSec: number; endSec: number }[] {
+  const inside = words.filter((w) => w.startSec >= from - 0.05 && w.endSec <= to + 0.05)
+  const out: { startSec: number; endSec: number }[] = []
+  for (const s of [...skips].sort((a, b) => a.startSec - b.startSec)) {
+    const held = inside.slice(1, -1).filter((w) => w.startSec >= s.startSec - 0.35 && w.endSec <= s.endSec + 0.35 && (w.startSec + w.endSec) / 2 > s.startSec && (w.startSec + w.endSec) / 2 < s.endSec)
+    if (held.length === 0) continue
+    const [a, b] = [held[0].startSec, held[held.length - 1].endSec]
+    if (b - a < LEAST_SKIP || a < (out[out.length - 1]?.endSec ?? 0)) continue
+    out.push({ startSec: a, endSec: b })
+  }
+  return out.slice(0, MOST_SKIPS)
+}
+
 /** A breath before the first word, not a pause: two frames at 30fps. */
 const LEAD_IN = 0.07
 /** Long enough for the last word to land, short enough not to drift. */
@@ -84,7 +108,9 @@ export function normaliseClips(
       const last = [...words].reverse().find((w) => w.endSec <= end + 0.05 && w.endSec > start)
       const trimmedEnd = last && end - last.endSec > 1.2 ? last.endSec + LEAD_OUT : end
 
+      const skips = skipsIn(c.skips ?? [], words, start, trimmedEnd)
       return {
+        ...(skips.length > 0 ? { skips } : {}),
         startSec: start,
         // A little lead-out stops the last word being clipped by the encoder.
         endSec: Math.min(durationSec, trimmedEnd + 0.15),

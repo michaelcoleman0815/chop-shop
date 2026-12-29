@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { levels, partAtDips, pastBreaths, snapWords, unstretch, type Envelope } from './snap'
+import { levels, partAtDips, pastBreaths, snapWords, unstretch, waited, type Envelope } from './snap'
 import type { Word } from '../edit/schema'
 
 const HOP = 0.01
@@ -52,6 +52,19 @@ describe('snapping words to the sound', () => {
   it('finds an onset that starts late, inside the word', () => {
     const [a] = snapWords([word('w1', 'Most', 0.42, 0.88)], envelope(2, [[0.5, 0.9]]))
     expect(a.startSec).toBeCloseTo(0.49, 2)
+  })
+
+  it('starts the first word after the breath it is heard in, not on the line before', () => {
+    // "days." ends at 0.72 and "In the" is said from 1.03, heard from 0.86.
+    const env = envelope(2, [
+      [0.1, 0.72],
+      [1.03, 1.6]
+    ])
+    const [a] = snapWords([word('w1', 'In', 0.86, 1.14), word('w2', 'the', 1.14, 1.26)], env)
+    expect(a.startSec).toBeCloseTo(1.02, 2)
+    // Heard late, with nothing after it in reach: the sound before is its own.
+    const [late] = snapWords([word('w1', 'I', 0.8, 0.9)], envelope(3, [[0.6, 0.76], [2, 2.6]]))
+    expect(late.startSec).toBeCloseTo(0.59, 2)
   })
 
   it('never lets a word cross its neighbour', () => {
@@ -500,5 +513,57 @@ describe('putting words past the breath before them', () => {
     ])
     const [a] = pastBreaths([word('w1', 'videos?', 0.2, 0.95), word('w2', 'I', 1.99, 2.6)], env, f0)
     expect(a.endSec).toBeCloseTo(1.13, 2)
+  })
+})
+
+describe('words set in the quiet before their line', () => {
+  // The sermon of 27 December 2026: a clip whose words came up half a second before they were said.
+  const said = (words: [string, number, number][]): Word[] => words.map(([text, startSec, endSec], i) => ({ id: `w${i + 1}`, source: 's1', text, startSec, endSec }))
+  const starts = (words: Word[]): number[] => words.map((w) => Number(w.startSec.toFixed(2)))
+
+  it('start with the voice, however long the recogniser held them', () => {
+    const env = envelope(3, [[0.2, 0.9], [1.4, 2.6]])
+    const out = waited(said([['mama.', 0.5, 0.92], ['She', 0.93, 1.58], ['died', 1.58, 1.9]]), env)
+    expect(starts(out)).toEqual([0.5, 1.39, 1.58])
+  })
+
+  it('share what is left with the words after, when all of one was set in the quiet', () => {
+    const env = envelope(3, [[0.2, 0.9], [1.4, 2.6]])
+    const out = waited(said([['drunk.', 0.5, 0.92], ['That’s', 0.95, 1.05], ['how', 1.42, 1.81], ['you’re', 1.81, 2.1]]), env)
+    expect(out[1].startSec).toBeCloseTo(1.39, 2)
+    expect(out[2].startSec).toBeGreaterThan(1.55)
+    expect(out[2].startSec).toBeLessThan(1.75)
+    expect(starts(out)[3]).toBe(1.81)
+    out.forEach((w, i) => expect(w.endSec, w.text).toBeLessThanOrEqual((out[i + 1]?.startSec ?? 9) + 1e-6))
+  })
+
+  it('start after the breath drawn for them, not on it', () => {
+    // "passed away. (in) Nothing": the breath a third of the way up from the room to the voice, for a quarter of a second.
+    const quiet = envelope(3, [[0.2, 0.9], [1.4, 2.6]])
+    const db = Array.from(quiet.db)
+    const peak = Math.max(...db)
+    const env = { ...quiet, db: db.map((v, f) => (f * quiet.hopSec >= 1 && f * quiet.hopSec < 1.33 ? peak - 17 : v)) }
+    expect(starts(waited(said([['away.', 0.5, 0.92], ['Nothing', 0.93, 1.9], ['that', 1.9, 2.2]]), env))).toEqual([0.5, 1.39, 1.9])
+  })
+
+  it('leave the end of a line with no full stop where it was, and still start a word no line ends on late', () => {
+    // "tested all year (…) never buy": "year" was said, and does not take the start of "never".
+    const env = envelope(3, [[0.2, 0.9], [1.4, 2.6]])
+    expect(starts(waited(said([['all', 0.5, 0.9], ['year', 0.95, 1.35], ['never', 1.39, 1.9]]), env))).toEqual([0.5, 0.95, 1.39])
+    const [, first, next] = waited(said([['listen', 0.5, 0.9], ['you’re', 0.95, 1.35], ['just', 1.39, 1.9]]), env)
+    expect(first.startSec).toBeCloseTo(1.39, 1)
+    expect(next.startSec).toBeGreaterThan(first.startSec)
+  })
+
+  it('leave a word that closes its line where it was: that one was said before the quiet', () => {
+    const env = envelope(3, [[0.2, 0.9], [1.6, 2.6]])
+    const words = said([['talking', 0.4, 0.92], ['about.', 0.95, 1.5], ['So', 1.6, 1.8]])
+    expect(waited(words, env)[1]).toEqual(words[1])
+  })
+
+  it('leave words that start on their sound alone', () => {
+    const env = envelope(3, [[0.2, 0.9], [1.4, 2.6]])
+    const words = said([['one', 0.2, 0.5], ['two', 0.52, 0.9], ['three', 1.38, 1.8]])
+    expect(waited(words, env)).toEqual(words)
   })
 })

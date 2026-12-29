@@ -472,6 +472,18 @@ describe.skipIf(!FFMPEG)('ready to upload', () => {
     }, 120000)
   })
 
+  it('has every word said in the subtitles of a cut on a page of its own, whose words are set round the speaker', () => {
+    for (const style of ['strip', 'wall'] as const) {
+      const doc = docOver(clip, 16, [640, 360], SAID, [{ op: 'stage', set: { style } }])
+      const cut = currentCut(doc)
+      const resolved = resolveCut(cut, doc.words, doc.sources)
+      const scene = sceneForCut({ cut, resolved, words: doc.words, sources: doc.sources, brand: null })
+      const { cues, burned } = exportCues({ cut, resolved, pass: subtitlePass(cut, resolved, scene), scene, width: 640 })
+      expect(burned, style).toBe(true)
+      expect(cues.map((c) => c.text).join(' ').split(/\s+/).length, style).toBe(resolved.words.length)
+    }
+  })
+
   it('reads the subtitles of a cut whose captions are off as captions for viewers to turn on', () => {
     const doc = docOver(clip, 16, [640, 360], SAID, [{ op: 'captions', set: { on: false } }])
     const cut = currentCut(doc)

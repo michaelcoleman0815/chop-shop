@@ -11,6 +11,8 @@ import {
 } from '../shared/motion'
 import { captionSits, subtitleWords } from '../shared/subtitles'
 import { frameRate, frameSize } from './cut-render'
+import type { StagePlate } from './stage'
+import { plainCut } from '../shared/stage/plain'
 
 /**
  * The scene a cut's graphics make, and what the subtitle pass leaves to them:
@@ -35,6 +37,8 @@ export interface CutMotionInput {
   logos?: () => Promise<(slug: string) => LogoMark | undefined>
   /** Faces through the cut, from face tracking, for drawn captions to keep off. */
   faces?: FaceSample[]
+  /** The page the speaker stands on (main/stage), for the words that go behind them. */
+  stage?: StagePlate | null
   /** How strongly each word is stressed, 0 to 1, by word id. */
   emphasis?: Record<string, number>
   onProgress?: (fraction: number) => void
@@ -43,13 +47,14 @@ export interface CutMotionInput {
 
 /** The scene a cut's graphics make, laid out in the full-size frame. */
 export function sceneForCut(
-  input: Pick<CutMotionInput, 'cut' | 'resolved' | 'words' | 'sources' | 'brand' | 'faces' | 'emphasis'> & {
+  input: Pick<CutMotionInput, 'cut' | 'resolved' | 'words' | 'sources' | 'brand' | 'faces' | 'emphasis' | 'stage'> & {
     assets?: CutMotionInput['assets']
   }
 ): MotionScene {
   const first = input.sources.find((s) => s.id === input.resolved.pieces[0]?.source) ?? input.sources[0]
   return buildScene({
-    cut: input.cut,
+    // A page's words are for the page: without it, over the recording, the plain ones.
+    cut: input.stage ? input.cut : plainCut(input.cut),
     resolved: input.resolved,
     words: input.words,
     size: frameSize(input.cut.aspect, first),

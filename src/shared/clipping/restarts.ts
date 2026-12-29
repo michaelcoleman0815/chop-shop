@@ -36,6 +36,8 @@ interface Said {
   text: string
   startSec: number
   endSec: number
+  /** Part of a side story left out, struck as a restart is. */
+  left?: boolean
 }
 
 /** Written broken off: a letter, then a dash. */
@@ -69,6 +71,9 @@ export function restartsIn(words: Said[]): number[] {
       const at = i - m
       // Not back past a full stop: the restart repeats this sentence, not the one before.
       if (endsSentence(words[at].text)) break
+      // The broken-off word said again whole is all of the restart ("I wish it would, but it- it just don't"), unless
+      // the word after it is said again too ("he said he- he said").
+      if (norm[i] === norm[r] && norm[at + 1] !== norm[r + 1]) continue
       if (norm[at] && norm[at] === norm[r]) {
         for (let k = at; k < i; k++) strike.add(k)
         break
@@ -105,6 +110,8 @@ export function restartsIn(words: Said[]): number[] {
         if (b + n >= words.length || endsSentence(words[b + n - 1].text)) continue
         if (same(b, b + n, n) || (i - n >= 0 && same(i - n, i, n))) continue
         if (n === 1 && (!grammar(i) || GRAMMATICAL_DOUBLES.has(norm[i]))) continue
+        // "Every day, every day": leaned on, not begun again.
+        if (n > 1 && /^(every|all)$/.test(norm[i]) && /,$/.test(words[b - 1].text.trim())) continue
       } else {
         // A few grammar words broken off at a comma and begun again: "we just, we can't", "it's a, it's gonna".
         if (n === 1 || norm[b] !== norm[i] || !/,$/.test(words[b - 1].text.trim()) || !all.every(grammar)) continue
@@ -117,6 +124,38 @@ export function restartsIn(words: Said[]): number[] {
   return [...strike].sort((a, b) => a - b)
 }
 
+/** Whether a word fills longer than it takes to say, however slowly: others may have been said in it that were not written. */
+export const heldTooLong = (w: Said): boolean => w.endSec - w.startSec > Math.max(1.15, 0.3 + 0.1 * normWord(w.text).length)
+
+/** Most words of a phrase said twice that are looked for again. */
+const MOST_AGAIN = 4
+
+/**
+ * What was said in a word that fills too long, from that stretch heard by itself: Whisper writes a phrase said twice
+ * once ("fill it back up every day, every day, deposit things" lost one "every day"), and gives its time to the word
+ * after, which then shows most of a second before it is said. The phrase again and the word where it starts, to stand
+ * in for the word; null where the stretch does not have the words before it twice.
+ */
+export function saidAgain<T extends Said>(words: T[], i: number, heard: T[]): T[] | null {
+  const word = words[i]
+  for (let n = Math.min(MOST_AGAIN, i); n >= 1; n--) {
+    const before = words.slice(i - n, i).map((w) => normWord(w.text))
+    if (before.some((w) => !w)) continue
+    const want = [...before, ...before, normWord(word.text)]
+    const at = heard.findIndex((_, s) => want.every((w, k) => heard[s + k] !== undefined && normWord(heard[s + k].text) === w))
+    if (at < 0) continue
+    const again = heard.slice(at + n, at + 2 * n)
+    const start = heard[at + 2 * n].startSec
+    const room = (start - word.startSec) / n
+    if (room < LEAST_WORD_SEC || start > word.endSec - 0.06) return null
+    // Each where it was heard, one after another inside the time the word had.
+    const starts = again.map((w, k) => (k === 0 ? word.startSec : Math.min(start - (n - k) * LEAST_WORD_SEC, Math.max(word.startSec + k * LEAST_WORD_SEC, w.startSec))))
+    // Written as it was the first time: by itself the stretch comes back as sentences ("Every day. Every day.").
+    return [...again.map((w, k) => ({ ...w, text: words[i - n + k].text, startSec: starts[k], endSec: starts[k + 1] ?? start })), { ...word, startSec: start }]
+  }
+  return null
+}
+
 /** Of the words first heard, at least this share must be heard again for the close hearing to stand in. */
 const AGREES = 0.8
 /** More words than this many times those first heard is Whisper hearing things. */
@@ -125,8 +164,10 @@ const MOST_MORE = 1.5
 const SAME_SEC = 0.3
 /** Where the clip's first or last word is not heard again as itself, the word heard starting nearest it, this near. */
 const NEAR_SEC = 0.5
-/** How far from where it was first heard a clip's last word may be heard again. */
+/** How far from where it was first heard a clip's first or last word may be heard again. */
 const LAST_SEC = 1
+/** And how far with the two words next to it: a first word before a laugh was placed 1.7 s early. */
+const PHRASE_SEC = 3
 
 /**
  * Longest a word only the close hearing heard may run: its letters at a slow preacher's pace. Whisper lets a
@@ -160,19 +201,41 @@ export function heardClosely<T extends Said>(first: T[], close: T[]): T[] | null
     }
     return best
   }
+  /** The word heard again nearest where it was first heard, of those that pass. */
+  const closest = (to: Said, within: number, passes: (w: Said) => boolean): number => {
+    const off = (w: Said): number => Math.abs(w.startSec - to.startSec)
+    let best = -1
+    close.forEach((w, i) => {
+      const it = off(w) < within && normWord(w.text) !== '' && normWord(w.text) === normWord(to.text) && passes(w)
+      if (it && (best < 0 || off(w) < off(close[best]))) best = i
+    })
+    return best
+  }
+  /** Where three words in a row are heard again, by the first of them, the nearest to where they were. */
+  const phrase = (ws: T[]): number => {
+    const off = (i: number): number => Math.abs(close[i].startSec - ws[0].startSec)
+    let best = -1
+    if (ws.length < 3 || ws.some((w) => !normWord(w.text))) return best
+    for (let i = 0; i + ws.length <= close.length; i++)
+      if (off(i) < PHRASE_SEC && ws.every((w, k) => normWord(w.text) === normWord(close[i + k].text)) && (best < 0 || off(i) < off(best))) best = i
+    return best
+  }
   // Not on a broken-off copy of it where it was heard whole: that is the sentence before ending on the same word.
-  let lo = close.findIndex((w) => same(w, head) && !brokenOff(w.text))
-  if (lo < 0) lo = close.findIndex((w) => same(w, head))
+  let lo = closest(head, SAME_SEC, (w) => !brokenOff(w.text))
+  if (lo < 0) lo = closest(head, SAME_SEC, () => true)
+  // A first word after a pause can be placed most of a second early ("So," of "So, I would text"), and the word nearest
+  // it is then the last one of the sentence before.
+  if (lo < 0) lo = closest(head, LAST_SEC, () => true)
+  if (lo < 0) lo = phrase(first.slice(0, 3))
   if (lo < 0) lo = nearest(head)
   let hi = -1
   for (let i = close.length - 1; i >= 0 && hi < 0; i--) if (same(close[i], tail)) hi = i
   // Heard at another time, but heard: a last word run on into a pause was placed up to half a second off, and the word
   // nearest it is then the one before ("all things are" of "all things are possible").
-  if (hi < 0) {
-    const off = (w: Said): number => Math.abs(w.startSec - tail.startSec)
-    close.forEach((w, i) => {
-      if (off(w) < LAST_SEC && normWord(tail.text) !== '' && normWord(w.text) === normWord(tail.text) && (hi < 0 || off(w) < off(close[hi]))) hi = i
-    })
+  if (hi < 0) hi = closest(tail, LAST_SEC, () => true)
+  if (hi < 0 && first.length > 3) {
+    const at = phrase(first.slice(-3))
+    if (at >= 0) hi = at + 2
   }
   if (hi < 0) hi = nearest(tail)
   if (lo < 0 || hi < lo) return null
@@ -186,6 +249,125 @@ export function heardClosely<T extends Said>(first: T[], close: T[]): T[] | null
     const end = twin ? Math.min(w.endSec, Math.max(twin.endSec, w.startSec + 0.06)) : Math.min(w.endSec, w.startSec + longest(w.text))
     return end === w.endSec ? w : { ...w, endSec: end }
   })
+}
+
+/** The same words, said short: "gonna" and "going to". */
+const SAID_SHORT: Record<string, string> = { gonna: 'going to', wanna: 'want to', gotta: 'got to', cause: 'because', kinda: 'kind of' }
+/** This many words in a row that only the close hearing has are ones the better one skipped, not ones it made up. */
+const SKIPPED = 4
+/** Less room than this a word and it was not said there. */
+const LEAST_WORD_SEC = 0.08
+
+/**
+ * A clip's words in the wording of a better hearing. The fast model writes the restarts and says where each word
+ * falls; the large one gets the words right ("five or six of He was in the blind" was "five or six of us in the
+ * blind") but smooths half the restarts away. So the restarts and the timing stay, and everything between them
+ * reads as the better hearing has it. The words come back as they were where the two hardly agree.
+ *
+ * Both hear a little either side of the clip, so past its first or last word only one first heard in it is let in:
+ * "having me" had lost its "me", and the sentence after must not come with it.
+ */
+export function wordedBy<T extends Said>(close: T[], better: Said[], first: Said[] = close): T[] {
+  if (close.length === 0 || better.length === 0) return close
+  const stuttered = new Set(restartsIn(close))
+  const doubled = new Set(restartsIn(better))
+  const mine = close.map((_, i) => i).filter((i) => !stuttered.has(i))
+  // The one nearest where it was first heard: of "sunrise, I'm sorry, sunrise", first heard once, the last is the clip's.
+  const own = new Set<Said>()
+  for (const f of first) {
+    const again = better.filter((w) => Math.abs(f.startSec - w.startSec) < 0.6 && normWord(f.text) !== '' && normWord(f.text) === normWord(w.text))
+    if (again.length > 0) own.add(again.reduce((a, b) => (Math.abs(b.startSec - f.startSec) < Math.abs(a.startSec - f.startSec) ? b : a)))
+  }
+  const ownWord = (w: Said): boolean => own.has(w)
+  const inside = (w: Said): boolean => w.startSec > close[0].startSec - 0.05 && w.startSec < close[close.length - 1].endSec - 0.05
+  // Its first word is let in from a little further off where the same word comes after it in both.
+  const says = (a: Said | undefined, b: Said | undefined): boolean => !!a && !!b && normWord(a.text) !== '' && normWord(a.text) === normWord(b.text)
+  const opener = better.findIndex((w, i) => Math.abs(w.startSec - close[0].startSec) < 1.2 && says(w, close[0]) && says(better[i + 1], close[1]))
+  const theirs = better.map((_, i) => i).filter((i) => !doubled.has(i) && (inside(better[i]) || ownWord(better[i]) || i === opener))
+  const from = Math.min(close[0].startSec, ...theirs.slice(0, 1).map((i) => better[i].startSec))
+  const to = Math.max(close[close.length - 1].endSec, ...theirs.slice(-1).map((i) => better[i].endSec))
+  // The longest run of words both have, in order, each at about the same time.
+  const same = (i: number, j: number): boolean => {
+    const [a, b] = [close[mine[i]], better[theirs[j]]]
+    return Math.abs(a.startSec - b.startSec) < 1.2 && normWord(a.text) !== '' && normWord(a.text) === normWord(b.text)
+  }
+  const [n, m] = [mine.length, theirs.length]
+  const best: Uint16Array[] = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--) best[i][j] = same(i, j) ? best[i + 1][j + 1] + 1 : Math.max(best[i + 1][j], best[i][j + 1])
+  if (best[0][0] < AGREES * 0.9 * Math.min(n, m) || best[0][0] < 0.6 * n) return close
+  const spelt = (ws: Said[]): string => ws.map((w) => SAID_SHORT[normWord(w.text)] ?? normWord(w.text)).join(' ')
+  const out: T[] = []
+  /** What each has between two words both have. */
+  const between = (a: number[], b: number[], before: number, after: number): T[] => {
+    const [heard, said] = [a.map((i) => close[i]), b.map((j) => better[j])]
+    if (said.length === 0) return heard.length >= SKIPPED ? heard : []
+    // A word or two that neither of the other hearings has is a slip of this one ("I mean, the God, the Holy Ghost").
+    if (heard.length === 0 && said.length < 3 && !said.every(ownWord)) return []
+    if (spelt(heard) === spelt(said)) return heard
+    if (heard.length === said.length) return heard.map((w, k) => ({ ...w, text: said[k].text }))
+    if (after - before < said.length * LEAST_WORD_SEC) return heard
+    // In the better hearing's own places, held between their neighbours and in order.
+    let at = before
+    return said.map((w, k) => {
+      const left = after - (said.length - k - 1) * LEAST_WORD_SEC
+      const startSec = Math.min(Math.max(at, w.startSec), left - LEAST_WORD_SEC)
+      const endSec = Math.min(Math.max(startSec + LEAST_WORD_SEC, w.endSec), left)
+      at = endSec
+      return { ...(heard[Math.min(k, heard.length - 1)] ?? close[0]), text: w.text, startSec, endSec }
+    })
+  }
+  let [i, j] = [0, 0]
+  let a: number[] = []
+  let b: number[] = []
+  const flush = (after: number): void => {
+    const before = out.length > 0 ? out[out.length - 1].endSec : from
+    out.push(...between(a, b, before, after))
+    a = []
+    b = []
+  }
+  /** The restarts keep their places among the words kept. */
+  let next = 0
+  const restartsTo = (index: number): void => {
+    for (; next < index; next++) if (stuttered.has(next)) out.push(close[next])
+    next = Math.max(next, index + 1)
+  }
+  while (i < n || j < m) {
+    if (i < n && j < m && same(i, j)) {
+      const stutter = Array.from({ length: mine[i] - next }, (_, k) => next + k).some((k) => stuttered.has(k))
+      if (stutter) {
+        // Words between two both have, with a restart among them, stay as they were heard: which side of it a
+        // change falls on can't be told.
+        for (let k = next; k < mine[i]; k++) out.push(close[k])
+        a = []
+        b = []
+        next = mine[i] + 1
+      } else {
+        flush(close[mine[i]].startSec)
+        restartsTo(mine[i])
+      }
+      const [w, said] = [close[mine[i]], better[theirs[j]]]
+      // The clip's first word from where the later of the two begins it: "days. In the last day" had its "In" over the end
+      // of "days", and the clip opened on the sentence before. A start placed late is found again (cutsOnPauses).
+      const after = close[mine[i] + 1]?.startSec ?? Infinity
+      const later = Math.min(said.startSec, after - LEAST_WORD_SEC)
+      const opens = i === 0 && out.length === 0 && later > w.startSec
+      const at = opens ? { startSec: later, endSec: Math.min(Math.max(w.endSec, said.endSec), after) } : null
+      // A capital in the middle of a sentence is the better hearing starting afresh ("that you will Feast on").
+      const slip = out.length > 0 && !endsSentence(out[out.length - 1].text) && /^\p{Ll}/u.test(w.text.trim())
+      out.push({ ...w, text: slip ? said.text.replace(/^(\P{L}*)(\p{Lu})/u, (_, a: string, b: string) => a + b.toLowerCase()) : said.text, ...at })
+      i++
+      j++
+    } else if (j >= m || (i < n && best[i + 1][j] >= best[i][j + 1])) a.push(mine[i++])
+    else b.push(theirs[j++])
+  }
+  const rest = Array.from({ length: close.length - next }, (_, k) => next + k)
+  if (rest.some((k) => stuttered.has(k))) for (const k of rest) out.push(close[k])
+  // Nothing said after them to go by, the better hearing is the worse one of a clip's last words: "revelation that you will
+  // feast on" came back as "Three stone". Where both of the others heard the same, theirs stay.
+  else if (a.length > 0 && b.length > 0 && first !== close && a.every((k, n) => says(close[k], first[first.length - a.length + n]))) out.push(...a.map((k) => close[k]))
+  else flush(to)
+  return out
 }
 
 /** A pause a cut can land in: this long or longer under the speech threshold. A stop inside a word is shorter. */
@@ -206,12 +388,14 @@ const OPENING_REACH_SEC = 0.35
  * before a restart stays too: moved on, it brought back what he broke off, and no word kept was found clipped
  * there.
  *
+ * A side story left out of the middle is cut the same way.
+ *
  * And the clip opens in the breath before its first word, where Whisper started it late: a sentence's first word
  * after a pause was measured starting 0.27 s before Whisper said. Times are on the envelope's clock.
  */
 export function cutsOnPauses<T extends Said>(words: T[], env: Envelope): T[] {
   if (words.length === 0 || env.db.length === 0 || env.hopSec <= 0) return words
-  const struck = new Set(restartsIn(words))
+  const struck = new Set([...restartsIn(words), ...words.flatMap((w, i) => (w.left ? [i] : []))])
   const { threshold } = levels(env)
   const pauses: { a: number; b: number }[] = []
   let from = -1

@@ -3,6 +3,7 @@ import { splitSeam, type KeyLook } from '../edit/schema'
 import type { CaptionSpec } from '../edit/schema'
 import { presetById } from '../caption-presets'
 import { onColor, tail } from './anim'
+import { STAGE_CAPTIONS } from '../stage/schema'
 import { fontInfo } from './fonts'
 import { textWidth } from './templates/measure'
 import type { Frame, MotionTheme } from './theme'
@@ -50,6 +51,12 @@ export const MOTION_CAPTION_LOOKS: MotionCaptionLook[] = [
     id: 'gaming',
     name: 'Gaming',
     phrase: 'big captions a word or two at a time at the foot, each popping in, edged in the colour of whoever is talking'
+  },
+  {
+    // On a speaker's page (shared/stage): laid out for the page they are on.
+    id: STAGE_CAPTIONS,
+    name: 'Page',
+    phrase: 'the words are laid out for the page you are on'
   }
 ]
 
@@ -71,9 +78,18 @@ export interface FaceBox {
 }
 
 /** The faces in frame at a moment of output time. */
+/** Where somebody cut out is in the frame: cells across and down, a byte each, 0 to 255 for how much of it is them. */
+export interface BodyGrid {
+  cols: number
+  rows: number
+  on: Uint8Array
+}
+
 export interface FaceSample {
   t: number
   faces: FaceBox[]
+  /** All of them, where a speaker is cut out onto a page (main/stage). */
+  body?: BodyGrid
 }
 
 /** Output time a full-frame graphic holds the screen, and what that means for captions. */

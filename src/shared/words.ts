@@ -25,7 +25,7 @@ export function groupWords(words: TranscriptWord[], perGroup: number, exact = fa
   for (let i = 0; i < words.length; i++) {
     current.push(words[i])
     // Held to the count, a page also ends at a comma, as said: "illustrations," then "like dynamic things."
-    if (ENDS_SENTENCE.test(words[i].text) || gapAfter(i) > 0.6 || (exact && /,["'”’)]*$/.test(words[i].text))) {
+    if (ends(words[i]) || gapAfter(i) > 0.6 || (exact && /,["'”’)]*$/.test(words[i].text))) {
       groups.push(current)
       current = []
       continue
@@ -47,6 +47,9 @@ export function groupWords(words: TranscriptWord[], perGroup: number, exact = fa
 }
 
 const ENDS_SENTENCE = /[.!?]["'”’)]*$/
+const PAUSES = /[,;:—–-]["'”’)]*$/
+/** Whether a phrase ends with a word: at a sentence's end, or at a comma where the picture cuts too. */
+const ends = (word: TranscriptWord): boolean => ENDS_SENTENCE.test(word.text) || (!!word.cutAfter && PAUSES.test(word.text))
 /** How many words over its size a group may run to finish its sentence. */
 const MOST_OVER = 2
 /** Words that lead into the next: a line never ends on one. */
@@ -57,14 +60,14 @@ const LEADS_ON =
 function endsWithin(words: TranscriptWord[], i: number, ahead: number): boolean {
   for (let k = i + 1; k <= i + ahead && k < words.length; k++) {
     if (words[k].startSec - words[k - 1].endSec > 0.6) return false
-    if (ENDS_SENTENCE.test(words[k].text)) return true
+    if (ends(words[k])) return true
   }
   return false
 }
 
 /** Where a full group should end: after its last comma, or else before the words that lead on, keeping at least two. */
 function phraseBreak(group: TranscriptWord[]): number {
-  for (let j = group.length - 2; j >= 1; j--) if (/[,;:—–-]["'”’)]*$/.test(group[j].text)) return j + 1
+  for (let j = group.length - 2; j >= 1; j--) if (PAUSES.test(group[j].text)) return j + 1
   let at = group.length
   while (at > 2 && LEADS_ON.test(bare(group[at - 1].text))) at--
   return at

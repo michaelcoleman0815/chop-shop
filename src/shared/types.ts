@@ -179,6 +179,8 @@ export interface TranscriptWord {
   endSec: number
   /** A word the caption sets in its key colour (CaptionStyle.keyColor): one the speaker leans on. */
   key?: boolean
+  /** Part of a side story left out of the clip it falls in (SuggestedClip.skips). */
+  left?: boolean
   /** Who says it: 0, 1, 2... in the order the speakers are first heard (shared/speakers). Absent when not told apart. */
   speaker?: number
   /**
@@ -186,6 +188,11 @@ export interface TranscriptWord {
    * without captions follows, so a caption held between words never runs on into either.
    */
   until?: number
+  /**
+   * Its `until` is only the picture cutting: the last words of a phrase clear there, and a phrase said on across
+   * the cut stays up over it (shared/subtitles onPictureCuts).
+   */
+  cutAfter?: boolean
   /**
    * Where a caption showing it sits instead of the look's own height, as a share of the frame's height to its
    * foot: on the seam of a split (shared/subtitles captionSeams).
@@ -362,6 +369,8 @@ export interface SuggestedClip {
   hook: string
   reason: string
   score: number
+  /** Stretches inside the moment to leave out: a side story or a repeat a stranger doesn't need. */
+  skips?: { startSec: number; endSec: number }[]
 }
 
 export type OverlayFit = 'full' | 'top' | 'bottom' | 'pip'

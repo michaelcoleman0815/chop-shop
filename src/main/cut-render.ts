@@ -86,10 +86,10 @@ import { probeMedia } from './inspiration/measure'
 import { makeSfx } from './sfx'
 import { heardFrom } from '../shared/vision/offset'
 import { captionMatrix, colorConversion, hasZscale, liveChannel } from './intake'
-import { bedVolume, limiter, loudnessTo, roomClean, voiceFinish, voicePolish, type RoomClean } from './render/audio'
+import { bedVolume, limiter, loudnessTo, rideTo, roomClean, voiceFinish, voicePolish, type RoomClean } from './render/audio'
 import { busChains, effectChains, levelFilters, mixPlan, panFilters, type MixPlan } from './render/mix'
 import type { MixKey } from '../shared/mix'
-import { measureSound, pauseKeys, planSound, printRuns, writePrint, type SoundSpan } from './render/levels'
+import { measureSound, pauseKeys, planSound, printRuns, rideVoice, writePrint, type SoundSpan, type VoiceRide } from './render/levels'
 import { blurredMove, cropMove, frameMoveChains, perspectiveFor, planShutter } from './render/camera'
 import { changesSpeed, reverseSlices, speedPts, speedSound } from './render/speed'
 import { platform } from './platform'
@@ -464,6 +464,8 @@ export interface GraphOptions {
   room?: RoomClean | null
   /** The voice's level after loudness is set: the pauses that are only room dipped (render/levels pauseKeys). */
   pauses?: LevelKey[]
+  /** A voice in a room is ridden to its loudness, keeping how it builds (render/levels rideVoice); absent, loudnorm sets it. */
+  ride?: VoiceRide | null
   /** A music bed under everything. */
   music?: BedOptions | null
   /** The mixer's strips (render/mix): the voice's, the music's and each track's level, pan and effects. */
@@ -2165,7 +2167,7 @@ export function buildRenderArgs(segments: Segment[], opts: GraphOptions): string
     aOut = 'avfx'
   }
   if (sounds && opts.loudness !== null) {
-    chains.push(loudnessTo(opts.loudness, aOut, 'aloud', totalSec))
+    chains.push(opts.ride ? rideTo(opts.ride.gainDb, opts.ride.keys, aOut, 'aloud', totalSec) : loudnessTo(opts.loudness, aOut, 'aloud', totalSec))
     aOut = 'aloud'
   }
   if (sounds && opts.pauses && opts.pauses.length > 0) {
@@ -2877,6 +2879,8 @@ export async function renderCut(
     room = { ...plan.clean, print: samples ? { path: printPath, samples } : null }
   }
   const pauses = levels && plan.dipDb > 0 ? pauseKeys(resolved.words, levels, plan.dipDb, total) : []
+  // A preacher builds, and loudnorm flattens that: their level is ridden instead.
+  const ride = levels && wantsRoom && plan.lufs !== null ? rideVoice(plan.lufs, levels) : null
 
   let assPath: string | null = null
   let captionsInRgb = false
@@ -2917,6 +2921,7 @@ export async function renderCut(
     fade: cut.fade ?? null,
     voice: cut.voice?.polish ?? 0,
     room,
+    ride,
     pauses,
     music: cut.music ? bedFor(cut.music, resolved, plan.lufs, cut) : null,
     mix: mixPlan(cut, total),

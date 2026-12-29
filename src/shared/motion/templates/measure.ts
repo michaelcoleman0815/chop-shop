@@ -76,6 +76,13 @@ function kernsOf(family: string): Map<string, number> {
   return pairs
 }
 
+/** What a face's kerned pairs add to a line's width, in design pixels, most often less than nothing: the W and A of "ALWAYS". */
+export function kerning(text: string, family: string, size: number): number {
+  const pairs = kernsOf(fontInfo(family).family)
+  const chars = [...text]
+  return (chars.reduce((k, c, i) => k + (i > 0 ? (pairs.get(chars[i - 1] + c) ?? 0) : 0), 0) * size) / 1000
+}
+
 /**
  * Where a line's ink starts and stops, in design pixels from where it is set (its left end, as `align: 'left'` sets
  * it): its advances closed up where the face kerns a pair, less the space before its first letter's ink and after its
@@ -83,10 +90,8 @@ function kernsOf(family: string): Map<string, number> {
  */
 export function inkSpan(text: string, family: string, size: number, tracking = 0): { left: number; right: number } {
   const face = fontInfo(family).family
-  const pairs = kernsOf(face)
   const chars = [...text]
-  const kern = chars.reduce((k, c, i) => k + (i > 0 ? (pairs.get(chars[i - 1] + c) ?? 0) : 0), 0)
-  const width = lineWidth(text, family, size, tracking) + (kern * size) / 1000
+  const width = lineWidth(text, family, size, tracking) + kerning(text, family, size)
   const ink = INK[face]
   const first = chars.findIndex((c) => c.trim())
   const last = chars.length - 1 - [...chars].reverse().findIndex((c) => c.trim())

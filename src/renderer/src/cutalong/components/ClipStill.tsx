@@ -18,6 +18,7 @@ import {
   windowShare,
   type EditDoc
 } from '../../../../shared/edit'
+import { plainCut } from '../../../../shared/stage/plain'
 import { buildScene, designSize, shutterFor, splitUnder, themeFrom } from '../../../../shared/motion'
 import { outputRate } from '../../../../shared/fx/apply'
 import { captionSits, captionStyleFor, shownWords, styleCues, subtitleAt, subtitleWords, wordSpeakers } from '../../../../shared/subtitles'
@@ -56,7 +57,7 @@ export function ClipStill({
   const [src, setSrc] = useState<string | null>(null)
   const grade = useId().replace(/[^a-zA-Z0-9_-]/g, '')
 
-  const cut = currentCut(doc)
+  const cut = plainCut(currentCut(doc))
   const resolved = useMemo(() => resolveCut(cut, doc.words, doc.sources), [cut, doc.words, doc.sources])
   const time = stillMoment(resolved.durationSec)
   const scene = useMemo(

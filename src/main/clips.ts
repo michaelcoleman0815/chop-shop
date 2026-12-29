@@ -18,6 +18,9 @@ const ClipsSchema = z.object({
     z.object({
       startSec: z.number().describe('Start time in seconds, on a sentence boundary'),
       endSec: z.number().describe('End time in seconds, on a sentence boundary'),
+      skips: z
+        .array(z.object({ startSec: z.number(), endSec: z.number() }))
+        .describe('Stretches inside the clip to leave out, whole sentences each; empty when it plays straight through'),
       title: z.string().describe('Five words or fewer, no punctuation at the end'),
       hook: z.string().describe('The opening line as spoken, quoted from the transcript'),
       reason: z.string().describe('One sentence on why this stands alone'),
@@ -125,35 +128,46 @@ export async function listModels(): Promise<{ id: string; name: string }[]> {
 }
 
 const GENRE_NOTE: Record<string, string> = {
-  sermon: `This is a sermon or church service.
+  sermon: `This is a sermon or church service. These are the church's own rules for its clips, and where they and
+the guidance above differ, these win.
 
-The shape of a preached moment. A story starts at its first concrete detail
-and ends at the meaning the speaker states out loud; both have to be inside
-the clip, and cutting into the middle of an illustration is the most common
-way a sermon clip fails. A point being made and then applied is one moment,
-not two. Where the moment is a point rather than a story, start on the claim
-itself, not the run-up to it, and end on the sentence that lands it: most of
-the most-watched sermon clips open on their strongest line with no setup. Scripture read aloud and then explained is one moment; scripture read
-without the explanation is not.
+1. Standalone. It makes sense with zero context from the rest of the sermon. Every "he", "it" and "this" in it is
+answered inside it: "he" for the enemy, said two minutes earlier, is a clip that fails, unless you can start on a
+later line that needs no introduction.
+2. Length. 30 to 60 seconds, which is 75 to 150 spoken words. Up to about 100 seconds only when a story earns it.
+3. Hook. The first sentence grabs: a bold claim, a question, or something that makes a stranger curious. No warm-up:
+not "one of the things", "I was telling somebody", "so", "and", "you know", and not the sentence that leads up to
+the strong one. If the second sentence is the stronger, start there. Quoting the lie before it is answered is a
+strong opening ("You'll always be broke. You're going to be just like your mama."), as long as the answer is in
+the clip.
+4. Payoff. It ends on the landing, the punchline or the declaration: the sentence people would say amen to. Never on
+a tangent, a second thought, or the first line of the next point. If they go on after it lands, end where it landed.
+5. Testimonies are fair game when they support the message: the speaker's own story, or somebody telling theirs.
+6. Teaching only. Leave out announcements, giving appeals, prayer requests, the closing prayer and worship; inside
+jokes; the name of anybody in the congregation or on the staff, first name or title and name ("Pastor Dan and
+them"); a private story about somebody who is not the one telling it, even with no name in it; politics; and
+anything that needs church context ("those of you visiting", "stand with me", "last week"). If one of these is a
+sentence inside an otherwise strong moment, take it out with a skip where what is left follows on, or start after
+it; otherwise leave the moment.
+7. Only the genuinely strong ones. The number asked for is the most to return, never a target. Two strong clips are
+a better answer than five.
 
-What travels, strongest first: testimony, especially disclosed struggle or
-something the speaker admits cost them. A story with real stakes told whole.
-A hard truth stated plainly. A familiar passage reframed so it lands
-differently, with one line of application rather than an exposition. A direct
-challenge that a stranger could act on.
+Score by those rules: 70 or more only for a clip that passes every one of them, and under 70 for one that breaks any.
+Nothing under 70 is made. In "reason", say what the hook is and what it lands on.
 
-What does not travel, and is common in this material: announcements, giving
-appeals, series recaps, welcomes, prayer requests, the offering, the closing
-prayer, and anything addressed to the room rather than to a viewer, such as
-"those of you visiting", "stand with me", "turn to your neighbour", "come down
-to the front". Also anything that only works if you were there last week.
+How a preached moment is cut. A story starts inside its first event, with at most a line of setup, and ends on the
+line that lands it, with both inside the clip; cutting into the middle of an illustration is the most common way a
+sermon clip fails. A preacher wanders: use skips to leave out a side story, a rewind ("let me back up"), a repeat, or
+a word to the room, so what plays runs straight through. Each skip is whole sentences, at least three seconds, and
+what plays either side of it must follow on. Never skip what the ending needs, and never use a skip to change what
+was meant. The length counts only what plays. A point made and then applied is one moment, not two. Scripture read
+aloud and then explained is one moment; scripture read without the explanation is not.
 
-Two things specific to this material. Congregational response is not content:
-applause, an amen, or laughter is a reaction to a moment, not the moment, so
-do not end on one and do not start after one. And prefer a moment that states
-the human problem in ordinary words over one that assumes the vocabulary, so
-a passage about anxiety at three in the morning outranks the same idea framed
-as a doctrine, even when the doctrinal version is better preaching.`,
+Of the moments that pass, the strongest first: a testimony or something the speaker admits cost them; a story with
+something at stake; a question people really ask, answered; a hard truth stated plainly; a familiar passage reframed
+so it lands differently; a direct challenge a stranger could act on. Prefer the human problem in ordinary words to
+the church's vocabulary for it. Applause, an amen or laughter is a reaction to a moment, not the moment: do not end
+on one or start after one.`,
   podcast: `This is a podcast or interview with more than one speaker. Apply the interview guidance,
 and watch for answers that cannot stand without the question that prompted them. The most-watched podcast
 clips open most often on the question itself, short and pointed ("Are you scared to leave the country?"),

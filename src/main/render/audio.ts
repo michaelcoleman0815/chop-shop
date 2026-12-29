@@ -127,6 +127,17 @@ export function levelExpr(keys: LevelKey[]): string {
   return `if(lt(t,${n(keys[0].t)}),${n(keys[0].db)},if(gte(t,${n(last.t)}),${n(last.db)},${tree(1, keys.length - 1)}))`
 }
 
+/**
+ * A voice brought to its loudness along the keys of a ride (render/levels rideVoice), then held together gently and its
+ * peaks kept under -1.5 dB. In 5 ms frames, so the moves are smooth.
+ */
+export function rideTo(gainDb: number, keys: LevelKey[], from: string, to: string, totalSec: number): string {
+  return (
+    `[${from}]asetnsamples=n=240,${bedVolume(gainDb, keys)},acompressor=threshold=0.18:ratio=2:attack=12:release=180:knee=4,` +
+    `${limiter(0.82)},apad,atrim=duration=${n(totalSec)}[${to}]`
+  )
+}
+
 /** The volume filter that sets a bed `gainDb` loud and moves it along the keys. */
 export function bedVolume(gainDb: number, keys: LevelKey[]): string {
   return `volume='pow(10,(${n(gainDb)}+${levelExpr(keys)})/20)':eval=frame`

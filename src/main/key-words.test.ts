@@ -40,6 +40,19 @@ describe('the words a preacher leans on', () => {
     expect(read.hooks).toEqual(['God Can Restore What You Lost', 'We Are More Than Conquerors Through Him Who'])
   })
 
+  it('takes a word in nearly every phrase of a clip on a page of its own, and asks for them', () => {
+    expect(keyWordsRequest(clips, ['page', 'talk'])).toContain('<clip n="0" kind="page">')
+    expect(keyWordsRequest(clips, ['page', 'talk'])).toContain('<clip n="1">')
+    const words = Array.from({ length: 30 }, (_, i) => `w${i}`)
+    const every = { clips: [{ clip: 0, words: [2, 5, 9, 13, 14, 15, 16, 20, 24, 28], hook: '', open: 0, mood: 'curious' as const }] }
+    // Seven runs of at most three words, where a plain clip keeps four of four.
+    expect(readKeyWords(every, [words], ['page']).keys[0]).toEqual([2, 5, 9, 13, 14, 15, 20, 24, 28])
+    expect(readKeyWords(every, [words]).keys[0]).toEqual([2, 5, 9, 13, 14, 15, 16])
+    // And never more than one for every three words.
+    const all = { clips: [{ clip: 0, words: words.map((_, i) => i).filter((i) => i % 2 === 0), hook: '', open: 0, mood: 'curious' as const }] }
+    expect(readKeyWords(all, [words], ['page']).keys[0]).toHaveLength(10)
+  })
+
   it('leaves a clip Claude said nothing of with none, and curious music', () => {
     expect(readKeyWords({ clips: [] }, clips)).toEqual({ keys: [[], []], hooks: ['', ''], opens: [0, 0], moods: ['curious', 'curious'] })
     expect(cleanHook('  Healed   in  a kitchen. ')).toBe('Healed in a kitchen')

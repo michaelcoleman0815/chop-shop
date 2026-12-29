@@ -115,16 +115,23 @@ describe.skipIf(!FFMPEG)('a quiet voice in a room', () => {
     const plain = await render(t, [], 'noisy-plain')
     const cleaned = await render(t, [{ op: 'voice', polish: 0, room: true }], 'noisy-room')
     // Pauses the cut keeps whole: those inside a beat (between beats it keeps 0.2 s).
-    for (const k of [5, 6, 9]) expect(room(cleaned, k), `the pause after word ${k}`).toBeLessThan(room(plain, k) - 10)
-    // The voice is as loud against the target as it was, and the soft sentence is not taken for the room.
+    // Down enough to hear, never so far that the room switches off between words.
+    for (const k of [5, 6, 9]) {
+      expect(room(cleaned, k), `the pause after word ${k}`).toBeLessThan(room(plain, k) - 1)
+      expect(room(cleaned, k), `the pause after word ${k}`).toBeGreaterThan(room(plain, k) - 10)
+    }
+    // The voice is as loud against the target as it was. The soft sentence, 10 dB under the rest, comes up most of the
+    // way to it and is still the softer one.
     expect(Math.abs(voice(cleaned) - voice(plain))).toBeLessThan(1.5)
-    expect(Math.abs(buzzOf(cleaned, 9) - buzzOf(plain, 9))).toBeLessThan(2)
+    expect(buzzOf(cleaned, 9)).toBeGreaterThan(buzzOf(plain, 9) + 3)
+    expect(buzzOf(cleaned, 9)).toBeLessThan(voice(cleaned) - 1)
     // The amen in a pause is not dipped.
     const amen = (m: Made): number => {
       const at = m.resolved.words[1].outEnd + (AMEN[0] - said[1].endSec) + 0.05
       return toneLevel(ffmpeg, m.out, at, 0.1, 1000) - voice(m)
     }
-    expect(Math.abs(amen(cleaned) - amen(plain))).toBeLessThan(1.5)
+    // The ride and the hold move it a little against the voice; a dipped one would be 9 dB down.
+    expect(amen(cleaned)).toBeGreaterThan(amen(plain) - 4)
     // Every word lands where it did: the print and afftdn's delay come off exactly.
     const band = 'bandpass=f=220:width_type=q:w=4,bandpass=f=220:width_type=q:w=4'
     const was = onsets(ffmpeg, plain.out, -40, 0.1, band)

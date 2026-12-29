@@ -271,6 +271,7 @@ const UNSAVED: ReadonlySet<Op['op']> = new Set<Op['op']>([
   'fill',
   'box',
   'stack',
+  'stage',
   'fx-add',
   'fx-update',
   'fx-remove',

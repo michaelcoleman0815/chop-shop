@@ -11,6 +11,8 @@ import { saidDetails, toolSaid, type Detail } from '../shared/failure'
 import { placeFile } from './export-paths'
 import { claudeWriter, writeUploadKit } from './upload-kit'
 import { isShort, UPLOAD_SUFFIXES, type UploadKit } from '../shared/upload'
+import { onStage, type StagePlate } from './stage'
+import { offStage } from '../shared/stage/plain'
 import { frameSize, renderCut, type ClipSoundOptions, type GraphOptions, type OverlaySpan, type RenderCutOptions, type RenderSource } from './cut-render'
 import { facesThrough, type CutawayPictures } from '../shared/faces'
 import { cutawayClock } from '../shared/edit/playback'
@@ -134,6 +136,8 @@ export interface WorkHost {
     niche?: string | null
     mode?: MouthMode
   }) => Promise<Watched>
+  /** Cuts the speaker out and stands them on the cut's page (main/stage); null where this computer cannot. */
+  stage?: (input: { cut: Cut; resolved: Resolved; sources: Source[]; onProgress?: (fraction: number) => void }) => Promise<StagePlate | null>
   /** Draws the cut's motion graphics to overlay files; empty overlays when it has none. */
   motion(input: CutMotionInput): Promise<{ overlays: OverlaySpan[]; under?: OverlaySpan[]; scene: MotionScene }>
   /**
@@ -448,7 +452,7 @@ export async function renderEdit(
     // What each recording has now. One the cut no longer uses may be gone
     // from the disk; nothing reads it, and one the cut does use is named in
     // a sentence before anything renders. A podcast has sound and no picture.
-    const sources: RenderSource[] = await Promise.all(
+    let sources: RenderSource[] = await Promise.all(
       doc.sources.map(async (s) => {
         const facts = await probeSource(host.ffprobe(), s.path).catch(() => null)
         if (!facts) return { ...s, hasAudio: false }
@@ -459,7 +463,12 @@ export async function renderEdit(
     rendering = final ? join(workDir, 'export.mp4') : join(await previewDir(), `${doc.id}-v${n}-${Date.now()}.mp4`)
     // The brand this version is made in: its graphics, caption colours and logo.
     const brand = await brandOfDoc(doc)
-    const progress = (f: number): void => report(stage, Math.round(f * 100))
+    // A speaker on a page of their own: cut out and stood on it first, the longest part of making one, then played as
+    // another camera on the same take. Where they cannot be cut out, the recording fills the frame with plain captions.
+    const page = cut.stage && host.stage ? await host.stage({ cut, resolved, sources, onProgress: (f) => report('Cutting the speaker out', Math.round(f * 60)) }) : null
+    if (page) ({ cut, sources } = onStage(cut, sources, page))
+    else if (cut.stage) cut = offStage(cut)
+    const progress = (f: number): void => report(stage, Math.round(page ? 60 + f * 40 : f * 100))
     // A speaker's head over a split's seam is drawn through the person cut out of them; where this computer cannot
     // cut one out, it stays under the seam, and the captions and graphics placed by their face agree.
     const popped = cut.beats.some((b) => headOverSeam(b.treatment))
@@ -471,7 +480,7 @@ export async function renderEdit(
     const firstSource = sources.find((s) => s.id === resolved.pieces[0]?.source) ?? sources[0]
     // The person in each kept in the middle as they move, and its slow zoom, before anything is placed by it.
     cut = framedCutaways(cut, resolved, cutaways, frameSize(cut.aspect, firstSource))
-    const faces = cutaways ? facesThrough(cut, resolved, sources, frameSize(cut.aspect, firstSource), cutaways) : undefined
+    const faces = page ? page.faces : cutaways ? facesThrough(cut, resolved, sources, frameSize(cut.aspect, firstSource), cutaways) : undefined
     // Graphics first: drawn frame by frame, then laid over the picture in the final pass.
     const motion = await host.motion({
       cut,
@@ -480,6 +489,7 @@ export async function renderEdit(
       sources,
       assets: doc.assets,
       ...(faces ? { faces } : {}),
+      stage: page,
       brand,
       quality: req.quality,
       ffmpeg: host.ffmpeg(),

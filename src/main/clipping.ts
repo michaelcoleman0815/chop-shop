@@ -23,6 +23,7 @@ import { claudeErrorText, MODEL } from './planner'
 import { detectFaces, findLayout, hasFaceFinder, type VisionSample } from './track'
 import { downloadSpeakerModel, findSpeakers } from './speakers'
 import { measureMouth } from './mouth'
+import { readLight } from './skin'
 import { linkFaces, planCrops } from '../shared/vision/faces'
 import { seatsOfSpeakers, subjectOfSpeakers, type MouthFrames } from '../shared/speakers/seats'
 import { NO_FACE_FINDER, thisComputer } from '../shared/platform'
@@ -36,6 +37,7 @@ import {
   clipDoc,
   clipsReply,
   listOf,
+  looksFor,
   measureRecording,
   MIN_RECORDING_SEC,
   planRecording,
@@ -45,8 +47,10 @@ import {
   startsClause,
   streamLine,
   strongOpening,
+  turnsFor,
   wordsToRead,
   type ClipAsk,
+  type ClipPage,
   type ClipProfile,
   type ClipsFound,
   type ClipsReply,
@@ -58,15 +62,17 @@ import {
   type SoundStretch,
   lessonsFrom
 } from '../shared/clipping'
-import { CLOSE_PROMPT, cutsOnPauses, heardClosely } from '../shared/clipping/restarts'
+import { CLOSE_PROMPT, cutsOnPauses, heardClosely, heldTooLong, restartsIn, saidAgain, wordedBy } from '../shared/clipping/restarts'
 import type { SuggestedClip, Transcript, TranscriptWord } from '../shared/types'
 import { saidDetails, toolSaid, type Detail } from '../shared/failure'
 import { withoutSoundNotes } from './whisper-parse'
 import { sermonPad, type BedMood } from './pads'
 import { keyWordsFor, type ClipKind } from './key-words'
+import { canMakePages, readPicture } from './picture-words'
 import { presetById } from '../shared/caption-presets'
 import { clock } from '../shared/presets/preset'
 import type { CaptionSpec } from '../shared/edit/schema'
+import type { Look } from '../shared/edit/look'
 
 /**
  * /clipping, the main process's half: many short clips from long
@@ -133,6 +139,11 @@ export interface ClippingTools {
    * words read as they did. Absent, a clip keeps the words first heard.
    */
   hear?: (path: string, startSec: number, durationSec: number, recordingSec: number) => Promise<TranscriptWord[]>
+  /**
+   * The same stretch heard by the best model on this computer, for the words to read right on screen; none where
+   * that is the one it was heard with already, or there isn't one. Too slow for a whole service, quick for a clip.
+   */
+  hearWell?: (path: string, startSec: number, durationSec: number, recordingSec: number) => Promise<TranscriptWord[]>
   /** Where the picture holds still for at least `minSec`. */
   frozen: (path: string, durationSec: number) => Promise<{ startSec: number; endSec: number }[]>
   envelope: (path: string, startSec: number, durationSec: number) => Promise<Envelope>
@@ -150,10 +161,20 @@ export interface ClippingTools {
   mouth?: (path: string, samples: VisionSample[], startSec: number, durationSec: number) => Promise<MouthFrames | null>
   shots: (path: string, startSec: number, durationSec: number) => Promise<number[]>
   /**
+   * What takes the stage's light off the speaker's face over a stretch (main/skin), from face samples timed from
+   * `startSec`; null where it is in natural colour. Absent, a clip keeps the light it was filmed in.
+   */
+  light?: (path: string, samples: VisionSample[], startSec: number) => Promise<Look | null>
+  /**
    * Where a stream's camera sits over its game (main/stream-read), for a recording of a stream or a game: its
    * clips are then streamers' own Shorts, the camera over the game. Absent or null, they are framed as any other.
    */
   layout?: (path: string, startSec: number, endSec: number) => Promise<StreamLayout | null>
+  /**
+   * What is on the picture through a stretch that a page has to work round (main/picture-words), less any of it left out.
+   * Null where no page can be made (shared/stage). Absent, clips wear their kind's plain looks.
+   */
+  page?: (path: string, startSec: number, endSec: number, skips: { startSec: number; endSec: number }[]) => Promise<ClipPage | null>
   /** Who picks the moments. */
   engine: () => Promise<{ by: Picker; model: string | null }>
   suggest: typeof suggestClips
@@ -178,6 +199,9 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 
 /** From this long, a recording is heard for its clips on the small model, whatever Settings choose for edits. */
 export const FAST_HEARING_SEC = 10 * 60
+
+/** The best hearing there is: a clip of a minute in about a quarter of one, measured on the owner's own service. */
+const BEST_HEARING: WhisperModel = 'large-v3-turbo'
 
 /**
  * The model a recording is heard with for its clips. Always one guess at each step (main/whisper-args
@@ -350,12 +374,19 @@ export function defaultTools(): ClippingTools {
       const verbatim = { names: [], again: false, prompt: CLOSE_PROMPT }
       return (await transcribe(path, model, durationSec, () => undefined, startSec, verbatim)).words
     },
+    hearWell: async (path, startSec, durationSec, recordingSec) => {
+      const model = clippingModel(getSettings().whisperModel, recordingSec, await hasModel('small.en'))
+      if (model === BEST_HEARING || !(await hasModel(BEST_HEARING))) return []
+      const verbatim = { names: [], again: false, prompt: CLOSE_PROMPT }
+      return (await transcribe(path, BEST_HEARING, durationSec, () => undefined, startSec, verbatim)).words
+    },
     frozen: (path, durationSec) => frozenStretches(FFMPEG_PATH, path, durationSec),
     envelope: (path, startSec, durationSec) => loudnessEnvelope(FFMPEG_PATH, path, { startSec, durationSec }),
     faces: hasFaceFinder()
       ? (path, startSec, durationSec) => detectFaces(path, startSec, durationSec, FACE_HZ)
       : null,
     shots: (path, startSec, durationSec) => detectShots(path, startSec, durationSec).catch(() => []),
+    light: readLight,
     layout: hasFaceFinder() ? (path, startSec, endSec) => findLayout(path, startSec, endSec) : undefined,
     speakers: async (path, words, progress) => {
       await downloadSpeakerModel()
@@ -371,6 +402,7 @@ export function defaultTools(): ClippingTools {
       const raw = await measureMouth(FFMPEG_PATH, path, plan, { fps, startSec, durationSec })
       return { times: raw.times, slots: raw.slots }
     },
+    page: canMakePages() ? readPicture : undefined,
     engine: chooseEngine,
     suggest: suggestClips,
     lessons: async (profile) => lessonsFrom(await readMadeClips(madeClipsDir()), profile),
@@ -427,6 +459,73 @@ export function longestPick(plan: RecordingPlan, ask: ClipAsk): { sec: number; w
   const longest = plan.profile.longestSec ?? 0
   if (longest > plan.bounds.maxSec) return { sec: longest, why: 'the longest a Short can run' }
   return { sec: plan.bounds.maxSec, why: `the longest I make a ${plan.profile.label.toLowerCase()} clip` }
+}
+
+/** How long a pick plays from one moment to another, without the side stories left out of it. */
+function playsFor(p: { skips?: { startSec: number; endSec: number }[] }, from: number, to: number): number {
+  const out = (p.skips ?? []).reduce((n, s) => n + Math.max(0, Math.min(to, s.endSec) - Math.max(from, s.startSec)), 0)
+  return to - from - out
+}
+
+/** A moment's words in runs, those that play and those left out in turn. */
+function runsLeft(words: TranscriptWord[]): TranscriptWord[][] {
+  const runs: TranscriptWord[][] = []
+  for (const w of words) {
+    const run = runs[runs.length - 1]
+    if (run && !!run[0].left === !!w.left) run.push(w)
+    else runs.push([w])
+  }
+  return runs
+}
+
+/**
+ * What was heard after a side story, its first word in the case it was first written in where it finishes the line
+ * begun before: heard on its own, "this is my last | sunrise" came back with a capital. After a full stop it has one.
+ */
+function carriesOn(before: TranscriptWord[], first: TranscriptWord[], heard: TranscriptWord[]): TranscriptWord[] {
+  const last = [...before].reverse().find((w) => !w.left)
+  if (!last || heard.length === 0) return heard
+  const text = heard[0].text.trim()
+  if (/[.!?…]["”’)]*$/.test(last.text.trim())) return [{ ...heard[0], text: capital(text) }, ...heard.slice(1)]
+  if (!/^\p{Ll}/u.test(first[0].text.trim())) return heard
+  return [{ ...heard[0], text: text[0].toLowerCase() + text.slice(1) }, ...heard.slice(1)]
+}
+
+/** Words left out moved off the ones that play either side of them, which hearing again may have placed over them. */
+function leftGiveWay(words: TranscriptWord[]): TranscriptWord[] {
+  const out = words.map((w) => ({ ...w }))
+  let at = -Infinity
+  for (const w of out) {
+    if (w.left) {
+      w.startSec = Math.max(w.startSec, at)
+      w.endSec = Math.max(w.endSec, w.startSec)
+    }
+    at = w.endSec
+  }
+  for (let i = out.length - 1, next = Infinity; i >= 0; i--) {
+    const w = out[i]
+    if (w.left) {
+      w.endSec = Math.min(w.endSec, next)
+      w.startSec = Math.min(w.startSec, w.endSec)
+    }
+    next = w.startSec
+  }
+  return out
+}
+
+/** Which of a clip's words play, by index: all but those of a side story left out and, where they are cut, its restarts. */
+function played(words: TranscriptWord[], restarts: boolean): number[] {
+  const cut = new Set(restarts ? restartsIn(words) : [])
+  return words.flatMap((w, i) => (w.left || cut.has(i) ? [] : [i]))
+}
+
+/** With the capital a sentence starts on. */
+const capital = (t: string): string => t.replace(/^\P{L}*\p{Ll}/u, (c) => c.toUpperCase())
+
+/** How long nobody speaks after a moment, up to a second, for a clip to end on. */
+function quietAfter(words: { startSec: number }[], sec: number): number {
+  const next = words.find((w) => w.startSec > sec - 0.05)
+  return next ? Math.max(0, Math.min(1, next.startSec - sec)) : 1
 }
 
 /** A length as said: "45 seconds", "a minute", "3 minutes", "2:30". */
@@ -493,19 +592,21 @@ async function pickWithModel(
   }
   // Held to the longest a clip may run, not the length most land inside, so a story told whole stays whole. Past
   // it, a pick ends at the last sentence that fits, and keeps where it would have ended so the reply can say so.
+  const strong = picked.filter((p) => p.score >= (plan.profile.least ?? 0))
   const shaped = shapePicks(
-    picked.map((p) => ({ ...p, pickedEndSec: Math.max(p.startSec, p.endSec) })),
+    strong.map((p) => ({ ...p, pickedEndSec: Math.max(p.startSec, p.endSec) })),
     {
       words: facts.words,
       sentences: plan.sentences,
       regions: plan.regions,
-      bounds: { minSec: plan.bounds.minSec, maxSec: longest.sec },
+      // A length asked for is kept to; otherwise one that lands a little early ends where it lands.
+      bounds: { minSec: ask.length ? plan.bounds.minSec : Math.min(plan.bounds.minSec, plan.profile.shortestSec ?? Infinity), maxSec: longest.sec },
       avoid
     }
   ).slice(0, want)
   return shaped.map(({ pickedEndSec, ...p }: ModelPick & { pickedEndSec: number }) =>
     // Ended sooner for its length: from where it starts, the end picked lies past the longest it may run.
-    pickedEndSec - p.startSec > longest.sec + 0.5 && p.endSec < pickedEndSec - 0.5
+    playsFor(p, p.startSec, pickedEndSec) > longest.sec + 0.5 && p.endSec < pickedEndSec - 0.5
       ? { ...p, shortened: { endSec: pickedEndSec, underSec: longest.sec, why: longest.why } }
       : p
   )
@@ -523,8 +624,16 @@ const SPARE_PICKS = 4
 /** A clip filmed through the crowd for this share of it or more is one the popular clips would not post. */
 export const CROWD_SHARE = 0.3
 
+/**
+ * A clip said under a verse on the screen behind them for this share of it or more gives way to any with a clear wall:
+ * the frame cuts the verse into pieces over their head, and the stage is dark for it to be read.
+ */
+export const UNDER_SHARE = 0.4
+
 /** Clips filmed through the crowd make up a set this small (the five a sermon should give), and no larger. */
 const FEWEST_CLIPS = 5
+/** And ones said under a verse, a set this small. */
+const FEWEST_CLEAR = 3
 
 // ---------- Clips as edits ----------
 
@@ -570,6 +679,23 @@ async function snapped(
   }
 }
 
+/** Most stretches of a clip heard once more by themselves: each is a second or two of work. */
+const MOST_TOLD = 4
+
+/** The words with a phrase said twice and written once put back, where one of them fills longer than it takes to say. */
+async function told(hear: NonNullable<ClippingTools['hear']>, path: string, recordingSec: number, words: TranscriptWord[]): Promise<TranscriptWord[]> {
+  let out = words
+  const long = words.flatMap((w, i) => (i > 0 && heldTooLong(w) ? [i] : [])).sort((a, b) => words[b].endSec - words[b].startSec - (words[a].endSec - words[a].startSec)).slice(0, MOST_TOLD)
+  // From the last back, so the ones before keep their places.
+  for (const i of long.sort((a, b) => b - a)) {
+    const from = Math.max(0, words[Math.max(0, i - 6)].startSec - 0.2)
+    const to = (words[Math.min(words.length - 1, i + 2)] ?? words[i]).endSec + 0.3
+    const again = saidAgain(words, i, withoutSoundNotes(await hear(path, from, to - from, recordingSec).catch(() => [])))
+    if (again) out = [...out.slice(0, i), ...again, ...out.slice(i + 1)]
+  }
+  return out
+}
+
 /**
  * A clip's words heard again closely, where its kind of clip cuts the lines broken off and begun again
  * (ClipProfile.restarts): a long recording is heard fast for its moments, and that hearing smooths "religion
@@ -582,21 +708,49 @@ async function closely(tools: ClippingTools, path: string, recordingSec: number,
   const to = words[words.length - 1].endSec + 0.5
   try {
     const close = withoutSoundNotes(await tools.hear(path, from, to - from, recordingSec))
-    const heard = heardClosely(words, close)
-    if (!heard) console.warn('[clipping] the close hearing disagreed with the first; keeping the first')
+    const agreed = heardClosely(words, close)
+    if (!agreed) console.warn('[clipping] the close hearing disagreed with the first; keeping the first')
+    const well = tools.hearWell ? withoutSoundNotes(await tools.hearWell(path, from, to - from, recordingSec).catch(() => [])) : []
+    const heard = await told(tools.hear, path, recordingSec, (well.length > 0 ? wordedBy(agreed ?? words, well, words) : agreed) ?? words)
     // Words heard again are whoever said the word first heard under them.
     const said = (t: number): number | undefined =>
       words.find((w) => t >= w.startSec - 0.05 && t <= w.endSec + 0.05)?.speaker
-    return heard
-      ? heard.map((w) => {
+    return heard === words
+      ? words
+      : heard.map((w) => {
           const speaker = w.speaker ?? said((w.startSec + w.endSec) / 2)
           return speaker === undefined ? w : { ...w, speaker }
         })
-      : words
   } catch (err) {
     console.warn('[clipping] could not hear a clip again:', message(err))
     return words
   }
+}
+
+/** The stretches of a moment that play, half a second either side of what is left out, so a join has both its frames. */
+function runsOf(from: number, to: number, skips: { startSec: number; endSec: number }[]): { startSec: number; endSec: number }[] {
+  const runs: { startSec: number; endSec: number }[] = []
+  let at = from
+  for (const s of [...skips].sort((a, b) => a.startSec - b.startSec)) {
+    // One this short is watched through.
+    if (s.endSec - s.startSec < 4) continue
+    runs.push({ startSec: at, endSec: s.startSec + 0.5 })
+    at = s.endSec - 0.5
+  }
+  runs.push({ startSec: at, endSec: to })
+  return runs.filter((r) => r.endSec > r.startSec)
+}
+
+/** What was seen of the speaker through a clip. */
+interface Speaker {
+  subject: Subject | null
+  /** How much of it is filmed through the crowd, 0 to 1. */
+  crowd: number
+  /** How far down the picture their chin is, and how tall their face, as shares of its height. */
+  chin: number | null
+  face: number | null
+  /** What takes the stage's light off their face. */
+  light: Look | null
 }
 
 /**
@@ -609,24 +763,33 @@ export async function speakerIn(
   path: string,
   startSec: number,
   endSec: number,
-  words: TranscriptWord[] = []
-): Promise<{ subject: Subject | null; crowd: number; chin: number | null }> {
-  if (!tools.faces) return { subject: null, crowd: 0, chin: null }
+  words: TranscriptWord[] = [],
+  /** Whether the light on their face is read too (ClipProfile.skin). */
+  lit = false,
+  /** The side stories left out of it, which nobody watches. */
+  skips: { startSec: number; endSec: number }[] = []
+): Promise<Speaker> {
+  if (!tools.faces) return { subject: null, crowd: 0, chin: null, face: null, light: null }
   const from = Math.max(0, startSec - 0.5)
   const length = endSec - from + 0.5
   try {
-    const samples = await tools.faces(path, from, length)
+    const samples: VisionSample[] = []
+    for (const run of runsOf(from, from + length, skips))
+      for (const s of await tools.faces(path, run.startSec, run.endSec - run.startSec))
+        samples.push({ ...s, t: s.t + run.startSec - from })
     const crowd = crowdShare(samples)
     const chin = chinIn(samples)
-    if (!samples.some((s) => s.faces.length > 0)) return { subject: null, crowd, chin }
+    const face = faceIn(samples)
+    if (!samples.some((s) => s.faces.length > 0)) return { subject: null, crowd, chin, face, light: null }
+    const light = lit && tools.light ? await tools.light(path, samples, from).catch(() => null) : null
     const cuts = (await tools.shots(path, from, length)).map((t) => Math.round((from + t) * 1000) / 1000)
     const subject = (await followTalk(tools, path, samples, from, length, words)) ?? subjectFrom(samples, length, FACE_HZ, from)
     const all = [...new Set([...(subject.cuts ?? []), ...cuts])].sort((a, b) => a - b)
     // The camera's cuts kept apart from the turns to another speaker, which only move a crop.
     const shots = cuts.length > 0 ? { shots: cuts } : {}
-    return { subject: all.length > 0 ? { ...subject, cuts: all, ...shots } : subject, crowd, chin }
+    return { subject: all.length > 0 ? { ...subject, cuts: all, ...shots } : subject, crowd, chin, face, light }
   } catch {
-    return { subject: null, crowd: 0, chin: null }
+    return { subject: null, crowd: 0, chin: null, face: null, light: null }
   }
 }
 
@@ -634,6 +797,15 @@ export async function speakerIn(
  * How far down the picture the speaker's chin is for four fifths of a clip or more, for its words to keep off
  * (shared/clipping/doc): the biggest face's in each look at it. Null where a face is hardly ever found.
  */
+/** How tall the speaker's face is, as a share of the picture's height: the middle of what was seen. */
+export function faceIn(samples: VisionSample[]): number | null {
+  const tall = samples
+    .filter((s) => s.faces.length > 0)
+    .map((s) => s.faces.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a)).h)
+    .sort((a, b) => a - b)
+  return tall.length >= Math.max(1, samples.length / 5) ? tall[Math.floor(tall.length / 2)] : null
+}
+
 export function chinIn(samples: VisionSample[]): number | null {
   const chins = samples
     .filter((s) => s.faces.length > 0)
@@ -889,6 +1061,7 @@ export async function findClips(
     toWord?: number
     /** Ended sooner than the model picked it, to keep to the length asked or the longest a clip may run. */
     shortened?: Shortened
+    skips?: { startSec: number; endSec: number }[]
   }
   const picks: Pick[] = []
   for (const r of read) {
@@ -919,27 +1092,38 @@ export async function findClips(
 
   // Where the speaker is in each, and how much of it is filmed through the crowd: the count each recording
   // wants, from the front first, best first; a moment filmed through the crowd only where there are not enough.
-  const looked: { pick: Pick; subject: Subject | null; crowd: number; chin: number | null }[] = []
+  const captions = brand.autoApply ? (brandStyle(brand).captions ?? {}) : {}
+  const brandCaptions = brand.autoApply && Object.keys(captions).length > 0
+  const looked: ({ pick: Pick; page: ClipPage | null } & Speaker)[] = []
   if (picks.length > 0 && tools.faces) progress({ stage: 'Looking at each moment', percent: 95 })
   const wordsOf = new Map(read.map((r) => [r.facts.path, r.facts.words]))
-  for (const p of picks)
-    looked.push({
-      pick: p,
-      ...(await time('watching', () => speakerIn(tools, p.path, p.startSec, p.endSec, wordsOf.get(p.path) ?? [])))
-    })
+  const litOf = new Map(read.map((r) => [r.facts.path, !!r.plan.profile.skin]))
+  // Where a clip can stand on a page of its own, what is on its picture already. A brand with captions of its own keeps
+  // them, and nobody is stood on a page whose face was never found.
+  const staged = new Set(read.filter((r) => (r.plan.profile.looks ?? []).some((l) => l.stage)).map((r) => r.facts.path))
+  for (const p of picks) {
+    const them = await time('watching', () => speakerIn(tools, p.path, p.startSec, p.endSec, wordsOf.get(p.path) ?? [], litOf.get(p.path), p.skips))
+    const able = staged.has(p.path) && !!tools.page && !brandCaptions && !!them.face
+    const page = able ? await time('watching', () => tools.page!(p.path, p.startSec, p.endSec, p.skips ?? [])).catch(() => null) : null
+    looked.push({ pick: p, page, ...them })
+  }
   const chosen: typeof looked = []
   let throughCrowd = 0
+  let underVerse = 0
   for (const r of read) {
     const own = looked.filter((l) => l.pick.path === r.facts.path)
-    const front = own.filter((l) => l.crowd < CROWD_SHARE)
+    const under = (l: (typeof own)[number]): boolean => l.crowd < CROWD_SHARE && (l.page?.under ?? 0) >= UNDER_SHARE
+    const front = own.filter((l) => l.crowd < CROWD_SHARE && !under(l))
     // Where they fill the set, the least crowded first: a moment the crowd blocks now and then over one it hides.
     const crowded = own.filter((l) => l.crowd >= CROWD_SHARE).sort((a, b) => a.crowd - b.crowd || b.pick.score - a.pick.score)
     // Filmed through the crowd only to make up a handful, never to make up the count.
     const enough = Math.min(r.plan.count, Math.max(front.length, FEWEST_CLIPS))
     const taken = [...front, ...crowded].slice(0, enough)
+    taken.push(...own.filter(under).slice(0, Math.max(0, Math.min(r.plan.count, FEWEST_CLEAR) - taken.length)))
     // Counted only where the moment would have made the set on its words alone.
     const top = own.slice(0, r.plan.count)
     throughCrowd += crowded.filter((l) => top.includes(l) && !taken.includes(l)).length
+    underVerse += own.filter((l) => under(l) && top.includes(l) && !taken.includes(l)).length
     chosen.push(...taken)
   }
   chosen.sort((a, b) => b.pick.score - a.pick.score || a.pick.startSec - b.pick.startSec)
@@ -948,6 +1132,7 @@ export async function findClips(
     notes.push(
       `I left out ${throughCrowd === 1 ? 'a moment' : `${throughCrowd} moments`} filmed mostly from behind the congregation.`
     )
+  if (underVerse > 0) notes.push(`I left out ${underVerse === 1 ? 'a moment' : `${underVerse} moments`} said under a verse on the screen, which would be cut off in the frame.`)
 
   // Where the camera sits in a stream, read over the whole recording and over each clip of it: a stream changes
   // scenes, and its camera with them (bigger in the menus than in play), so a clip's own reading wins, and the
@@ -971,8 +1156,6 @@ export async function findClips(
   }
 
   // Each moment as its own edit.
-  const captions = brand.autoApply ? (brandStyle(brand).captions ?? {}) : {}
-  const brandCaptions = brand.autoApply && Object.keys(captions).length > 0
   const clips: FoundClip[] = []
   let followed = 0
   // Each clip's words, moved onto their sound.
@@ -986,10 +1169,18 @@ export async function findClips(
         ? r.facts.words.slice(p.fromWord, p.toWord + 1)
         : r.facts.words.filter((w) => w.startSec >= p.startSec - 0.01 && w.endSec <= p.endSec + 0.01)
     // Heard again closely where its restarts are cut, so they are in its words to cut.
-    let inside = first
+    // A side story inside the moment stays in its script, struck, so it can be put back; only what plays is heard again.
+    const marked = (w: TranscriptWord): TranscriptWord => {
+      const at = (w.startSec + w.endSec) / 2
+      return (p.skips ?? []).some((s) => at > s.startSec && at < s.endSec) ? { ...w, left: true } : w
+    }
+    let inside = first.map(marked)
     if (r.plan.profile.restarts && tools.hear) {
       progress({ stage: `Listening closely to each moment (${k + 1} of ${picks.length})`, percent: 95 })
-      inside = await time('making clips', () => closely(tools, p.path, r.meta.durationSec, first))
+      inside = []
+      for (const run of runsLeft(first.map(marked)))
+        inside.push(...(run[0].left ? run : carriesOn(inside, run, await time('making clips', () => closely(tools, p.path, r.meta.durationSec, run)))))
+      inside = leftGiveWay(inside)
     }
     const restarts = !!r.plan.profile.restarts
     said.push({ inside, words: await time('making clips', () => snapped(tools, p.path, inside, restarts)) })
@@ -997,6 +1188,10 @@ export async function findClips(
   // The words each preacher leans on, for captions that set them in the accent, and each clip's hook, for
   // looks that put one on screen: one ask for the set.
   const profileOf = (p: Pick): ClipProfile => read.find((x) => x.facts.path === p.path)!.plan.profile
+  // With what is on each one's picture, its turn among the looks.
+  const pages = picks.map((p, k) => (layouts.get(p)?.cam ? null : chosen[k].page))
+  const turns = turnsFor(picks.map((p, k) => ({ profile: profileOf(p), page: pages[k] })))
+  const onPage = (k: number): boolean => !!looksFor(profileOf(picks[k]), pages[k])[turns[k]]?.stage
   // A stream whose camera was found makes streamers' Shorts, each with its line at the join.
   const asking = picks.some(
     (p) =>
@@ -1008,8 +1203,8 @@ export async function findClips(
     asking && tools.keyWords && engine.by === 'claude'
       ? await time('making clips', () =>
           tools.keyWords!(
-            said.map((c) => c.words.map((w) => w.text)),
-            picks.map((p): ClipKind => (layouts.get(p)?.cam ? 'stream' : 'talk'))
+            said.map((c, k) => played(c.words, !!profileOf(picks[k]).restarts).map((i) => c.words[i].text)),
+            picks.map((p, k): ClipKind => (layouts.get(p)?.cam ? 'stream' : onPage(k) ? 'page' : 'talk'))
           )
         ).catch(
           () => null
@@ -1025,18 +1220,19 @@ export async function findClips(
     // Opening on the line itself, not the run-up or the filler before it ("And, but if…"), so long as what
     // is left is still a clip.
     const all = said[k].words
-    const asked = marks?.opens?.[k] ?? 0
+    // Asked about only the words that play: what it said, back on the moment's own.
+    const plays = played(all, !!r.plan.profile.restarts)
+    const asked = plays[marks?.opens?.[k] ?? 0] ?? 0
     let from = strongOpening(all, asked > 0 && startsClause(all, asked) ? asked : 0)
     const left = (i: number): number => (all.length ? all[all.length - 1].endSec - (all[i]?.startSec ?? 0) : 0)
     if (from > 0 && left(from) < Math.min(r.plan.bounds.minSec, 0.8 * left(0))) from = strongOpening(all, 0)
     if (from > 0 && left(from) < Math.min(r.plan.bounds.minSec, 0.8 * left(0))) from = 0
     const inside = said[k].inside.slice(from)
-    const marked = new Set((keys[k] ?? []).map((i) => i - from).filter((i) => i >= 0))
+    const marked = new Set((keys[k] ?? []).map((i) => (plays[i] ?? -1) - from).filter((i) => i >= 0))
     // Opened mid-sentence, the first word takes the capital a sentence would give it.
-    const capital = (t: string): string => t.replace(/\p{Ll}/u, (c) => c.toUpperCase())
     const words = all
       .slice(from)
-      .map((w, i) => (i === 0 && from > 0 ? { ...w, text: capital(w.text) } : w))
+      .map((w, i) => (i === 0 ? { ...w, text: capital(w.text) } : w))
       .map((w, i) => (marked.has(i) ? { ...w, key: true } : w))
     const subject = chosen[k].subject
     if (subject) followed++
@@ -1070,8 +1266,12 @@ export async function findClips(
       reframe: !!subject,
       ...(music ? { music } : {}),
       // Its turn among the looks, and its hook: Claude's, or its title where there was no Claude to ask.
-      variant: k,
-      chin: chosen.find((c) => c.pick === p)?.chin ?? null,
+      variant: turns[k],
+      page: pages[k],
+      chin: chosen[k].chin,
+      face: chosen[k].face,
+      light: chosen[k].light,
+      quietSec: quietAfter(r.facts.words, inside[inside.length - 1]?.endSec ?? p.endSec),
       hook: stack ? streamLine(marks?.hooks[k] || p.title, words) : marks?.hooks[k] || p.title,
       ...(stack ? { stack } : {}),
       tailSec: Math.max(0, p.endSec - (inside[inside.length - 1]?.endSec ?? p.endSec))

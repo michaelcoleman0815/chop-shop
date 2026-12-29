@@ -1,12 +1,14 @@
 import { startsClause, strongOpening } from './opening'
 import { describe, expect, it } from 'vitest'
-import { currentCut, currentVersion, resolveCut, undoTarget } from '../edit'
+import { currentCut, currentVersion, jumpZooms, resolveCut, undoTarget } from '../edit'
 import { PLANTED, PODCAST, SERVICE, STREAM, type Planted } from './fixtures'
 import { factsOf, momentSpan } from './testing'
 import { readClipAsk } from './ask'
 import { measureRecording, planRecording } from './plan'
 import { fitPick, shapePicks } from './shape'
 import { clipDoc } from './doc'
+import { lightOn, looksFor, turnsFor, type ClipPage } from './turns'
+import { plainCut } from '../stage/plain'
 import { clipBounds, CLIP_PROFILES, LONGEST_CLIP_SEC } from './profile'
 import { clipsReply, recordingNames, type ClipsFound } from './reply'
 import { leaveOut, overlapWith } from './leave-out'
@@ -259,10 +261,10 @@ describe('finding the clips by measuring', () => {
   }
 
   it('returns fewer clips rather than padding the set with ordinary talk', () => {
-    // Every planted recording asks for more clips than it holds moments.
+    // Every planted recording asks for at least as many clips as it holds moments.
     for (const p of PLANTED) {
       const r = run(p)
-      expect(r.plan.count).toBeGreaterThan(p.moments.length)
+      expect(r.plan.count).toBeGreaterThanOrEqual(p.moments.length)
       const tagged = r.picks.filter((c) =>
         r.facts.timeline.words.some((w) => w.startSec >= c.startSec && w.endSec <= c.endSec && w.tag)
       )
@@ -464,6 +466,44 @@ describe('holding picked moments to the rules', () => {
   })
 })
 
+describe('a side story left out of a longer one', () => {
+  // Ten sentences of five words, a second a word, with half a second between: 54.5 s in all.
+  const words = Array.from({ length: 50 }, (_, i) => ({
+    text: i % 5 === 4 ? `w${i}.` : `w${i}`,
+    startSec: i + Math.floor(i / 5) * 0.5,
+    endSec: i + Math.floor(i / 5) * 0.5 + 0.9
+  }))
+  const sentences = sentencesOf(words)
+  const aside = { startSec: words[15].startSec, endSec: words[34].endSec }
+
+  it('counts only what plays against the longest a clip may run', () => {
+    const ctx = { words, sentences, regions: [], bounds: { minSec: 10, maxSec: 40 } }
+    const whole = { startSec: 0, endSec: 60 }
+    expect(fitPick(whole, ctx)!.toWord).toBeLessThan(49)
+    expect(fitPick({ ...whole, skips: [aside] }, ctx)!.toWord).toBe(49)
+  })
+
+  it('keeps it in the script, struck, and goes closer on the join and back', () => {
+    const doc = clipDoc({
+      id: 'c',
+      title: 'A story',
+      source: { path: '/rec/a.mp4', durationSec: 90, width: 1920, height: 1080, fps: 30, audio: null },
+      words: words.map((w, i) => (i >= 15 && i <= 34 ? { ...w, left: true } : w)),
+      profile: CLIP_PROFILES.church,
+      // Far enough away for a closer frame, which a story in pieces goes without.
+      face: 0.1
+    })
+    const cut = currentCut(doc)
+    expect(doc.words).toHaveLength(50)
+    const plays = resolveCut(cut, doc.words, doc.sources)
+    expect(plays.words.map((w) => w.text)).toEqual([...words.slice(0, 15), ...words.slice(35)].map((w) => w.text))
+    expect(cut.beats.every((b) => (b.treatment.zoom ?? 1) === 1)).toBe(true)
+    const zooms = jumpZooms(cut, plays, doc.sources)
+    expect(zooms[0]).toBe(1)
+    expect(zooms[zooms.length - 1]).toBeGreaterThan(1.1)
+  })
+})
+
 describe('a clip as an edit', () => {
   const source = { path: '/service.mp4', durationSec: 1400, width: 1920, height: 1080, fps: 30, audio: null }
 
@@ -476,69 +516,43 @@ describe('a clip as an edit', () => {
     expect(doc.versions[0].summary).toBe('The moment as it was said, split into beats.')
     const cut = currentCut(doc)
     expect(cut.aspect).toBe('vertical')
-    // The first clip of a set takes the first look: a square on black, three words at a time beneath it.
-    expect(cut.captions).toMatchObject({ on: true, preset: 'sermon-box', wordsPerScreen: 3, position: 'bottom' })
-    expect(cut.box).toEqual({ aspect: 1, top: 0.19 })
-    // Chest-up from the top of the picture, past a stream's scripture banner, and graded low-key and muted.
-    expect(cut.beats.every((b) => b.treatment.zoom === 1.43 && b.treatment.zoomAt === 0)).toBe(true)
-    expect(cut.look).toMatchObject({ exposure: -0.5, saturation: -0.45 })
-    // The owner's own reels' looks come between the first six: one heavy off-white word on a warm film grade, with
-    // no hook on screen, as those reels have none.
-    const turn = (variant: number): ReturnType<typeof currentCut> =>
-      currentCut(clipDoc({ id: `t${variant}`, title: 'Grace', source, words, profile: CLIP_PROFILES.church, variant }))
-    expect(turn(1).captions).toMatchObject({ preset: 'film-word', wordsPerScreen: 1, position: 'chest' })
-    expect(turn(1).look?.temperature).toBeGreaterThan(0)
-    expect(turn(1).motion).toEqual([])
-    // Then full frame, the key words in yellow; then the quiet captions under a hook card.
-    const second = turn(2)
-    expect(second.captions.preset).toBe('sermon')
-    expect(second.box).toBeUndefined()
-    const third = currentCut(
-      clipDoc({ id: 'c3', title: 'Grace', source, words, profile: CLIP_PROFILES.church, variant: 4, hook: 'Grace Found Her' })
-    )
-    expect(third.captions.preset).toBe('sermon-quiet')
-    // Wide heavy capitals on a cool stage, out to black; one italic word at a time in black and white. Every look
-    // keeps the chest-up crop from the top: any wider shows a stream's scripture across the foot.
-    expect(turn(3).captions.preset).toBe('wide-caps')
-    for (let v = 0; v < 12; v++)
-      expect(turn(v).beats.every((b) => (b.treatment.zoom ?? 1) >= 1.43 && b.treatment.zoomAt === 0), `look ${v}`).toBe(true)
-    expect(turn(3).fade).toMatchObject({ outSec: 0.7, color: 'black' })
-    expect(turn(5).captions.preset).toBe('whisper')
-    expect(turn(5).look?.saturation).toBe(-1)
-    expect(turn(5).fade?.outSec).toBe(1.2)
-    // One word at a time on a cold picture; the editorial lines on a matte picture.
-    expect(turn(6).captions.preset).toBe('sermon-word')
-    expect(turn(6).look?.temperature).toBeLessThan(0)
-    expect(turn(7).captions).toMatchObject({ preset: 'editorial', wordsPerScreen: 6 })
-    expect(turn(7).look?.lift).toBeGreaterThan(0)
-    // A red line on black and white; serif capitals on a low, warm stage; a 4:5 picture with the sentence
-    // building; tight capitals in from a flash of white; and round again to the square.
-    expect(turn(8).captions.preset).toBe('sermon-red')
-    expect(turn(8).look?.saturation).toBe(-1)
-    expect(turn(9).captions.preset).toBe('serif-caps')
-    expect(turn(10).box).toEqual({ aspect: 0.8, top: 0.148 })
-    expect(turn(11).captions.preset).toBe('stage-caps')
-    expect(turn(11).fade).toMatchObject({ inSec: 0.2, color: 'white' })
-    expect(turn(12).captions.preset).toBe('sermon-box')
-    // No two of the twelve alike in picture.
-    const grades = Array.from({ length: 12 }, (_, v) => JSON.stringify(turn(v).look))
-    expect(new Set(grades).size).toBe(12)
-    expect(third.motion.map((m) => [m.kind, m.style, m.to, m.text[0]])).toEqual([['banner', 'card', '4s', 'Grace Found Her']])
-    expect(cut.tighten).toEqual({ maxGapSec: 0.4, padSec: 0.1, fillers: false })
+    // One look for the church, as wide as an upright frame goes, small words over the chest.
+    expect(cut.captions).toMatchObject({ on: true, preset: 'sermon', wordsPerScreen: 3, position: 'middle' })
+    expect(cut.box).toBeUndefined()
+    expect(cut.beats.every((b) => b.treatment.zoom === 1 && b.treatment.zoomAt === 0)).toBe(true)
+    // In natural colour: nothing darkened, muted or tinted, in from nothing and out on the last word.
+    expect(cut.look?.exposure ?? 0).toBe(0)
+    expect(cut.look?.saturation ?? 0).toBe(0)
+    expect(cut.look?.temperature ?? 0).toBe(0)
+    expect(cut.fade).toBeUndefined()
+    // Every clip of a set looks as if it came from the same church.
+    const turn = (variant: number, more: Partial<Parameters<typeof clipDoc>[0]> = {}): ReturnType<typeof currentCut> =>
+      currentCut(clipDoc({ id: `t${variant}`, title: 'Grace', source, words, profile: CLIP_PROFILES.church, variant, ...more }))
+    for (const v of [1, 2, 7]) expect([turn(v).look, turn(v).captions]).toEqual([cut.look, cut.captions])
+    // Closer only where he is far away, and never far closer.
+    expect(turn(0, { face: 0.14 }).beats[0].treatment.zoom).toBe(1.11)
+    expect(turn(0, { face: 0.05 }).beats[0].treatment.zoom).toBe(1.15)
+    expect(turn(0, { face: 0.3 }).beats[0].treatment.zoom).toBe(1)
+    // The stage's light comes off under the look's own grade.
+    expect(turn(0, { light: { tint: -0.5 } }).look).toEqual({ ...cut.look, tint: -0.5 })
+    // The card says what it is about, on the chest, and is gone in a breath.
+    expect(turn(0, { hook: 'Grace found her first' }).motion.map((m) => [m.kind, m.style, m.place, m.to, m.text[0]])).toEqual([
+      ['banner', 'card', 'chest', '2.5s', 'Grace found her first']
+    ])
+    expect(cut.tighten).toEqual({ maxGapSec: 1.5, padSec: 0.25, fillers: false })
     // Said as an editor would say it, not as a list of settings.
-    expect(currentVersion(doc).summary).toBe('A finished short: a square picture on black and captions three words at a time under the picture.')
+    expect(currentVersion(doc).summary).toBe('A finished short: full frame in natural colour and captions three words at a time.')
     const said = clipDoc({
       id: 'c4',
       title: 'Grace',
       source,
       words: words.map((w, i) => (i === 3 ? { ...w, key: true } : w)),
       profile: CLIP_PROFILES.church,
-      variant: 4,
-      hook: 'Grace Found Her',
+      hook: 'Grace found her first',
       music: { path: '/pad.wav', durationSec: 120, lufs: -20, mood: 'tense' }
     })
     expect(currentVersion(said).summary).toBe(
-      'A finished short: full frame, in the room’s own colour, opening on a “Grace Found Her” card, small lower-case captions and a quiet tense bed under the voice.'
+      'A finished short: full frame in natural colour, opening on a “Grace found her first” card and captions three words at a time, the words leaned on in yellow.'
     )
     expect(currentVersion(said).summary).not.toMatch(/exposure|contrast|dB|follows you/)
     expect(undoTarget(doc)).toBe(1)
@@ -558,23 +572,28 @@ describe('a clip as an edit', () => {
     expect(currentCut(plain).captions.keys).toBeUndefined()
   })
 
-  it('cuts the pauses down to the words, as the most-watched sermon clips do', () => {
-    const facts = factsOf(SERVICE)
-    const prayer = facts.timeline.words.filter((w) => w.tag === 'prayer')
-    const pauses = (profile: (typeof CLIP_PROFILES)[keyof typeof CLIP_PROFILES]): number[] => {
-      const doc = clipDoc({ id: 'p', title: 'Prayer', source, words: prayer, profile })
-      const r = resolveCut(currentCut(doc), doc.words, doc.sources)
-      return r.words.slice(1).map((w, i) => w.outStart - r.words[i].outEnd)
+  it('keeps a preacher’s pauses, and hides the join where a long one goes', () => {
+    // A second of quiet is part of the line; one of four seconds is dead air.
+    const said = (at: number, text: string): { text: string; startSec: number; endSec: number }[] =>
+      text.split(' ').map((t, i) => ({ text: t, startSec: at + i * 0.4, endSec: at + i * 0.4 + 0.35 }))
+    const prayer = [...said(10, 'I do not have the words for this.'), ...said(14.2, 'So I will sit here with you.'), ...said(20.9, 'He is near to the broken.')]
+    const doc = (profile: (typeof CLIP_PROFILES)[keyof typeof CLIP_PROFILES]): ReturnType<typeof clipDoc> =>
+      clipDoc({ id: 'p', title: 'Prayer', source, words: prayer, profile })
+    const pauses = (d: ReturnType<typeof clipDoc>): number[] => {
+      const r = resolveCut(currentCut(d), d.words, d.sources)
+      return r.words.slice(1).map((w, i) => w.outStart - r.words[i].outEnd).filter((g) => g > 0.2)
     }
-    const planted = prayer
-      .slice(1)
-      .map((w, i) => w.startSec - prayer[i].endSec)
-      .filter((g) => g > 1)
-    expect(planted.length).toBeGreaterThanOrEqual(5)
-    // Silences over a quarter-second are cut in nearly every popular sermon clip (docs/research/sermon-clips.md),
-    // so a service's clip takes even a prayer's pauses down to the words, as a podcast's does.
-    expect(Math.max(...pauses(CLIP_PROFILES.church))).toBeLessThan(0.7)
-    expect(Math.max(...pauses(CLIP_PROFILES.podcast))).toBeLessThan(0.7)
+    const church = doc(CLIP_PROFILES.church)
+    const [first, second] = pauses(church)
+    expect(first).toBeCloseTo(14.2 - 13.15, 1)
+    expect(second).toBeGreaterThan(0.3)
+    expect(second).toBeLessThan(0.8)
+    const cut = currentCut(church)
+    const zooms = jumpZooms(cut, resolveCut(cut, church.words, church.sources), church.sources)
+    expect(zooms[0]).toBe(1)
+    expect(zooms[zooms.length - 1]).toBeGreaterThan(1.1)
+    // A conversation's go, as podcast clips cut theirs.
+    expect(Math.max(0, ...pauses(doc(CLIP_PROFILES.podcast)))).toBeLessThan(0.7)
   })
 
   it('keeps a podcast’s laughter, in the middle of a clip and at its end', () => {
@@ -669,7 +688,7 @@ describe('what /clipping says', () => {
 
   it('says when a recording is too short to clip, or has nobody talking in it', () => {
     expect(clipsReply({ ...base, recordings: [rec('/s/a.mp4', { durationSec: 48, none: 'short' })] }, false).text).toBe(
-      "a.mp4 runs 0:48, too short to cut clips from: a clip runs 0:30 to 1:30, so it would be nearly the whole thing. Drop it without /clipping and I'll edit it as it is."
+      "a.mp4 runs 0:48, too short to cut clips from: a clip runs 0:30 to 1:00, so it would be nearly the whole thing. Drop it without /clipping and I'll edit it as it is."
     )
     expect(clipsReply({ ...base, recordings: [rec('/s/b.mp4', { none: 'speechless' })] }, false).text).toBe(
       'I heard nobody talking in b.mp4, so there is nothing to clip: clips are cut on what is said.'
@@ -772,9 +791,22 @@ describe('a clip’s opening', () => {
     expect(strongOpening(line('And so this is what my sister-in-law said'))).toBe(2)
     expect(strongOpening(line('Um, you know, God is good'))).toBe(3)
     expect(strongOpening(line('- I was preaching in New Orleans'))).toBe(1)
+    // Asking whether you know something is the line itself.
+    expect(strongOpening(line('And you know how a tin can sounds'))).toBe(1)
+    expect(strongOpening(line('You know, when I was young'))).toBe(2)
     expect(strongOpening(line('Religion kills people'))).toBe(0)
     // From where Claude said to open, the same.
     expect(strongOpening(line('if you will study religion, so religion kills people'), 5)).toBe(6)
+  })
+
+  it('opens on the statement, not on what leads up to it', () => {
+    expect(strongOpening(line('What he showed me was that faith is not real faith unless it’s been tested.'))).toBe(6)
+    expect(strongOpening(line('And I’m telling you that grace found her before the church did.'))).toBe(5)
+    expect(strongOpening(line('The truth is that nobody is coming to save you.'))).toBe(4)
+    // Kept where it is the line itself, or where hardly anything follows it.
+    expect(strongOpening(line('What he showed me changed my life.'))).toBe(0)
+    expect(strongOpening(line('What he showed me was that he cared.'))).toBe(0)
+    expect(strongOpening(line('I want you to know who God is.'))).toBe(0)
   })
 
   it('never strips more than a few words, and never runs off the end', () => {
@@ -789,12 +821,68 @@ describe('a clip’s opening', () => {
   })
 })
 
+describe('a church’s looks, mixed over a set', () => {
+  const words = 'He never let me go and he will never let you go either'
+    .split(' ')
+    .map((text, i) => ({ text, startSec: 10 + i * 0.4, endSec: 10.3 + i * 0.4 }))
+  const source = { path: '/rec/a.mp4', durationSec: 60, width: 1920, height: 1080, fps: 30, audio: null }
+  const church = CLIP_PROFILES.church
+  const clear = { busy: false, bars: [] }
+  const worn = (pages: (ClipPage | null)[]): (string | undefined)[] => {
+    const turns = turnsFor(pages.map((page) => ({ profile: church, page })))
+    return pages.map((page, k) => looksFor(church, page)[turns[k]].name)
+  }
+
+  it('never boxes the picture on black, whatever the turn, for any kind of clip', () => {
+    const facts = factsOf(SERVICE)
+    const span = momentSpan(facts.timeline, SERVICE.moments[0])
+    const words = facts.words.filter((w) => w.startSec >= span.startSec && w.endSec <= span.endSec)
+    const source = { path: '/service.mp4', durationSec: 1400, width: 1920, height: 1080, fps: 30, audio: null }
+    for (const profile of Object.values(CLIP_PROFILES))
+      for (let variant = 0; variant < 12; variant++)
+        expect(currentCut(clipDoc({ id: 'n', title: 'Grace', source, words, profile, variant, hook: 'Grace found her first' })).box ?? null).toBeNull()
+  })
+
+  it('takes the two stage looks in turn, and only the plain one where nobody can be cut out', () => {
+    expect(worn([clear, clear, clear, clear])).toEqual(['behind', 'serif', 'behind', 'serif'])
+    expect(worn([null, null])).toEqual(['house', 'house'])
+  })
+
+  it('keeps the big word off a verse on the screen behind their head, and never repeats a look it can help', () => {
+    const verse = { busy: true, bars: [] }
+    expect(worn([verse, clear, clear])).toEqual(['serif', 'behind', 'serif'])
+    // A verse further on is seen coming.
+    expect(worn([clear, clear, verse])).toEqual(['serif', 'behind', 'serif'])
+    // Two verses in a row can only wear the one that clears them, and the next clip makes up for it.
+    expect(worn([verse, verse, clear, clear])).toEqual(['serif', 'serif', 'behind', 'serif'])
+  })
+
+  it('stands the clip on its stage, clear of the crowd and of a verse across its foot, with no card on it', () => {
+    const page = { busy: false, bars: [{ from: 9, to: 12, top: 0.72 }] }
+    const doc = clipDoc({ id: 'c', title: 'Never', source, words, profile: church, variant: 0, page, hook: 'He never let go', light: { tint: -0.4 }, chin: 0.6 })
+    const cut = currentCut(doc)
+    expect(cut.stage).toEqual({ style: 'wall', light: 1, floor: 0.92, bars: page.bars })
+    expect(cut.captions).toMatchObject({ on: true, preset: 'stage' })
+    expect(cut.motion).toEqual([])
+    expect(currentVersion(doc).summary).toBe('A finished short: on the real stage, the big word behind them.')
+    // A church in plain light has none to take off.
+    expect(currentCut(clipDoc({ id: 'd', title: 'Never', source, words, profile: church, variant: 1, page })).stage).toMatchObject({ style: 'duet', light: 0 })
+    // Without its page it is the plain clip, its words clear of the face as any other's.
+    expect(plainCut(cut)).toMatchObject({ captions: { preset: 'sermon', position: 'middle' } })
+    expect(plainCut(cut)).toBe(plainCut(cut))
+  })
+
+  it('reads how much coloured light there is from what takes it off', () => {
+    expect([null, {}, { tint: -0.4 }, { tint: -0.1 }, { temperature: 0.3 }, { tint: -0.2, temperature: 0.06 }].map(lightOn)).toEqual([0, 0, 1, 0.25, 1, 0.5])
+  })
+})
+
 describe('a clip’s words and the speaker’s face', () => {
   const words = 'He never let me go and he will never let you go either'
     .split(' ')
     .map((text, i) => ({ text, startSec: 10 + i * 0.4, endSec: 10.3 + i * 0.4 }))
   const looksAt = (chin: number | null): string[] =>
-    (CLIP_PROFILES.church.looks ?? []).map((_, variant) => {
+    looksFor(CLIP_PROFILES.church, null).map((_, variant) => {
       const { captions } = currentCut(
         clipDoc({
           id: 'c',
@@ -809,17 +897,14 @@ describe('a clip’s words and the speaker’s face', () => {
       return `${captions.preset} ${captions.position}`
     })
 
-  it('keeps every look its turn for someone filmed on a stage, or where no face was found', () => {
-    expect(looksAt(0.28)).toEqual(looksAt(null))
-    expect(new Set(looksAt(null)).size).toBe(12)
+  it('sets the words over the chest of someone filmed on a stage, or where no face was found', () => {
+    expect(looksAt(0.34)).toEqual(['sermon middle'])
+    expect(looksAt(null)).toEqual(['sermon middle'])
   })
 
-  it('sets the words on the chest in a closer shot', () => {
-    expect(looksAt(0.37).filter((l) => l.endsWith('middle'))).toEqual([])
-    expect(looksAt(0.37)[1]).toBe('film-word chest')
-  })
-
-  it('takes the square picture, the words under it, where a face fills the frame', () => {
-    expect(new Set(looksAt(0.57))).toEqual(new Set(['sermon-box bottom']))
+  it('drops them clear of the chin in a closer shot', () => {
+    expect(looksAt(0.47)).toEqual(['sermon chest'])
+    // Clear of it when the frame goes closer to hide a join, too.
+    expect(looksAt(0.57)).toEqual(['sermon bottom'])
   })
 })

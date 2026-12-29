@@ -170,11 +170,23 @@ export function snapWords(words: Word[], env: Envelope, opts: SnapOptions = DEFA
     const span = w.endSec - w.startSec
     const into = span <= UNHEARD_HELD_SEC ? span - opts.minWordSec : span / 2
     const until = frameAt(Math.min(w.endSec, w.startSec + Math.max(opts.lateSec, into)))
-    for (let f = from; f <= until; f++) {
+    // Sound where the look begins that stops for a breath over the word's own start is the end of the line before: "In"
+    // from 300.86 s, said at 301.03 after a third of a second of quiet, with "days." ending at 300.72. The word is what
+    // comes next, where there is something in reach.
+    let look = from
+    const own = frameAt(w.startSec)
+    if (loud(from) && !loud(own)) {
+      let quiet = from
+      while (loud(quiet)) quiet++
+      let back = quiet
+      while (back <= until && !heard(back)) back++
+      if (quiet <= own && back > own && back <= until && back - quiet >= breath) look = back
+    }
+    for (let f = look; f <= until; f++) {
       if (loud(f)) {
         // Sound already going where the look begins: the recogniser started the word late, inside it ("Steven"
         // heard from 125.94 s, said from 125.17). The word starts where that sound does, after the word before.
-        const s = f === from && heard(f) && f > frameAt(floor) + 1 ? runStart(f, frameAt(floor) + 1) : f
+        const s = f === from && look === from && heard(f) && f > frameAt(floor) + 1 ? runStart(f, frameAt(floor) + 1) : f
         start = Math.max(floor, s * hop - opts.preRollSec)
         break
       }
@@ -301,7 +313,83 @@ export function snapWords(words: Word[], env: Envelope, opts: SnapOptions = DEFA
     }
     out.push({ ...w, startSec: start, endSec: end })
   })
-  return partAtDips(out, env, opts)
+  return partAtDips(waited(out, env, opts), env, opts)
+}
+
+/** Quiet at a word's start no longer than this is its own attack coming up. */
+const ATTACK_SEC = 0.05
+/** A word up for less than this before it is said is not seen to be early. */
+const SEEN_SEC = 0.1
+/** How far past a word's start the voice is waited for. */
+const WAIT_SEC = 1.2
+/** This far under the loudest of a word is the breath before it, not the word. */
+const UNDER_DB = 14
+/** And this far under that, the consonant a word opens on is still part of it: the s of "said". */
+const OPENS_DB = 8
+const CLOSES = /[.,;:!?…]["”’)]*$/u
+/** Words no line ends on: one of them in the quiet belongs to what comes next, whatever came before it. */
+const LEADS = /^(?:(?:i|you|he|she|it|we|they|that|there|who)['’](?:m|re|ve|ll|s|d)|an?|the|and|but|my|your|our|their|if|because)$/iu
+
+/**
+ * A word set in the quiet before its line starts where the voice does. "She" set from 8.20 to 8.84 s after "mama.", said
+ * from 8.66; "That's" set whole in half a second of nothing, 13.10 to 13.20, before "how" at 13.57, when the two of them
+ * are said from 13.55. On screen the word is up before they open their mouth, and a cut on it opens on the pause. The words
+ * that start before it is out share what is left with it, by their letters.
+ *
+ * Only a word that opens on something new: one that closes its line in the quiet was said before it, and held.
+ */
+export function waited(words: Word[], env: Envelope, opts: SnapOptions = DEFAULT_SNAP): Word[] {
+  if (env.db.length === 0 || env.hopSec <= 0) return words
+  const { threshold, speech } = levels(env)
+  const hop = env.hopSec
+  const blip = Math.round(BLIP_SEC / hop)
+  // The voice, not a lip or a breath on the way to it: "You're" set at 6.38 s, a smack at 6.46 far under the voice, said at 6.86.
+  const loud = (f: number, bar: number): boolean => {
+    if (!(env.db[f] >= threshold)) return false
+    for (let g = f; g <= f + blip && g < env.db.length; g++) if (env.db[g] >= bar) return true
+    return false
+  }
+  const out = words.map((w) => ({ ...w }))
+  for (let i = 0; i < out.length; i++) {
+    const w = out[i]
+    const from = Math.max(0, Math.floor(w.startSec / hop + 1e-6))
+    // Against the word itself, where it is in its own span: a breath drawn before "Nothing" is 20 dB under it.
+    let own = -Infinity
+    for (let g = from; g < env.db.length && g * hop < w.endSec; g++) own = Math.max(own, env.db[g])
+    const bar = Math.max(speech - FAINT_DB, own - UNDER_DB)
+    let f = from
+    while (f < env.db.length && !loud(f, bar) && (f - from) * hop < WAIT_SEC) f++
+    if (f >= env.db.length || !loud(f, bar) || (f - from) * hop <= ATTACK_SEC) continue
+    // From the first of the voice back over the consonant it opens on, and no further than the dip after a breath.
+    let g = f
+    while (g < f + blip && env.db[g] < bar) g++
+    while (g > f && env.db[g - 1] >= bar - OPENS_DB) g--
+    f = g
+    const voice = f * hop - opts.preRollSec
+    // Less than is seen, and it may be the word's own first consonant: the p of "platform", 20 dB under the rest of it.
+    if (voice - w.startSec < SEEN_SEC) continue
+    // Said by then, and held on over the quiet: it closes its line, or nothing before it did, as "year" in "this year",
+    // set in the half a second of nothing before "never", which would lose its first sound to it.
+    const before = out[i - 1]
+    const opens = !before || before.source !== w.source || CLOSES.test(before.text) || LEADS.test(w.text)
+    if ((CLOSES.test(w.text) || !opens) && voice > w.endSec - opts.minWordSec) continue
+    // Who else was to have started by the time it is out: they and it are said in what is left.
+    let last = i
+    const least = (n: number): number => voice + (n - i + 1) * opts.minWordSec
+    while (last + 1 < out.length && out[last + 1].source === w.source && out[last + 1].startSec < Math.max(least(last), last === i && voice >= w.endSec ? voice + UNHEARD_SEC : 0)) last++
+    const next = out[last + 1]
+    const end = Math.max(out[last].endSec, least(last))
+    if (next && next.source === w.source && end > next.startSec + 1e-6) continue
+    const share = out.slice(i, last + 1).map((x) => Math.max(1, x.text.replace(/[^\p{L}\p{N}]/gu, '').length))
+    const all = share.reduce((a, b) => a + b, 0)
+    let at = voice
+    for (let n = i; n <= last; n++) {
+      out[n].startSec = at
+      at = n === last ? end : at + ((end - voice) * share[n - i]) / all
+      out[n].endSec = last === i ? end : at
+    }
+  }
+  return out
 }
 
 /**

@@ -21,6 +21,7 @@ import { describeFraming } from '../edit/reframe'
 import { describeFill } from '../edit/fill'
 import { describeBox } from '../edit/box'
 import { describeStack } from '../edit/stack'
+import { STAGES } from '../stage/styles'
 import { describeSfx } from './sfx'
 import { syncSeconds } from './angles'
 import { clock, seconds, type StyleSpec } from './preset'
@@ -638,6 +639,8 @@ export function describePlan(ops: Op[], before: Resolved, after: Resolved, cut: 
       said.push(o.set ? `the picture is ${describeBox(o.set)} on black` : 'the picture fills the frame')
     } else if (o.op === 'stack') {
       said.push(o.set ? describeStack(o.set) : 'the picture fills the frame')
+    } else if (o.op === 'stage') {
+      said.push(o.set ? `you are ${STAGES[o.set.style].says}` : 'the picture fills the frame')
     } else if (o.op === 'framing') {
       const { who, one } = whoOf(o.beats, after)
       said.push(

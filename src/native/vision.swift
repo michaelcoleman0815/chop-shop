@@ -6,6 +6,8 @@
 //
 // With --lift it cuts the subject out of one picture, as "lift subject" does in Photos (runLift below).
 //
+// With --stage it cuts the speaker out of every frame and stands them on a page (runStage below).
+//
 // With --masks it cuts things out instead (see runMasks below): the person, by
 // person segmentation, or each object in the picture, by the foreground
 // instance masks that "lift subject" uses. --masks-check says which this Mac
@@ -54,6 +56,12 @@ if args.count >= 2 && args[1] == "--text" {
 }
 if args.count >= 2 && args[1] == "--lift" {
     runLift(Array(args.dropFirst()))
+}
+if args.count >= 2 && args[1] == "--stage" {
+    runStage(Array(args.dropFirst()))
+}
+if args.count >= 2 && args[1] == "--faces" {
+    runFaces(Array(args.dropFirst()))
 }
 guard args.count >= 2 else { fail("usage: chopshop-vision <video> [startSec] [durationSec] [samplesPerSec]") }
 
@@ -918,4 +926,690 @@ func runLift(_ a: [String]) -> Never {
     guard let masked = CIContext().createCGImage(ci, from: ci.extent),
           let px = rgbaPixels(masked), let (box, n) = alphaBox(px, masked.width, masked.height) else { fail("could not lift") }
     finish(masked, box, n, lifted: true)
+}
+
+// MARK: The speaker on a page
+
+/// Where the recording sits on the page from a moment on: its top left corner, and page pixels to one of its own.
+struct StagePlace: Decodable {
+    let t: Double
+    let x: Double
+    let y: Double
+    let k: Double
+    /// Comes on with a cut rather than being moved to.
+    let cut: Bool?
+}
+
+/// Where the speaker's face is in the recording, in its pixels.
+struct StageFace: Decodable {
+    let t: Double
+    let x: Double
+    let y: Double
+    let h: Double
+}
+
+struct StageRun: Decodable {
+    let from: Double
+    let to: Double
+}
+
+struct StageShadow: Decodable {
+    let x: Double
+    let y: Double
+    let blur: Double
+    let alpha: Double
+}
+
+/// A page and the speaker on it (shared/stage). Seconds are the recording's; the files start at `offset`.
+struct StageSpec: Decodable {
+    let video: String
+    /// The page with the speaker on it, and where they are on it: white on black, frame for frame the same.
+    let out: String
+    let matte: String
+    let width: Int
+    let height: Int
+    let fps: Double
+    let offset: Double
+    let duration: Double
+    /// The stretches that play. Between them the last frame holds, which nobody sees.
+    let runs: [StageRun]
+    let place: [StagePlace]
+    let faces: [StageFace]
+    /// What they stand on: a picture the page's size.
+    let backdrop: String
+    /// The room they were filmed in, kept behind them in a window of the page (x, y, w, h) through its own colours.
+    let room: [Double]?
+    let roomCube: String?
+    let roomBlur: Double?
+    let roomAbove: Double?
+    /// Laid over the room, under them; and over everything.
+    let shade: String?
+    let over: String?
+    /// Where they may show: a picture the page's size, its brightness how much.
+    let clip: String?
+    /// Their colours, and the colours of their edges, where the wall behind them shines through.
+    let cube: String
+    let edgeCube: String
+    /// The recording is left whole behind them, for a page that is drawn over it but for them: nothing of one page's colour
+    /// is then left at their edges when it turns to another.
+    let whole: Bool?
+    /// How cold each colour is, red for the blues of a stage's screens and green for a violet wall: what shows through the
+    /// gaps in them.
+    let coldCube: String
+    /// Rows of the recording under this never show: the heads in front of a stage.
+    let floor: Double
+    let shadow: StageShadow?
+    let sharpen: Double?
+}
+
+@available(macOS 14.0, *)
+final class Stage {
+    let spec: StageSpec
+    let ctx = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull(), .cacheIntermediates: false])
+    let page: CGRect
+    let backdrop: CIImage
+    let shade: CIImage?
+    let over: CIImage?
+    let clip: CIImage?
+    let cube: (Data, Int)
+    let edgeCube: (Data, Int)
+    let coldCube: (Data, Int)
+    let roomCube: (Data, Int)?
+    /// Kept from frame to frame, so an edge settles instead of shimmering.
+    let person: VNGeneratePersonSegmentationRequest
+    let sequence = VNSequenceRequestHandler()
+
+    init(_ s: StageSpec) {
+        spec = s
+        page = CGRect(x: 0, y: 0, width: s.width, height: s.height)
+        func picture(_ path: String?) -> CIImage? {
+            guard let path else { return nil }
+            guard let image = CIImage(contentsOf: URL(fileURLWithPath: path), options: [.colorSpace: NSNull()]) else { fail("could not read \(path)") }
+            return image
+        }
+        func table(_ path: String) -> (Data, Int) {
+            guard let data = FileManager.default.contents(atPath: path) else { fail("could not read \(path)") }
+            let side = Int(pow(Double(data.count / 16), 1.0 / 3.0).rounded())
+            guard side * side * side * 16 == data.count else { fail("a colour table of the wrong size") }
+            return (data, side)
+        }
+        guard let back = picture(s.backdrop) else { fail("no page") }
+        backdrop = back
+        shade = picture(s.shade)
+        over = picture(s.over)
+        clip = picture(s.clip)
+        cube = table(s.cube)
+        edgeCube = table(s.edgeCube)
+        coldCube = table(s.coldCube)
+        roomCube = s.roomCube.map(table)
+        person = VNGeneratePersonSegmentationRequest()
+        person.qualityLevel = .accurate
+        person.outputPixelFormat = kCVPixelFormatType_OneComponent8
+    }
+
+    func coloured(_ image: CIImage, _ table: (Data, Int)) -> CIImage {
+        image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": table.1, "inputCubeData": table.0])
+    }
+
+    /// A grey mask fitted to the recording's frame.
+    func fitted(_ buffer: CVPixelBuffer, _ size: CGRect) -> CIImage {
+        let m = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+        return m.transformed(by: CGAffineTransform(scaleX: size.width / m.extent.width, y: size.height / m.extent.height)).cropped(to: size)
+    }
+
+    func faceAt(_ t: Double) -> StageFace? {
+        guard let first = spec.faces.first else { return nil }
+        guard let i = spec.faces.firstIndex(where: { $0.t >= t }) else { return spec.faces.last }
+        if i == 0 { return first }
+        let a = spec.faces[i - 1], b = spec.faces[i]
+        let f = (t - a.t) / max(1e-6, b.t - a.t)
+        return StageFace(t: t, x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, h: a.h + (b.h - a.h) * f)
+    }
+
+    /// White from the top of the frame down to their chin.
+    func aboveChin(_ size: CGRect, at t: Double) -> CIImage {
+        guard let face = faceAt(t) else { return CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: size) }
+        let chin = size.height - face.y - face.h * 0.5
+        return CIFilter(name: "CILinearGradient", parameters: [
+            "inputPoint0": CIVector(x: 0, y: chin), "inputPoint1": CIVector(x: 0, y: chin + face.h * 0.2),
+            "inputColor0": CIColor(red: 0, green: 0, blue: 0), "inputColor1": CIColor(red: 1, green: 1, blue: 1)
+        ])!.outputImage!.cropped(to: size)
+    }
+
+    /// The room round the one body the speaker's face is on, white: the people found, looked at small, followed out from
+    /// their head as far as it joins up.
+    func only(_ found: CVPixelBuffer, _ size: CGRect, at t: Double) -> CIImage {
+        let all = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: size)
+        guard let face = faceAt(t) else { return all }
+        CVPixelBufferLockBaseAddress(found, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(found, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(found)?.assumingMemoryBound(to: UInt8.self) else { return all }
+        let W = CVPixelBufferGetWidth(found), H = CVPixelBufferGetHeight(found), row = CVPixelBufferGetBytesPerRow(found)
+        let w = 320, h = 180
+        var on = [Bool](repeating: false, count: w * h)
+        for y in 0..<h {
+            let line = base + (y * H / h + H / h / 2) * row
+            for x in 0..<w { on[y * w + x] = line[x * W / w + W / w / 2] > 90 }
+        }
+        // From the face, or the nearest of them to it when it has turned away.
+        let fx = Int(face.x / size.width * Double(w)), fy = Int(face.y / size.height * Double(h))
+        let near = Int(face.h / size.height * Double(h))
+        var start = -1, best = Int.max
+        for y in max(0, fy - near)..<min(h, max(1, fy + near * 2)) {
+            for x in max(0, fx - near * 2)..<min(w, max(1, fx + near * 2)) where on[y * w + x] {
+                let d = (x - fx) * (x - fx) + (y - fy) * (y - fy)
+                if d < best { best = d; start = y * w + x }
+            }
+        }
+        guard start >= 0 else { return all }
+        var theirs = [UInt8](repeating: 0, count: w * h)
+        var stack = [start]
+        theirs[start] = 255
+        while let p = stack.popLast() {
+            let x = p % w, y = p / w
+            for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] where nx >= 0 && nx < w && ny >= 0 && ny < h {
+                let q = ny * w + nx
+                if on[q] && theirs[q] == 0 { theirs[q] = 255; stack.append(q) }
+            }
+        }
+        // A finger the small look lost is still theirs, and so are the soft edges, but never another body.
+        var room = [UInt8](repeating: 0, count: w * h)
+        let r = 4
+        for y in 0..<h {
+            for x in 0..<w where theirs[y * w + x] > 0 {
+                for ny in max(0, y - r)...min(h - 1, y + r) {
+                    for nx in max(0, x - r)...min(w - 1, x + r) where !(on[ny * w + nx] && theirs[ny * w + nx] == 0) { room[ny * w + nx] = 255 }
+                }
+            }
+        }
+        let image = CIImage(bitmapData: Data(room), bytesPerRow: w, size: CGSize(width: w, height: h), format: .L8, colorSpace: nil)
+        return image.samplingLinear().transformed(by: CGAffineTransform(scaleX: size.width / Double(w), y: size.height / Double(h))).cropped(to: size)
+    }
+
+    /// How much each pixel of a frame is the speaker, white on black.
+    func matte(_ buffer: CVPixelBuffer, _ shot: CIImage, _ size: CGRect, at t: Double) -> CIImage? {
+        try? sequence.perform([person], on: buffer)
+        guard let found = person.results?.first?.pixelBuffer else { return nil }
+        // Only the one speaking: whoever else is in the shot, beside them or in the front row, stays off the page.
+        let body = fitted(found, size)
+            .applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": only(found, size, at: t)])
+            .cropped(to: size)
+        // What they hold is theirs too: a microphone, a pair of glasses. "Lift subject" sees those, along with the table and
+        // the heads in front, so only what is near the speaker and above those is taken from it.
+        var whole = body
+        // Surely them: both looks at the frame agree on it.
+        var sure = body.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 9, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 9, z: 0, w: 0), "inputBVector": CIVector(x: 0, y: 0, z: 9, w: 0),
+            "inputBiasVector": CIVector(x: -7.8, y: -7.8, z: -7.8, w: 0)
+        ]).applyingFilter("CIColorClamp")
+        let lift = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up, options: [:])
+        try? handler.perform([lift])
+        if let seen = lift.results?.first, let held = try? seen.generateScaledMaskForImage(forInstances: seen.allInstances, from: handler) {
+            let near = body
+                .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1), "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
+                .applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": size.height * 0.05])
+                .cropped(to: size)
+            let floor = size.height - spec.floor
+            let above = CIFilter(name: "CILinearGradient", parameters: [
+                "inputPoint0": CIVector(x: 0, y: floor + size.height * 0.03), "inputPoint1": CIVector(x: 0, y: floor + size.height * 0.07),
+                "inputColor0": CIColor(red: 0, green: 0, blue: 0), "inputColor1": CIColor(red: 1, green: 1, blue: 1)
+            ])!.outputImage!.cropped(to: size)
+            let theirs = fitted(held, size)
+                .applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": near])
+                .applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": above])
+            whole = theirs.applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": body])
+            sure = sure.applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": fitted(held, size)]).cropped(to: size)
+        }
+        // The gap between an arm and the body, or a microphone and the hair, still shows the screen behind them: what is
+        // cold there and not surely them goes.
+        // Words lit up on that screen go with it, and the glow around them.
+        let glare = CIVector(x: 3.4, y: 3.4, z: 3.4, w: 0)
+        let lit = shot.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": glare, "inputGVector": glare, "inputBVector": glare, "inputBiasVector": CIVector(x: -8.7, y: -8.7, z: -8.7, w: 0)
+        ]).applyingFilter("CIColorClamp").clampedToExtent().applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": 9.0]).cropped(to: size)
+            // About their head only: lower down, what is as bright as that is their shirt.
+            .applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": aboveChin(size, at: t)]).cropped(to: size)
+        // Well inside their outline what is as violet as the wall is still theirs: the lining of a jacket, the head of a microphone.
+        let quarter = CGAffineTransform(scaleX: 0.25, y: 0.25)
+        let deep = (faceAt(t)?.h ?? size.height * 0.15) * 0.25
+        let small = whole.clampedToExtent().transformed(by: quarter).cropped(to: size.applying(quarter)).clampedToExtent()
+            .applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": deep * 0.06])
+        func outside(_ depth: Double) -> CIImage {
+            small.applyingFilter("CIMorphologyMinimum", parameters: ["inputRadius": deep * (0.06 + depth)])
+                .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": 1.5])
+                .transformed(by: CGAffineTransform(scaleX: 4, y: 4)).applyingFilter("CIColorInvert").cropped(to: size)
+        }
+        let cold = coloured(shot, coldCube)
+        let red = CIVector(x: 1, y: 0, z: 0, w: 0), green = CIVector(x: 0, y: 1, z: 0, w: 0)
+        // Well inside them a faint blue, or a line or a speck of it, is a glint on a microphone's head. A whole patch as blue as
+        // the screen is the screen, seen past the microphone.
+        let blue = cold.applyingFilter("CIColorMatrix", parameters: ["inputRVector": red, "inputGVector": red, "inputBVector": red])
+        let plainly = CIVector(x: 5, y: 0, z: 0, w: 0)
+        let patches = blue.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": plainly, "inputGVector": plainly, "inputBVector": plainly, "inputBiasVector": CIVector(x: -2.5, y: -2.5, z: -2.5, w: 0)
+        ]).applyingFilter("CIColorClamp").clampedToExtent()
+            .applyingFilter("CIMorphologyMinimum", parameters: ["inputRadius": 4.0])
+            .applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": 7.0]).cropped(to: size)
+            .applyingFilter("CIMinimumCompositing", parameters: ["inputBackgroundImage": blue])
+        let screen = blue.applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": outside(0.3)])
+            .applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": patches])
+        let wall = cold.applyingFilter("CIColorMatrix", parameters: ["inputRVector": green, "inputGVector": green, "inputBVector": green])
+            .applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": outside(0.3)])
+        let unsure = sure.applyingFilter("CIColorInvert")
+        let holes = screen.applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": wall])
+            .applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": lit])
+            .clampedToExtent().applyingFilter("CIGaussianBlur", parameters: ["inputRadius": 1.4]).cropped(to: size)
+            .applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": unsure])
+            .applyingFilter("CIColorInvert").cropped(to: size)
+        whole = whole.applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": holes]).cropped(to: size)
+        // A seam in the wall or the edge of a screen is a line a few pixels across: nothing that thin is theirs unless
+        // surely so.
+        let wide = whole.clampedToExtent()
+            .applyingFilter("CIMorphologyMinimum", parameters: ["inputRadius": 4.0])
+            .applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": 4.0]).cropped(to: size)
+        whole = whole.applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": sure])
+            .applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": wide]).cropped(to: size)
+        // In a pixel, so none of the wall comes with them, and a hair of softness as a lens has.
+        return whole
+            .clampedToExtent()
+            .applyingFilter("CIMorphologyMinimum", parameters: ["inputRadius": 1.5])
+            .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": 0.8])
+            .cropped(to: size)
+    }
+
+    func placeAt(_ t: Double) -> StagePlace {
+        let keys = spec.place
+        guard let after = keys.firstIndex(where: { $0.t > t + 1e-6 }) else { return keys[keys.count - 1] }
+        if after == 0 { return keys[0] }
+        let a = keys[after - 1], b = keys[after]
+        if b.cut == true { return a }
+        let f = (t - a.t) / max(1e-6, b.t - a.t)
+        return StagePlace(t: t, x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, k: a.k + (b.k - a.k) * f, cut: nil)
+    }
+
+    /// Lays an image over another by a grey mask.
+    func through(_ image: CIImage, _ mask: CIImage, over back: CIImage) -> CIImage {
+        image.applyingFilter("CIBlendWithMask", parameters: ["inputBackgroundImage": back, "inputMaskImage": mask])
+    }
+
+    private var masks: CVPixelBufferPool?
+
+    /// Where the speaker is in a frame of the recording, worked out once and kept.
+    func find(_ buffer: CVPixelBuffer, at t: Double) -> CIImage? {
+        let shot = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+        guard let found = matte(buffer, shot, shot.extent, at: t) else { return nil }
+        if masks == nil {
+            CVPixelBufferPoolCreate(nil, nil, [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey: CVPixelBufferGetWidth(buffer),
+                kCVPixelBufferHeightKey: CVPixelBufferGetHeight(buffer), kCVPixelBufferIOSurfacePropertiesKey: [:]
+            ] as CFDictionary, &masks)
+        }
+        var kept: CVPixelBuffer?
+        guard let pool = masks, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &kept) == kCVReturnSuccess, let held = kept else { return found }
+        ctx.render(found, to: held, bounds: shot.extent, colorSpace: nil)
+        return CIImage(cvPixelBuffer: held, options: [.colorSpace: NSNull()])
+    }
+
+    /// What is there just before and just after was there in between: a microphone lost for a frame or two. Only while they
+    /// stand still in the shot and the picture has not changed there, so neither a hand that waves nor a camera that turns
+    /// leaves anything behind, and never where the screen behind them shows.
+    func mended(_ now: StageSeen, _ before: [StageSeen], _ after: [StageSeen]) -> CIImage? {
+        let was = before.compactMap { $0.theirs }, will = after.compactMap { $0.theirs }
+        guard let mask = now.theirs, let last = before.last, let next = after.first, var a = was.first, var b = will.first else { return now.theirs }
+        if let f = faceAt(last.t), let g = faceAt(next.t), abs(f.x - g.x) + abs(f.y - g.y) > f.h * 0.05 { return mask }
+        for m in was.dropFirst() { a = m.applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": a]) }
+        for m in will.dropFirst() { b = m.applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": b]) }
+        func soft(_ shot: CVPixelBuffer) -> CIImage {
+            CIImage(cvPixelBuffer: shot, options: [.colorSpace: NSNull()]).clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": 3]).cropped(to: mask.extent)
+        }
+        let less = CIVector(x: -10, y: 0, z: 0, w: 0)
+        func same(_ other: CVPixelBuffer) -> CIImage {
+            soft(now.shot).applyingFilter("CIDifferenceBlendMode", parameters: ["inputBackgroundImage": soft(other)])
+                .applyingFilter("CIMaximumComponent")
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": less, "inputGVector": less, "inputBVector": less, "inputBiasVector": CIVector(x: 1.6, y: 1.6, z: 1.6, w: 0)
+                ]).applyingFilter("CIColorClamp")
+        }
+        let blue = CIVector(x: -3, y: 0, z: 0, w: 0)
+        let theirs = coloured(CIImage(cvPixelBuffer: now.shot, options: [.colorSpace: NSNull()]), coldCube)
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": blue, "inputGVector": blue, "inputBVector": blue, "inputBiasVector": CIVector(x: 1.6, y: 1.6, z: 1.6, w: 0)
+            ]).applyingFilter("CIColorClamp")
+        // Only what was surely there: the faint edge of a gap that comes and goes is left out.
+        let sure = CIVector(x: 3, y: 0, z: 0, w: 0)
+        return a.applyingFilter("CIMinimumCompositing", parameters: ["inputBackgroundImage": b])
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": sure, "inputGVector": sure, "inputBVector": sure, "inputBiasVector": CIVector(x: -1.8, y: -1.8, z: -1.8, w: 0)
+            ]).applyingFilter("CIColorClamp")
+            .applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": same(last.shot)])
+            .applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": same(next.shot)])
+            .applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": theirs])
+            .applyingFilter("CIMaximumCompositing", parameters: ["inputBackgroundImage": mask]).cropped(to: mask.extent)
+    }
+
+    /// A strip of the wall with whoever stands in front of it filled in, from the wall either side of them.
+    func bare(_ wall: CIImage, of theirs: CIImage, in strip: CGRect) -> CIImage {
+        let them = theirs.clampedToExtent().applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": 24.0])
+            .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": 9]).cropped(to: strip)
+        let kept = wall.cropped(to: strip)
+        // See-through where they are, so a wide blur of it holds only the wall; then as solid again as it was. Sideways, since
+        // a wall is lighter or darker by the row: from above and below, the fill would show as a stain.
+        let filled = through(CIImage(color: CIColor.clear).cropped(to: strip), them, over: kept).clampedToExtent()
+            .applyingFilter("CIMotionBlur", parameters: ["inputRadius": 150, "inputAngle": 0]).cropped(to: strip)
+            .clampedToExtent().applyingFilter("CIGaussianBlur", parameters: ["inputRadius": 4]).cropped(to: strip)
+            .applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1)])
+        return through(filled, them, over: kept)
+    }
+
+    /// The page at a moment, and where the speaker is on it.
+    func frame(_ buffer: CVPixelBuffer, at t: Double, theirs: CIImage?) -> (page: CIImage, matte: CIImage) {
+        let shot = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+        let size = shot.extent
+        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: page)
+        let p = placeAt(t)
+        // Core Image counts up from the foot.
+        let put = CGAffineTransform(translationX: p.x, y: page.height - p.y - size.height * p.k).scaledBy(x: p.k, y: p.k)
+        func laid(_ image: CIImage) -> CIImage {
+            image.clampedToExtent().samplingLinear().transformed(by: put, highQualityDownsample: true)
+        }
+        var out = backdrop
+        if let room = spec.room, let table = roomCube {
+            let window = CGRect(x: room[0], y: page.height - room[1] - room[3], width: room[2], height: room[3])
+            var behind = coloured(shot, table).clampedToExtent()
+            if let blur = spec.roomBlur, blur > 0 { behind = behind.applyingFilter("CIGaussianBlur", parameters: ["inputRadius": blur]) }
+            behind = behind.cropped(to: size)
+            if let above = spec.roomAbove, above > 0 {
+                // Over the top of what was filmed, the top of it again the other way up, so a wall or a screen just goes on.
+                let more = CGRect(x: 0, y: size.height, width: size.width, height: size.height * 0.25)
+                // Without them on it: a head near the top of the picture would hang upside down over itself.
+                let wall = theirs.map { bare(behind, of: $0, in: CGRect(x: 0, y: size.height * 0.75, width: size.width, height: size.height * 0.25)) } ?? behind
+                behind = wall.transformed(by: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: size.height * 2)).cropped(to: more)
+                    .composited(over: behind)
+            }
+            out = laid(behind).cropped(to: window).composited(over: out)
+        }
+        if let shade { out = shade.composited(over: out) }
+        guard let found = theirs else { return ((over.map { $0.composited(over: out) } ?? out).cropped(to: page), black) }
+        // Off the foot of what may show, and off the edges of what was filmed.
+        let floor = size.height - spec.floor
+        let kept = found.cropped(to: CGRect(x: 0, y: floor, width: size.width, height: spec.floor))
+        let inner = found.clampedToExtent().applyingFilter("CIMorphologyMinimum", parameters: ["inputRadius": 20.0])
+            .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": 7]).cropped(to: size)
+        var them = through(coloured(shot, cube), inner, over: coloured(shot, edgeCube))
+        if let sharpen = spec.sharpen, sharpen > 0 {
+            them = them.clampedToExtent().applyingFilter("CIUnsharpMask", parameters: ["inputRadius": 1.6, "inputIntensity": sharpen]).cropped(to: size)
+        }
+        var mask = kept.composited(over: CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: size))
+            .transformed(by: put, highQualityDownsample: true)
+            .composited(over: black).cropped(to: page)
+        if let clip { mask = mask.applyingFilter("CIMultiplyCompositing", parameters: ["inputBackgroundImage": clip]).cropped(to: page) }
+        if let s = spec.shadow {
+            let cast = mask.transformed(by: CGAffineTransform(translationX: s.x, y: -s.y)).composited(over: black)
+                .clampedToExtent().applyingFilter("CIGaussianBlur", parameters: ["inputRadius": s.blur]).cropped(to: page)
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: s.alpha, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: s.alpha, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: s.alpha, w: 0)
+                ])
+            out = through(CIImage(color: CIColor(red: 0.10, green: 0.08, blue: 0.06)).cropped(to: page), cast, over: out)
+        }
+        out = spec.whole == true ? laid(them).cropped(to: page) : through(laid(them).cropped(to: page), mask, over: out)
+        if let over { out = over.composited(over: out) }
+        return (out.cropped(to: page), mask)
+    }
+}
+
+/// A video file taking frames one at a time, at a steady rate.
+final class StageFile {
+    let writer: AVAssetWriter
+    let input: AVAssetWriterInput
+    let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    let fps: Double
+    var n = 0
+
+    init(_ path: String, width: Int, height: Int, fps: Double, codec: AVVideoCodecType, bits: Int) {
+        let url = URL(fileURLWithPath: path)
+        try? FileManager.default.removeItem(at: url)
+        guard let w = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { fail("could not write \(path)") }
+        writer = w
+        self.fps = fps
+        input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ],
+            // No frames out of order, so any moment of it is read exactly; a whole picture every half second.
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: bits, AVVideoAllowFrameReorderingKey: false, AVVideoMaxKeyFrameIntervalKey: Int(fps / 2)
+            ]
+        ])
+        input.expectsMediaDataInRealTime = false
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ])
+        writer.add(input)
+        guard writer.startWriting() else { fail("could not write \(path): \(writer.error?.localizedDescription ?? "")") }
+        writer.startSession(atSourceTime: .zero)
+    }
+
+    func at(_ frame: Int) -> CMTime {
+        CMTime(value: CMTimeValue((Double(frame) * 600_000 / fps).rounded()), timescale: 600_000)
+    }
+
+    func buffer() -> CVPixelBuffer {
+        var b: CVPixelBuffer?
+        guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &b) == kCVReturnSuccess, let made = b else { fail("out of memory") }
+        return made
+    }
+
+    func write(_ b: CVPixelBuffer) {
+        while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+        guard adaptor.append(b, withPresentationTime: at(n)) else {
+            fail("could not write a frame: \(writer.error?.localizedDescription ?? "")")
+        }
+        n += 1
+    }
+
+    func close() {
+        input.markAsFinished()
+        writer.endSession(atSourceTime: at(n))
+        let done = DispatchSemaphore(value: 0)
+        writer.finishWriting { done.signal() }
+        done.wait()
+        if writer.status != .completed { fail("could not finish the file: \(writer.error?.localizedDescription ?? "")") }
+    }
+}
+
+/// A frame of the recording and where the speaker is in it.
+struct StageSeen {
+    let shot: CVPixelBuffer
+    let t: Double
+    let theirs: CIImage?
+}
+
+struct StageMade: Encodable {
+    let frames: Int
+}
+
+/// Cuts the speaker out of the stretches a clip plays and stands them on its page, frame by frame.
+func runStage(_ a: [String]) -> Never {
+    guard #available(macOS 14.0, *) else { fail("cutting a speaker out needs macOS 14") }
+    guard a.count >= 2, let json = FileManager.default.contents(atPath: a[1]) else { fail("usage: chopshop-vision --stage <spec.json>") }
+    let spec: StageSpec
+    do { spec = try JSONDecoder().decode(StageSpec.self, from: json) } catch { fail("the stage could not be read: \(error)") }
+    guard !spec.runs.isEmpty, !spec.place.isEmpty, spec.fps > 0 else { fail("a stage with nothing on it") }
+    let asset = AVURLAsset(url: URL(fileURLWithPath: spec.video))
+    guard let track = asset.tracks(withMediaType: .video).first else { fail("no picture in the recording") }
+
+    let stage = Stage(spec)
+    let out = StageFile(spec.out, width: spec.width, height: spec.height, fps: spec.fps, codec: .hevc, bits: 28_000_000)
+    let matte = StageFile(spec.matte, width: spec.width, height: spec.height, fps: spec.fps, codec: .h264, bits: 8_000_000)
+    let total = Int((spec.duration * spec.fps).rounded())
+    var lastPage: CVPixelBuffer?
+    var lastMatte: CVPixelBuffer?
+    var made = 0
+    let nothing = (page: out.buffer(), matte: matte.buffer())
+    for b in [nothing.page, nothing.matte] {
+        stage.ctx.render(CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: stage.page), to: b, bounds: stage.page, colorSpace: nil)
+    }
+
+    for run in spec.runs.sorted(by: { $0.from < $1.from }) {
+        // The page's own frames inside the stretch, a couple over each end.
+        let first = max(0, Int(((run.from - spec.offset) * spec.fps).rounded(.down)) - 2)
+        let end = min(total, Int(((run.to - spec.offset) * spec.fps).rounded(.up)) + 3)
+        if end <= out.n { continue }
+        guard let reader = try? AVAssetReader(asset: asset) else { fail("could not read the recording") }
+        let from = max(0, spec.offset + Double(max(first, out.n)) / spec.fps - 0.05)
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 6000), duration: CMTime(seconds: spec.offset + Double(end) / spec.fps - from + 0.2, preferredTimescale: 6000))
+        let frames = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ])
+        frames.alwaysCopiesSampleData = false
+        reader.add(frames)
+        guard reader.startReading() else { fail("could not read the recording: \(reader.error?.localizedDescription ?? "")") }
+        var held: (CVPixelBuffer, Double)?
+        var next = frames.copyNextSampleBuffer()
+        // Up to this stretch the last frame holds a moment, and then nothing: a story left out in the middle is minutes nobody
+        // sees, and the picture kept through it made the page three times the size.
+        for i in 0..<max(0, first - out.n) {
+            guard let p = lastPage, let m = lastMatte else { break }
+            out.write(i < 6 ? p : nothing.page)
+            matte.write(i < 6 ? m : nothing.matte)
+        }
+        // Two frames behind the reading, so each is drawn knowing the ones after it.
+        var before: [StageSeen] = []
+        var waiting: [StageSeen] = []
+        func draw() {
+            let now = waiting.removeFirst()
+            let f = stage.frame(now.shot, at: now.t, theirs: stage.mended(now, before, waiting))
+            let p = out.buffer(), m = matte.buffer()
+            stage.ctx.render(f.page, to: p, bounds: stage.page, colorSpace: nil)
+            stage.ctx.render(f.matte, to: m, bounds: stage.page, colorSpace: nil)
+            out.write(p)
+            matte.write(m)
+            lastPage = p
+            lastMatte = m
+            before = Array((before + [now]).suffix(2))
+            made += 1
+            if made % 15 == 0 { FileHandle.standardError.write("frame \(out.n) of \(total)\n".data(using: .utf8)!) }
+        }
+        for n in out.n..<max(out.n, end) {
+            autoreleasepool {
+                let t = spec.offset + Double(n) / spec.fps
+                // The frame of the recording on screen at this moment: the last one to have started.
+                while let s = next {
+                    let at = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(s))
+                    if held != nil && at > t + 0.004 { break }
+                    if let b = CMSampleBufferGetImageBuffer(s) { held = (b, at) }
+                    next = frames.copyNextSampleBuffer()
+                }
+                guard let (shot, _) = held else { fail("the recording has no picture at \(t)") }
+                waiting.append(StageSeen(shot: shot, t: t, theirs: stage.find(shot, at: t)))
+                if waiting.count > 2 { draw() }
+            }
+        }
+        while !waiting.isEmpty { autoreleasepool { draw() } }
+        reader.cancelReading()
+    }
+    while out.n < total, let p = lastPage, let m = lastMatte { out.write(p); matte.write(m) }
+    out.close()
+    matte.close()
+    emit(StageMade(frames: out.n))
+}
+
+/** The base of somebody's neck and their two shoulders, where Vision is sure of them, as shares of the picture. */
+struct Shoulders: Codable {
+    let nx: Double
+    let ny: Double
+    let lx: Double
+    let ly: Double
+    let rx: Double
+    let ry: Double
+    let sure: Double
+}
+
+struct Look: Codable {
+    let t: Double
+    let faces: [Face]
+    let shoulders: [Shoulders]
+    /** Where the hair over the biggest face starts, as a share of the picture's height: looked for once a second, as hair stays put. */
+    let hair: Double?
+}
+
+/// The top of the hair over a face: the first row down where most of the people in the picture's own cut-out are, over it.
+func hairOver(_ face: Face, _ picture: CVPixelBuffer) -> Double? {
+    let request = VNGeneratePersonSegmentationRequest()
+    request.qualityLevel = .balanced
+    request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+    try? VNImageRequestHandler(cvPixelBuffer: picture, orientation: .up, options: [:]).perform([request])
+    guard let found = request.results?.first?.pixelBuffer else { return nil }
+    CVPixelBufferLockBaseAddress(found, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(found, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddress(found)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+    let w = CVPixelBufferGetWidth(found), h = CVPixelBufferGetHeight(found), row = CVPixelBufferGetBytesPerRow(found)
+    let from = max(0, Int((face.x + face.w * 0.1) * Double(w))), to = min(w - 1, Int((face.x + face.w * 0.9) * Double(w)))
+    let first = max(0, Int((face.y - face.h * 1.2) * Double(h))), last = min(h - 1, Int((face.y + face.h * 0.5) * Double(h)))
+    guard to > from, last > first else { return nil }
+    for y in first...last {
+        var on = 0
+        for x in from...to where base[y * row + x] > 128 { on += 1 }
+        if on * 3 >= to - from { return Double(y) / Double(h) }
+    }
+    return nil
+}
+
+/// Where the faces are through a stretch of a video, read straight through rather than sought a moment at a time: a
+/// recording with a whole picture only every few seconds is many times faster read this way.
+
+func runFaces(_ a: [String]) -> Never {
+    guard a.count >= 5, let start = Double(a[2]), let length = Double(a[3]), let hz = Double(a[4]), hz > 0 else {
+        fail("usage: chopshop-vision --faces <video> <startSec> <durationSec> <samplesPerSec>")
+    }
+    let asset = AVURLAsset(url: URL(fileURLWithPath: a[1]))
+    guard let track = asset.tracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) else { fail("no picture in the recording") }
+    let w = abs(track.naturalSize.width), h = abs(track.naturalSize.height)
+    // Faces are found as well on a small picture.
+    let k = min(1, 960 / max(1, max(w, h)))
+    reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, start), preferredTimescale: 6000), duration: CMTime(seconds: length, preferredTimescale: 6000))
+    let frames = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelBufferWidthKey as String: Int(w * k / 2) * 2, kCVPixelBufferHeightKey as String: Int(h * k / 2) * 2
+    ])
+    frames.alwaysCopiesSampleData = false
+    reader.add(frames)
+    guard reader.startReading() else { fail("could not read the recording: \(reader.error?.localizedDescription ?? "")") }
+    var out: [Look] = []
+    var due = 0.0
+    var looked = 0.0
+    while let s = frames.copyNextSampleBuffer() {
+        autoreleasepool {
+            let t = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(s)) - start
+            guard t >= due - 0.002, let picture = CMSampleBufferGetImageBuffer(s) else { return }
+            while due <= t + 0.002 { due += 1 / hz }
+            let request = VNDetectFaceRectanglesRequest()
+            let pose = VNDetectHumanBodyPoseRequest()
+            try? VNImageRequestHandler(cvPixelBuffer: picture, orientation: .up, options: [:]).perform([request, pose])
+            let faces = (request.results ?? []).map { f -> Face in
+                let b = f.boundingBox
+                return Face(x: Double(b.origin.x), y: Double(1 - b.origin.y - b.height), w: Double(b.width), h: Double(b.height))
+            }
+            let shoulders = (pose.results ?? []).compactMap { p -> Shoulders? in
+                guard let neck = try? p.recognizedPoint(.neck), let l = try? p.recognizedPoint(.leftShoulder), let r = try? p.recognizedPoint(.rightShoulder) else { return nil }
+                let sure = Double(min(neck.confidence, min(l.confidence, r.confidence)))
+                guard sure > 0.2 else { return nil }
+                return Shoulders(nx: Double(neck.location.x), ny: Double(1 - neck.location.y), lx: Double(l.location.x), ly: Double(1 - l.location.y), rx: Double(r.location.x), ry: Double(1 - r.location.y), sure: sure)
+            }
+            var hair: Double?
+            if t >= looked, let face = faces.max(by: { $0.h < $1.h }) {
+                hair = hairOver(face, picture)
+                looked = t + 1
+            }
+            out.append(Look(t: t, faces: faces, shoulders: shoulders, hair: hair))
+        }
+    }
+    emit(out)
 }

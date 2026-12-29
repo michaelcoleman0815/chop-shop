@@ -11,6 +11,8 @@ export interface TimedWord {
   endSec: number
   /** A word the speaker leans on, which a caption look may pick out (shared/types TranscriptWord). */
   key?: boolean
+  /** Part of a side story left out of the clip it falls in. */
+  left?: boolean
 }
 
 export interface Sentence {

@@ -11,6 +11,7 @@ import { LookPatchSchema, LookSchema } from './look'
 import { ChapterSchema } from './chapters'
 import { SfxSchema } from './sfx'
 import { AngleSchema, ANGLE_LAYOUTS, BeatAngleSchema } from './angles'
+import { StageSchema } from '../stage/schema'
 import { GridSchema } from './grid'
 import { SubjectSchema } from './reframe'
 import { CameraSchema, LoopSchema, OperatorSchema, type Camera } from './camera'
@@ -368,6 +369,12 @@ export const CutSchema = z.object({
   angles: z.array(AngleSchema).max(16).optional(),
   /** Words as they should read, by id, where the transcript misheard them: what the captions and the script show. */
   spelled: z.record(z.string(), z.string()).optional(),
+  /**
+   * The page the speaker is cut out and stood on (shared/stage), with words laid out for it. `floor` is where the heads
+   * in front of a stage begin, as a share of the recording's height, and `light` how much of the stage's coloured light is
+   * on the speaker. Made on a Mac; absent, the recording fills the frame as it always did.
+   */
+  stage: StageSchema.optional(),
   /** Cropped to a narrower frame, the picture follows the speaker rather than staying in the middle (edit/reframe). */
   reframe: z.boolean().optional(),
   /**
@@ -618,6 +625,8 @@ export const OpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('box'), set: BoxSchema.nullable() }),
   // The camera over the game, from one recording of a stream, as a streamer's Short; null fills the frame again.
   z.object({ op: z.literal('stack'), set: StackSchema.nullable() }),
+  // The speaker cut out and stood on a page with its own words; null puts the recording back in the frame.
+  z.object({ op: z.literal('stage'), set: StageSchema.nullable() }),
   // Where beats are centred when cropped, by hand; null follows the speaker or the middle again.
   z.object({ op: z.literal('framing'), beats: z.array(beatId).min(1), x: z.number().min(0).max(1).nullable() }),
   // Which camera beats show, and how; null shows their own recording again.

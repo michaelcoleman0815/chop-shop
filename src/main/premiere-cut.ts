@@ -21,6 +21,7 @@ import {
   type Resolved,
   type SfxKind
 } from '../shared/edit'
+import { plainCut } from '../shared/stage/plain'
 import { describeSpeed, seconds, type PremiereFacts } from '../shared/presets'
 import { isImagePath } from '../shared/assets'
 import { buildScene, DEFAULT_THEME, designSize, graphicTitle } from '../shared/motion'
@@ -898,7 +899,7 @@ export async function premierePlanFor(
     makeSound?: (kind: SfxKind) => Promise<string>
   }
 ): Promise<{ plan: PremierePlan; media: Map<string, PremiereMedia>; cut: Cut; resolved: Resolved; segments: Segment[] }> {
-  const cut = currentCut(doc)
+  const cut = plainCut(currentCut(doc))
   const resolved = resolveCut(cut, doc.words, doc.sources)
   const first = doc.sources.find((s) => s.id === resolved.pieces[0]?.source) ?? doc.sources[0]
   if (!first || resolved.pieces.length === 0) throw new Error('The edit has nothing in it to open yet.')

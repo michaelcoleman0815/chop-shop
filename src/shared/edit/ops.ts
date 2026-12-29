@@ -9,11 +9,13 @@ import { DEFAULT_MUSIC, MAX_STOP_WORDS_SEC, MusicSchema, type BedStop, type Musi
 import type { Camera } from './camera'
 import { punchAim } from './operator'
 import { fillMode } from './fill'
+import { STAGE_CAPTIONS } from '../stage/schema'
 import { mergeLook } from './look'
 import type { Sfx } from './sfx'
 import { indexWords, resolveCut, type WordIndex } from './resolve'
 import { keptTransition, MIN_TRANSITION_SEC, TRANSITION_INFO } from './transitions'
 import {
+  DEFAULT_CAPTIONS,
   DEFAULT_PAD_IN,
   DEFAULT_PAD_OUT,
   DEFAULT_TREATMENT,
@@ -638,6 +640,13 @@ function step(cut: Cut, op: Op, ctx: Ctx): Cut {
     case 'stack': {
       const { stack: _was, ...rest } = cut
       return op.set ? { ...rest, stack: op.set } : rest
+    }
+
+    case 'stage': {
+      const { stage: was, ...rest } = cut
+      // Its words come with it, and go back to the plain ones when it goes.
+      if (op.set) return { ...rest, stage: op.set, captions: { ...cut.captions, on: true, preset: STAGE_CAPTIONS } }
+      return was ? { ...rest, captions: { ...cut.captions, preset: DEFAULT_CAPTIONS.preset } } : rest
     }
 
     case 'fill':

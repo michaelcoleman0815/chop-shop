@@ -2,6 +2,7 @@ import { createCanvas, loadImage, type Canvas } from '@napi-rs/canvas'
 import { execFile } from 'child_process'
 import { existsSync } from 'fs'
 import { currentCut, resolveCut, type Cut, type EditDoc, type Resolved, type Source } from '../shared/edit'
+import { plainCut } from '../shared/stage/plain'
 import { pictureWindow } from '../shared/fx/masks'
 import { renderFrame, type MotionScene } from '../shared/motion'
 import { windowDuring } from '../shared/screen'
@@ -133,7 +134,7 @@ export async function editStills(
   doc: EditDoc,
   looks: { label: string; at: number }[],
   ffmpeg = FFMPEG_PATH,
-  cut: Cut = currentCut(doc),
+  cut: Cut = plainCut(currentCut(doc)),
   /** The chat's brand, for its colours and logo (Claude Code's `cutalong look`); the planner's stills go without. */
   brand: Parameters<typeof sceneForCut>[0]['brand'] = null
 ): Promise<(Still | null)[]> {

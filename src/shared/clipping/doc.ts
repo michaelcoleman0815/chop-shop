@@ -1,4 +1,5 @@
 import { beatsFromWords, commit, currentCut, wordsFromTranscript } from '../edit/doc'
+import { JUMP_PUNCH } from '../edit/punch'
 import { resolveCut } from '../edit/resolve'
 import type { Stack } from '../edit/stack'
 import {
@@ -14,6 +15,8 @@ import {
 import { describePlan } from '../presets/plan'
 import { captionStyleFor } from '../subtitles'
 import type { ClipLook, ClipProfile } from './profile'
+import { lightOn, looksFor, type ClipPage } from './turns'
+import { mergeLook, type Look } from '../edit/look'
 import { restartsIn } from './restarts'
 import type { TimedWord } from './sentences'
 
@@ -53,13 +56,21 @@ export interface ClipDocInput {
   tailSec?: number
   /** The bed under it, where the kind of clip has one: a pad made for it (main/pads), with its facts. */
   music?: { path: string; durationSec?: number; lufs?: number | null; mood?: string }
-  /** Its place in the set, which picks its turn among the looks its kind takes (ClipProfile.looks). */
+  /** Its turn among the looks it may wear (clipping/turns turnsFor). */
   variant?: number
+  /** What is on its picture that a page has to work round, where this computer can make one; absent, it wears a plain look. */
+  page?: ClipPage | null
   /**
    * How far down the recording's picture the speaker's chin is, as a share of its height, so a look whose words
    * would land on their face in a close shot gives way to one that keeps off it. Null where no face was found.
    */
   chin?: number | null
+  /** How tall the speaker's face is in the recording, as a share of its height; null where none was found. */
+  face?: number | null
+  /** What takes the stage's light off the speaker's face (shared/clipping/skin), on top of the look's own grade. */
+  light?: Look | null
+  /** How long nobody speaks after the last word, for a clip that holds a beat at its end. */
+  quietSec?: number
   /** The line that hooks a stranger, for a look that puts one on screen. */
   hook?: string
   /**
@@ -99,7 +110,13 @@ function clipBeats(input: ClipDocInput, words: ReturnType<typeof wordsFromTransc
     if (!last || !first) return
     const gap = first.startSec - last.endSec
     const laugh = input.profile.keepsLaughter && laughIn(input.laughter, last.endSec, first.startSec)
-    if (!laugh && gap > input.profile.keepPauseSec) return
+    if (!laugh && gap > input.profile.keepPauseSec) {
+      // A pause too long to keep comes down to what tightening leaves of one inside a sentence.
+      const left = input.profile.tighten?.padSec ?? 0
+      beat.padOut = Math.max(beat.padOut, left)
+      next.padIn = Math.max(next.padIn, left)
+      return
+    }
     if (gap <= PAD_REACH) {
       // Each side pads halfway into the pause; where they meet, the pause plays whole.
       const half = Math.min(1, gap / 2 + 0.02)
@@ -137,41 +154,57 @@ function clipBeats(input: ClipDocInput, words: ReturnType<typeof wordsFromTransc
       treatment: { ...last.treatment, zoom: 1, bigWord: null, broll: null }
     })
   }
+  // The last word heard out, and a beat after it.
+  const close = out[out.length - 1]
+  if (close?.to && input.profile.endSec)
+    close.padOut = Math.max(close.padOut, Math.min(input.profile.endSec, Math.max(0, (input.quietSec ?? input.profile.endSec) - 0.06)))
   out.forEach((b, i) => (b.id = `b${i + 1}`))
   return out
 }
 
+/** How close a clip's frame goes: its look's own, or as close as brings the speaker's face to the size asked for. */
+export function zoomFor(input: Pick<ClipDocInput, 'profile' | 'face'>, look: ClipLook | null): number {
+  const zoom = look?.zoom ?? input.profile.zoom ?? 1
+  if (typeof zoom === 'number') return zoom
+  // Hundredths, so two clips of one sermon a hair apart are framed the same.
+  return input.face ? Math.round(Math.min(zoom.most, Math.max(1, zoom.face / input.face)) * 100) / 100 : 1
+}
+
 /** Whether a look's words, in a vertical frame, start below a chin this far down the recording's picture. */
-function keepsOff(look: ClipLook, chin: number): boolean {
-  const zoom = Math.max(1, look.zoom ?? 1)
-  const inPicture = (chin - (look.zoomAt ?? 0.5) * (1 - 1 / zoom)) * zoom
-  const framed = look.box ? look.box.top + (inPicture * (1080 / look.box.aspect)) / 1920 : inPicture
+function keepsOff(look: ClipLook, chin: number, close: number, zoomAt = 0.5): boolean {
+  const zoom = Math.max(1, close)
+  const inPicture = (chin - (look.zoomAt ?? zoomAt) * (1 - 1 / zoom)) * zoom
   const spec = { ...DEFAULT_CAPTIONS, ...look.captions }
   const style = captionStyleFor(spec, 1080, null, 1920)
   const lines = Math.ceil(spec.wordsPerScreen / 3)
-  const top = style.positionFrac - (lines * style.fontSizePx * (style.keyScale ?? 1) * 1.25) / 1920
-  // Under a box the words are off the picture altogether.
-  const under = look.box ? look.box.top + 1080 / look.box.aspect / 1920 : 1
-  return top >= Math.min(framed, under - 0.02)
+  // With a little air under it: words touching a chin read as on the face.
+  const top = style.positionFrac - (lines * style.fontSizePx * (style.keyScale ?? 1) * 1.25) / 1920 - 0.01
+  return top >= inPicture
 }
 
 /**
  * A clip's turn among the looks its kind takes, by its place in the set; null for a kind with one look. A look
- * whose words would cover the speaker's face sets them on the chest where that clears it, and otherwise the next
+ * whose words would cover the speaker's face sets them as far down the chest as clears it, and otherwise the next
  * look that keeps off it takes the turn: a close shot fills the frame down to where the big single words go.
  */
-function turnOf(input: Pick<ClipDocInput, 'profile' | 'variant' | 'chin'>): ClipLook | null {
-  const looks = input.profile.looks ?? []
+function turnOf(input: Pick<ClipDocInput, 'profile' | 'variant' | 'chin' | 'face' | 'page'>): ClipLook | null {
+  const looks = looksFor(input.profile, input.page)
   if (looks.length === 0) return null
   const at = (k: number): ClipLook => looks[((k % looks.length) + looks.length) % looks.length]
   const own = at(input.variant ?? 0)
   const chin = input.chin
-  if (chin === null || chin === undefined) return own
+  // A page lays its own words round the face it is given.
+  if (own.stage || chin === null || chin === undefined) return own
   for (let k = 0; k < looks.length; k++) {
     const look = at((input.variant ?? 0) + k)
-    const lower: ClipLook = { ...look, captions: { ...look.captions, position: 'chest' } }
-    if (keepsOff(look, chin)) return look
-    if (look.captions.position === 'middle' && keepsOff(lower, chin)) return lower
+    // As close as the frame goes where it hides a join.
+    const close = Math.max(1, zoomFor(input, look)) * (input.profile.hidesJoins ? JUMP_PUNCH : 1)
+    if (keepsOff(look, chin, close, input.profile.zoomAt)) return look
+    if (look.captions.position !== 'middle') continue
+    for (const position of ['chest', 'bottom'] as const) {
+      const lower: ClipLook = { ...look, captions: { ...look.captions, position } }
+      if (keepsOff(lower, chin, close, input.profile.zoomAt)) return lower
+    }
   }
   return own
 }
@@ -199,7 +232,7 @@ const CAPTIONS_SAY: Record<string, string> = {
  * list of settings ("exposure -0.5, contrast +0.25"). Null for a kind of clip without looks, which says its ops.
  */
 export function clipSummary(
-  input: Pick<ClipDocInput, 'profile' | 'variant' | 'hook' | 'music' | 'captions'>,
+  input: Pick<ClipDocInput, 'profile' | 'variant' | 'hook' | 'music' | 'captions' | 'page'>,
   keyed: boolean,
   /** Lines broken off and begun again, struck. */
   restarts = 0
@@ -214,7 +247,8 @@ export function clipSummary(
   const key = turn.captions.preset === 'sermon-red' ? 'red' : 'yellow'
   // Only the looks that colour the key words say so.
   const colours = ['sermon', 'sermon-red', 'sermon-box', 'sermon-build'].includes(preset)
-  parts.push(
+  // A page's words are what its look says already.
+  if (!turn.stage) parts.push(
     keyed && colours
       ? `${captions}, the words leaned on in ${key}`
       : keyed && preset === 'editorial'
@@ -226,19 +260,21 @@ export function clipSummary(
     const mood = input.music.mood === 'tense' || input.music.mood === 'hopeful' ? input.music.mood : 'curious'
     parts.push(`a quiet ${mood === 'curious' ? 'ambient' : mood} bed under the voice`)
   }
-  return `A finished short: ${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}.`
+  return parts.length === 1 ? `A finished short: ${parts[0]}.` : `A finished short: ${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}.`
 }
 
 /** The ops that make a clip a finished short. */
 export function finishClipOps(
-  input: Pick<ClipDocInput, 'profile' | 'captions' | 'reframe' | 'music' | 'variant' | 'hook' | 'stack'>,
+  input: Pick<ClipDocInput, 'profile' | 'captions' | 'reframe' | 'music' | 'variant' | 'hook' | 'stack' | 'chin' | 'face' | 'light' | 'page'>,
   cut: Cut,
   /** The words the speaker leans on, by id, for a caption look that picks them out. */
   keys: string[] = [],
   /** Lines broken off and begun again, to strike, by their first and last word. */
-  restarts: { from: string; to: string }[] = []
+  restarts: { from: string; to: string }[] = [],
+  /** Side stories left out of the moment, the same way. */
+  skips: { from: string; to: string }[] = []
 ): Op[] {
-  const ops: Op[] = restarts.map((r): Op => ({ op: 'strike', from: r.from, to: r.to }))
+  const ops: Op[] = [...restarts, ...skips].map((r): Op => ({ op: 'strike', from: r.from, to: r.to }))
   // This clip's turn among the looks its kind takes, so no two in a row look alike.
   const turn = turnOf(input)
   if (cut.aspect !== 'vertical') ops.push({ op: 'aspect', aspect: 'vertical' })
@@ -261,13 +297,25 @@ export function finishClipOps(
   if (input.profile.room && !cut.voice?.room) ops.push({ op: 'voice', polish: cut.voice?.polish ?? 0, room: true })
   if (input.reframe) ops.push({ op: 'reframe', on: true })
   // Closer, and graded, where the kind of clip asks for it.
-  const zoom = turn?.zoom ?? input.profile.zoom
-  const zoomAt = turn ? turn.zoomAt : input.profile.zoomAt
-  if (turn?.box) ops.push({ op: 'box', set: turn.box })
-  if (zoom && zoom > 1.001)
+  // Wide wherever words come out of the middle, which leaves room to go closer on the join and back.
+  const zoom = input.profile.hidesJoins && skips.length > 0 ? 1 : zoomFor(input, turn)
+  const zoomAt = turn?.zoomAt ?? input.profile.zoomAt
+  // Where a jump is hidden by going closer, it goes closer from there too, so the head stays in.
+  if (zoom > 1.001 || (input.profile.hidesJoins && zoomAt !== undefined))
     ops.push({ op: 'treat', beats: cut.beats.map((b) => b.id), set: { zoom, ...(zoomAt !== undefined ? { zoomAt } : {}) } })
-  const grade = turn?.look ?? input.profile.look
+  if (input.profile.hidesJoins) ops.push({ op: 'punch-jumps', on: true })
+  const own = turn?.look ?? input.profile.look
+  // The stage's light off his face, under the look's own grade.
+  const grade = input.light ? mergeLook(input.light, own ?? {}) : own
   if (grade) ops.push({ op: 'look', set: grade, replace: true })
+  // Stood on its page, over all of that: what a page has no use for is left off as it is made (main/stage onStage).
+  if (turn?.stage) {
+    const bars = input.page?.bars ?? []
+    ops.push({
+      op: 'stage',
+      set: { style: turn.stage, light: lightOn(input.light), ...(input.profile.floor ? { floor: input.profile.floor } : {}), ...(bars.length > 0 ? { bars } : {}) }
+    })
+  }
   // In from a flash of white, out to black, where the look has it.
   if (turn?.fade) ops.push({ op: 'fade', ...turn.fade })
   // The hook on screen, where the look has one and there are words for it.
@@ -367,6 +415,15 @@ export function clipDoc(input: ClipDocInput): EditDoc {
     if (last && last.to === heard[i - 1]?.id) last.to = heard[i].id
     else restarts.push({ from: heard[i].id, to: heard[i].id })
   }
+  // And the side stories left out of the moment, which stay in its script for whoever wants one back.
+  const aside = new Set(input.words.filter((w) => w.left).map((w) => `${Math.max(0, w.startSec)}|${w.text.trim()}`))
+  const skips: { from: string; to: string }[] = []
+  heard.forEach((w, i) => {
+    if (!aside.has(`${w.startSec}|${w.text}`)) return
+    const last = skips[skips.length - 1]
+    if (last && last.to === heard[i - 1]?.id) last.to = w.id
+    else skips.push({ from: w.id, to: w.id })
+  })
   // The dash Whisper writes on a broken-off word stays on the struck ones, which say so in the script; one
   // left in (the clip's last word, trailing off) reads as the word.
   const words = heard.map((w, i) => (struck.has(i) ? w : { ...w, text: w.text.replace(/([\p{L}\p{N}'’])[-–—]$/u, '$1') }))
@@ -413,7 +470,7 @@ export function clipDoc(input: ClipDocInput): EditDoc {
     preset: null,
     ...(cutting ? { profile: cutting } : {})
   }
-  const ops = finishClipOps(input, cut, keys, restarts)
+  const ops = finishClipOps(input, cut, keys, restarts, skips)
   const before = resolveCut(cut, doc.words, doc.sources)
   const trial = commit(doc, ops, '', { at })
   if (trial.applied.length === 0) return doc

@@ -25,6 +25,7 @@ import { sceneForCut, type CutMotionInput } from './motion-scene'
 import type { MapResources } from '../shared/maps'
 import type { CutoutTrack } from '../shared/fx'
 import { drawsBehind } from '../shared/tracks/mattes'
+import { stageMattes, type MatteFrames } from './stage'
 import { exportMattes } from './matte-cutouts'
 
 /**
@@ -82,6 +83,8 @@ export interface MotionRenderOptions {
   video?: VideoFrames
   /** The person and objects as mattes, from the cut-outs (main/matte-cutouts), for layers cut to them or drawn behind the person. */
   mattes?: DrawResources['mattes']
+  /** The speaker on their page, read a frame at a time in step with the drawing (main/stage), instead. */
+  stage?: MatteFrames
   /** 3D clips' frames, for the layer tracks' 3D layers (main/three-render). */
   scene3d?: Scene3DFrames
   /** The overlay files' names start with this: "motion" unless said. */
@@ -179,7 +182,7 @@ export async function renderMotion(layers: Layer[], opts: MotionRenderOptions): 
     // Everything that moves is blurred across half a frame, as a camera's 180-degree shutter sees it.
     shutter: shutterFor(opts.fps),
     ...(opts.video ? { video: (layer: VideoLayer, local: number) => opts.video?.frame(layer, local) ?? null } : {}),
-    ...(opts.mattes ? { mattes: opts.mattes } : {}),
+    ...(opts.stage ? { mattes: opts.stage.mattes } : opts.mattes ? { mattes: opts.mattes } : {}),
     ...(opts.scene3d ? { scene3d: (layer: Scene3DLayer) => opts.scene3d?.frame(layer) ?? null } : {})
   }
   const videos = opts.video ? videoLayersOf(layers) : []
@@ -201,6 +204,7 @@ export async function renderMotion(layers: Layer[], opts: MotionRenderOptions): 
         for (let n = 0; n < count; n++) {
           const t = (first + n) / fps
           if (videos.length) await opts.video?.prepare(t, videos)
+          await opts.stage?.prepare(t)
           // The picture under the layers, for blends and adjustments that work on it.
           if (opts.base) resources.base = (await opts.base.advance(first + n)) ? opts.base.canvas : null
           if (solids.length) await opts.scene3d?.prepare(t, solids)
@@ -215,6 +219,7 @@ export async function renderMotion(layers: Layer[], opts: MotionRenderOptions): 
     }
   } finally {
     opts.video?.close()
+    opts.stage?.close()
     opts.scene3d?.close()
   }
   opts.onProgress?.(1)
@@ -337,7 +342,8 @@ export async function renderCutMotion(
         map: usesMap(pass.layers)
           ? await mapResourcesFor(pass.layers, { design: scene.size, pixels: { width, height }, fps: frameRate(first.fps) })
           : undefined,
-        mattes: drawsBehind(pass.layers) ? await exportMattes(input.cut, input.resolved, input.sources, input.cutouts) : undefined,
+        ...(input.stage && pass.layers.some((l) => l.behind) ? { stage: stageMattes(input.ffmpeg, input.stage, input.resolved, { width, height }) } : {}),
+        mattes: !input.stage && drawsBehind(pass.layers) ? await exportMattes(input.cut, input.resolved, input.sources, input.cutouts) : undefined,
         ...(videoLayersOf(pass.layers).length ? { video: videoFrames(input.ffmpeg, frameRate(first.fps), sizes) } : {}),
         onProgress: input.onProgress ? (f) => input.onProgress?.(before + f * part) : undefined,
         signal: input.signal

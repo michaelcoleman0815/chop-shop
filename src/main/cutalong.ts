@@ -38,7 +38,9 @@ import { loudnessEnvelope } from './audio-envelope'
 import { estimateOffset, trustworthy, type Offset } from '../shared/audio/offset'
 import { findSession, hearViews } from './session-povs'
 import { watchClip } from './mouth'
-import { detectFaces, findLayout, hasFaceFinder } from './track'
+import { detectFaces, findLayout, hasFaceFinder, VISION_PATH } from './track'
+import { makeStage } from './stage'
+import { resourcePath } from './resources'
 import { CLIP_SCORE, type StreamLayout } from '../shared/stream/layout'
 import {
   extendCut,
@@ -202,6 +204,19 @@ export const macWork: WorkHost = {
   layers: async (input) => renderCutLayers({ ...input, cutouts: await matteCutoutsFor(input) }),
   // Scene effects, from the cut-outs this Mac makes with Vision (main/fx-ipc).
   fx: (input) => renderEditFx(input),
+  // The speaker cut out and stood on a page of their own (main/stage), made pages kept while the app may want them again.
+  stage: ({ cut, resolved, sources, onProgress }) =>
+    cut.stage
+      ? makeStage(cut.stage, cut, resolved, sources, {
+          vision: VISION_PATH(),
+          ffmpeg: FFMPEG_PATH,
+          dir: join(app.getPath('temp'), 'cutalong-pages'),
+          onProgress
+        }).catch((err) => {
+          console.warn('[stage] the page could not be made:', err instanceof Error ? err.message : err)
+          return null
+        })
+      : Promise.resolve(null),
   // The person cut out for a speaker's head drawn over a split's seam (main/fx-ipc).
   pops: (input) => popCutoutsFor(input),
   // Several players' views of one gaming session, lined up by ear (main/session-povs).

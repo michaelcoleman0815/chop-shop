@@ -17,6 +17,8 @@ import { directed, frameFor, type Frame, type MotionTheme } from './theme'
 import { anchorTime, spanFor, timelineFor, type Timeline, type TimeSpan } from './timing'
 import { sampleTransform } from './draw'
 import { windowDuring, type ScreenBox } from '../screen'
+import { PAGE } from '../stage/styles'
+import { stageWords } from '../stage/words'
 import type { Key, Layer, Size } from './types'
 
 /**
@@ -118,6 +120,22 @@ function overlapShare(a: ScreenBox, b: ScreenBox): number {
   return shared / Math.max(1e-9, a[2] * a[3] + b[2] * b[3] - shared)
 }
 
+/** The words on a speaker's page (stage/words), scaled from the page to the frame. */
+function stageLayers(input: SceneInput, duration: number, frame: Frame, faces: FaceSample[] | undefined): Layer[] {
+  const stage = input.cut.stage
+  if (!stage) return []
+  const words = captionedWords(input.cut, input.resolved).words
+  const laid = stageWords(stage.style, { words, duration, keys: input.cut.captions.keys ?? [], faces })
+  const k = frame.width / PAGE.width
+  const group = (children: Layer[], behind: boolean): Layer =>
+    ({ kind: 'group', start: Math.min(...children.map((l) => l.start)), end: Math.max(...children.map((l) => l.end)), transform: { scale: k }, children, ...(behind ? { behind: true } : {}) }) as Layer
+  // Everything behind them is cut to them in one go. Cut one by one, the soft edge of each lets the one under it
+  // through, and the last page's colour is left as a line around them.
+  const back = laid.filter((l) => l.behind).map((l) => ({ ...l, behind: undefined }) as Layer)
+  const over = laid.filter((l) => !l.behind)
+  return [...(back.length > 0 ? [group(back, true)] : []), ...(Math.abs(k - 1) < 1e-6 ? over : over.map((l) => group([l], false)))]
+}
+
 /** Builds every graphic in the cut. Never throws on a bad call: it is hidden instead. */
 export function buildScene(given: SceneInput): MotionScene {
   // The video's own look over the house's, or the brand's.
@@ -191,7 +209,10 @@ export function buildScene(given: SceneInput): MotionScene {
     items[n] = { ...board, start: first, layers: board.layers.map((l) => ({ ...l, start: Math.max(l.start, first) })) }
   })
   const covers: CaptionCover[] = items.flatMap((i) => (i.covers ? [{ start: i.start, end: i.end, kind: i.covers }] : []))
-  const captions = captionLayers({
+  // A speaker's page has its words laid out for it.
+  const captions = input.cut.stage && input.cut.captions.on
+    ? stageLayers(input, tl.duration, frame, faces)
+    : captionLayers({
     spec: input.cut.captions,
     // Beats whose captions are off are left out of drawn captions as of subtitles.
     resolved: captionedWords(input.cut, input.resolved),

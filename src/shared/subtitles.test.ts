@@ -246,6 +246,36 @@ describe('subtitle cues', () => {
     expect(subtitleAt(subtitleCues(line, 1), 2.6)?.words[0].text).toBe('healed.')
   })
 
+  it('keeps a phrase said on across a cut up over it, and ends one at a comma there', () => {
+    const at = (text: string, startSec: number, endSec: number) => ({ text, startSec, endSec })
+    const last = [at('this', 1, 1.1), at('is', 1.1, 1.2), at('my', 1.2, 1.4), at('last', 1.4, 1.6), at('sunrise.', 1.9, 2.4)]
+    const held = subtitleCues(onPictureCuts(last, [1.6], 60), 3)
+    for (const t of [1.5, 1.62, 1.8, 2]) expect(subtitleAt(held, t)?.words.map((w) => w.text).join(' ')).toBe('this is my last sunrise.')
+    const come = [at('the', 1, 1.1), at('sunrise', 1.1, 1.4), at('come', 1.4, 1.9), at('up,', 1.9, 2.1), at('and', 2.4, 2.5), at('right', 2.5, 2.8), at('out,', 2.8, 3.1)]
+    const split = subtitleCues(onPictureCuts(come, [2.2], 60), 3)
+    expect(subtitleAt(split, 2.1)?.words.map((w) => w.text).join(' ')).toBe('the sunrise come up,')
+    expect(subtitleAt(split, 2.25)).toBeNull()
+    expect(subtitleAt(split, 2.6)?.words.map((w) => w.text).join(' ')).toBe('and right out,')
+  })
+
+  it('takes the capital off a quote begun after a comma with its mark, and leaves a name its own', () => {
+    const look = { wordsPerGroup: 3, bare: true, stops: true }
+    const texts = (words: string[]) => [...new Set(styleCues(said(words, 1, 0.3), look).map((c) => c.words.map((w) => w.text).join(' ')))]
+    expect(texts(['I', 'said,', '"The', 'next', 'report', 'I', 'hear,']).join(' ')).toBe('I said, the next report I hear,')
+    expect(texts(['He', 'said,', '"God', 'can', 'do', 'it.']).join(' ')).toBe('He said, God can do it.')
+  })
+
+  it('clears a word that ends on the cut itself, too', () => {
+    const line = [
+      { text: 'me.', startSec: 2, endSec: 2.4 },
+      { text: 'And', startSec: 2.6, endSec: 2.9 }
+    ]
+    const cues = subtitleCues(onPictureCuts(line, [2.4], 60), 1)
+    expect(subtitleAt(cues, 143 / 60)?.words[0].text).toBe('me.')
+    expect(subtitleAt(cues, 144 / 60)).toBeNull()
+    expect(subtitleAt(cues, 2.7)?.words[0].text).toBe('And')
+  })
+
   it('picks the cue on screen as libass does, to the hundredth: from its start, up to its end', () => {
     const cues = subtitleCues(said(['one', 'two', 'three.', 'four'], 1, 0.4), 3)
     expect(subtitleAt(cues, 0.99)).toBeNull()
