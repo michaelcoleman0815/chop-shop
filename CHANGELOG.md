@@ -4,6 +4,16 @@ What changed in each version of Cutalong, newest first. The app shows this in Se
 
 Changes waiting for the next version go under "Unreleased". When the version goes up, rename that heading to the new version and the day it ships.
 
+## 0.7.10 — 2026-12-29
+
+- Sermon clips have new looks, and the old ones are gone: no more square picture on black with a title over it. On a Mac they come in two designs, mixed across the set: a big word standing behind the speaker on their own stage, or the word that matters in a slanted serif in front of them. The picture fills the frame in natural colour with the stage light taken off the face, every word comes as it is said, and none covers a face. On Windows, clips keep small white words on the chest for now.
+- Sermon clips sound like the room they were preached in. Taking the noise down no longer hollows out the voice, the quiet parts come up while the loud ones stay the loud ones, and there is no made-up music underneath.
+- Only the strong moments are made, up to five from a sermon: thirty seconds to a minute, or a little longer for a story that earns it, making sense on their own, opening on the line that stops you and ending on the one that lands.
+- A verse in a bar along the bottom is framed out, and moments said under one on the screen behind the speaker give way to moments with a clear wall.
+- Pauses stay in sermon clips, and a join never jumps inside one picture. A side story in the middle of a good one is left out, and stays in the script to put back.
+- A clip's captions read right. Each clip is heard again by the best speech model on your computer, so “the guy kind of veered up” isn't written “beared up”. Something said twice in a row, like “every day, every day”, is written twice, so the word after it no longer shows before it is said.
+- A clip opens on its own first word, not on the end of the sentence before, and ends on its own last ones. “You know how a tin can sounds” keeps its “You know”. What only leads up to a line is left off, so “What he showed me was that faith is not real faith…” opens on “Faith is not real faith”.
+
 ## 0.7.9 — 2026-12-28
 
 - A clip or a full sermon Cutalong made for a church's review page can be changed by asking for it there, like “start on the question” or “smaller words”. Cutalong changes the edit behind it and sends the new version back to the same place, with no window open. It keeps that edit for 30 days, and the sermon's video for a week when there's room. Clips made before this version can't be changed this way.
